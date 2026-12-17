@@ -1,0 +1,10 @@
+{
+  "source": "Arduino-Pico 6.2.0 bundled SdFat",
+  "path": "SdCard/PioSdio",
+  "files": {
+    "PioSdioCard.cpp": "85c05fe77430efaa719e56dd37ec62b95c65b04f047e9702ee564043063d254b",
+    "PioSdioCard.h": "3226556dbb304ab0d231de8b949e6bb48cc2f04a2ceee53f4e1b18168c44565a",
+    "PioSdioCard.pio": "928297bbab8f1de02710e472bf408bf2dcfaff4f7dddb65f999d8d7a99c83c48",
+    "PioSdioCard.pio.h": "c34b059ec74fca99bb2add64bb10c8d7776e7c87ae2062990c483057222a8471"
+  }
+}

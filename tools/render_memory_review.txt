@@ -1,0 +1,283 @@
+# Linked RP2350 production render dependencies reviewed against the November 18 build.
+# Physical kernels split into per-exciter images on November 21 and the fixed-point
+# kernel was removed; the float edges are unchanged. AMY left on December 13:
+# Physical Strings' voices, mix and output stage are its own (see the end).
+# Each line identifies a caller and a linked target. "entry" is a flash-resident
+# block dispatcher or callback. "indirect" counts sites requiring source review.
+# Control-rate math, optional oscillator paths, preset constants and SDK slow paths
+# may stay in XIP. The measured exp2 path is pinned separately by the audit.
+# Compare any new edge with the loop frequency and measured deadline before
+# changing placement. Code and data reached only through runtime pointers need
+# explicit roots or separate inspection.
+(anonymous namespace)::block() -> code (anonymous namespace)::replaceExciter()
+(anonymous namespace)::block() -> code PhysicalModel::beginBlock()
+(anonymous namespace)::block() -> code PhysicalModel::exciterDue(bool, bool)
+(anonymous namespace)::block() -> code PhysicalModel::renderTime(unsigned long)
+(anonymous namespace)::block() -> code __assert_func
+(anonymous namespace)::block() -> data unnamed flash literals (3)
+(anonymous namespace)::fetch(void*, unsigned int, unsigned long, unsigned int, short*) -> code __wrap_memcpy
+(anonymous namespace)::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float) -> indirect blx (1 sites)
+(anonymous namespace)::renderCore(unsigned int) -> code memset
+(anonymous namespace)::renderFrames((anonymous namespace)::Voice&, unsigned int, unsigned int, bool, WavetableDsp::UnisonShared&, (anonymous namespace)::TableLevel const&, (anonymous namespace)::TableLevel const&, float const*, float const*, float*, float*, unsigned long const*) -> indirect tbh (4 sites)
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> code __wrap_powf
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> code memset
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::bell
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::bellDecay
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::bellGain
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::pans
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::wood
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::woodDecay
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data (anonymous namespace)::tuneResonator((anonymous namespace)::Voice&, unsigned int, float, float const*)::woodGain
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> data unnamed flash literals (3)
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> indirect ldr.w (5 sites)
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> indirect tbh (9 sites)
+(anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&) -> code __wrap_memcpy
+(anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&) -> code memcmp
+(anonymous namespace)::targets(unsigned int, float) -> code __wrap_atan2f
+(anonymous namespace)::targets(unsigned int, float) -> code __wrap_atanf
+(anonymous namespace)::targets(unsigned int, float) -> data StringImpact::hardPoints
+(anonymous namespace)::targets(unsigned int, float) -> data StringImpact::ringPoints
+(anonymous namespace)::targets(unsigned int, float) -> data unnamed flash literals (2)
+PhysicalModulation::advance(unsigned int, float, bool) -> code Modulators::curve(float, float)
+PhysicalModulation::advance(unsigned int, float, bool) -> code PhysicalModulation::any()
+PhysicalModulation::advance(unsigned int, float, bool) -> indirect tbb (3 sites)
+PhysicalModulation::advance(unsigned int, float, bool) -> indirect tbh (3 sites)
+PhysicalModulation::beginBlock(float) -> code PhysicalModulation::any()
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_d2lz
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_d2uiz
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_dadd
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_dcmpge
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_dcmpgt
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_dcmplt
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_dcmpun
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_ddiv
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_dsub
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_i2d
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap___aeabi_ui2d
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap_floor
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap_fmod
+Sampler::Renderer::prepareBlock(unsigned int) -> code __wrap_round
+Sampler::Renderer::prepareBlock(unsigned int) -> indirect ldr.w (3 sites)
+Sampler::Renderer::prepareBlock(unsigned int) -> indirect tbh (1 sites)
+Sampler::Window<128u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> code memset
+Sampler::Window<128u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> indirect blx (3 sites)
+Sampler::Window<320u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> code memset
+Sampler::Window<320u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> indirect blx (3 sites)
+SamplerEngine::mixOutput((anonymous namespace)::Runtime&) -> code memset
+SamplerEngine::render() -> code __assert_func
+SamplerEngine::render() -> code memset
+SamplerEngine::render() -> code micros
+SamplerEngine::render() -> data SamplerEngine::renderWorker()
+SamplerEngine::render() -> data unnamed flash literals (3)
+SamplerEngine::renderWorker() -> code micros
+SynthRack::channelEffects(unsigned int) -> code __wrap_memcpy
+SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> code __wrap_memcpy
+SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> data unnamed flash literals (1)
+SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> indirect blx (1 sites)
+SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> indirect ldr.w (1 sites)
+SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> indirect tbb (1 sites)
+SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> indirect tbh (1 sites)
+SynthRack::process(long*, unsigned int) -> code __assert_func
+SynthRack::process(long*, unsigned int) -> code __wrap_memcpy
+SynthRack::process(long*, unsigned int) -> code memset
+SynthRack::process(long*, unsigned int) -> data SynthFx::kTargetIds
+SynthRack::process(long*, unsigned int) -> data unnamed flash literals (3)
+SynthRack::process(long*, unsigned int) -> indirect blx (2 sites)
+SynthReverb::State::process(float*, unsigned int, float, float, float, float) [clone .constprop.0] -> code memset
+SynthReverb::State::process(long*, long*, unsigned int, float, float, float, float, float) [clone .constprop.0] -> code memset
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code (anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&)
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code __assert_func
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code memset
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> data WavetableEngine::renderWorker()
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> data unnamed flash literals (3)
+__aeabi_fdiv -> indirect mov (2 sites)
+__wrap___aeabi_d2uiz -> code double2int_z_entry
+__wrap___aeabi_d2uiz -> code double2uint_z_entry
+__wrap___aeabi_dadd -> code __wrap___aeabi_dsub
+__wrap___aeabi_dadd -> code generic_restore_state
+__wrap___aeabi_dadd -> code generic_save_state
+__wrap___aeabi_dcmpeq -> code __wrap___aeabi_dcmplt
+__wrap___aeabi_dcmpeq -> code __wrap___aeabi_dcmpun
+__wrap___aeabi_dcmpeq -> code generic_save_state
+__wrap___aeabi_dcmpge -> code __wrap___aeabi_dcmpgt
+__wrap___aeabi_dcmpge -> code __wrap___aeabi_dcmple
+__wrap___aeabi_dcmpge -> code generic_save_state
+__wrap___aeabi_dcmpgt -> code __wrap___aeabi_dcmpge
+__wrap___aeabi_dcmple -> code __wrap___aeabi_dcmpge
+__wrap___aeabi_dcmple -> code __wrap___aeabi_dcmplt
+__wrap___aeabi_dcmple -> code generic_save_state
+__wrap___aeabi_dcmplt -> code __wrap___aeabi_dcmpeq
+__wrap___aeabi_dcmplt -> code __wrap___aeabi_dcmple
+__wrap___aeabi_dcmplt -> code generic_save_state
+__wrap___aeabi_dcmpun -> code __wrap___aeabi_dcmpeq
+__wrap___aeabi_dcmpun -> code double2uint_z_entry
+__wrap___aeabi_dcmpun -> code generic_save_state
+__wrap___aeabi_ddiv -> code __wrap___aeabi_dsub
+__wrap___aeabi_ddiv -> code __wrap___aeabi_i2d
+__wrap___aeabi_ddiv -> code generic_save_state
+__wrap___aeabi_dmul -> code generic_save_state
+__wrap___aeabi_dsub -> code __wrap___aeabi_dadd
+__wrap___aeabi_dsub -> code __wrap___aeabi_ddiv
+__wrap___aeabi_dsub -> code generic_save_state
+__wrap___aeabi_i2d -> code __wrap___aeabi_ddiv
+__wrap___aeabi_i2d -> code __wrap___aeabi_ui2d
+__wrap___aeabi_i2d -> code generic_save_state
+__wrap___aeabi_ui2d -> code __wrap___aeabi_i2d
+__wrap___aeabi_ui2d -> code double2int_z_entry
+__wrap___aeabi_ui2d -> code generic_save_state
+__wrap_atanf -> code __wrap_atan2f
+__wrap_exp -> code dreduce
+__wrap_fmod -> code drem_0
+__wrap_fmod -> code fix642double
+__wrap_log -> code dreduce
+__wrap_memcpy -> code copy_less_than_4
+__wrap_memcpy -> code dst_not_word_aligned
+__wrap_memcpy -> code src_not_word_aligned
+__wrap_memcpy -> code word_aligned
+__wrap_powf -> code fisoddint
+__wrap_powf -> code fpow_0
+__wrap_powf -> code fpow_1
+copy_less_than_4 -> code return
+copy_less_than_64 -> code copy_less_than_8
+copy_less_than_8 -> code copy_less_than_4
+copy_less_than_8 -> code return
+double2int_z_entry -> code double2uint_z_entry
+double2int_z_entry -> code generic_save_state
+double2uint_z_entry -> code __wrap___aeabi_dcmpun
+double2uint_z_entry -> code generic_save_state
+dreduce -> code __wrap_log
+dreduce -> code dpack_q
+dst_not_word_aligned -> code copy_less_than_4
+dst_not_word_aligned -> code src_not_word_aligned
+dst_not_word_aligned -> code word_aligned
+entry (anonymous namespace)::block()
+entry SamplerEngine::render()
+entry SamplerEngine::renderWorker()
+entry WavetableEngine::render(void (*)(float*, float*, unsigned int), float)
+entry WavetableEngine::renderWorker()
+fix642double -> code fix2double_neg
+fix642double -> code ufix642double
+fpow_0 -> code fisoddint
+fpow_0 -> code fldexp
+fpow_0 -> code fpow_1
+fpow_0 -> code fpow_int2
+fpow_1 -> code __wrap_log
+generic_restore_state -> code __wrap___aeabi_dadd
+generic_restore_state -> code generic_save_state
+llround -> code __wrap___aeabi_d2lz
+float (anonymous namespace)::renderCleanBow<false, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderCleanBow<false, false>(float*, unsigned int, bool, bool) -> data StringBow::friction
+float (anonymous namespace)::renderCleanBow<true, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderCleanBow<true, false>(float*, unsigned int, bool, bool) -> data StringBow::friction
+float (anonymous namespace)::renderNaturalBow<false, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderNaturalBow<true, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderSample<false, false>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
+float (anonymous namespace)::renderSample<false, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderSample<false, true>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
+float (anonymous namespace)::renderSample<false, true>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderSample<true, false>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
+float (anonymous namespace)::renderSample<true, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderSample<true, true>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
+float (anonymous namespace)::renderSample<true, true>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderStrike<false, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderStrike<false, true>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderStrike<true, false>(float*, unsigned int, bool, bool) -> code memset
+float (anonymous namespace)::renderStrike<true, true>(float*, unsigned int, bool, bool) -> code memset
+sqrtf -> code __errno
+src_not_word_aligned -> code copy_less_than_4
+ufix642double -> code ufix2double
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_d2uiz
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_d2ulz
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_dadd
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_dcmpgt
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_ddiv
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_dsub
+void Sampler::Renderer::render<0u>() -> code __wrap___aeabi_ui2d
+void Sampler::Renderer::render<0u>() -> code __wrap_ceil
+void Sampler::Renderer::render<0u>() -> code memset
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_d2uiz
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_d2ulz
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_dadd
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_dcmpgt
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_ddiv
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_dsub
+void Sampler::Renderer::render<1u>() -> code __wrap___aeabi_ui2d
+void Sampler::Renderer::render<1u>() -> code __wrap_ceil
+void Sampler::Renderer::render<1u>() -> code memset
+word_aligned -> code copy_less_than_64
+# December 5: control-rate work kept out of SRAM so the Wavetable heap keeps its
+# page. Each runs only when a setting moves: the rack's distortion level when
+# Drive or Output changes, and the room size and feedback while Decay changes.
+# The wavetable attack root is read when the attack shape or pitch changes.
+(anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&) -> data WavetableSynth::kBuiltInAttackRootHz
+SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::distortionLevel(MusicalSpi::FxRack const&, float) [clone .isra.0]
+# December 5, later: the EQ's bell coefficients are worked out only when one of
+# its four smoothed settings has moved, and an LFO's start phase is read from
+# its table when the LFO's settings are resolved. The effect dispatch in
+# channelEffects became a table branch inside the same SRAM function.
+(anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&) -> data Modulators::kLfoStart
+SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::resolveEq(float const*)
+# December 5, round three: the EQ's shelf corners became settings, so their
+# one-pole coefficients are worked out with the bells when a setting moves.
+# The Wavetable warp and drive curves are tabulated in flash when the warp
+# mode or a drawn curve changes; the sub shape and drive choices added table
+# branches inside the SRAM voice kernel.
+(anonymous namespace)::buildCurves((anonymous namespace)::Runtime&, WavetableSynth::Patch const&) [clone .constprop.0] -> indirect tbb (1 sites)
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> indirect tbb (1 sites)
+(anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&) -> code (anonymous namespace)::buildCurves((anonymous namespace)::Runtime&, WavetableSynth::Patch const&) [clone .constprop.0]
+# December 5, round four: Mod Spring is one source for every engine. Its
+# spring advances every fourth block in flash: once in the rack for a motion
+# spring, or per note in each engine for a Pressure spring. Physical Strings
+# works out Pitch from the knob and its routes at the same rate. The rack's
+# settings are resolved (spring poles, output gain, the host callback) when a
+# staged rack takes over after its fade, and the EQ's shelves became biquads
+# worked out with the bells when a setting moves.
+(anonymous namespace)::configure() -> indirect bx (1 sites)
+(anonymous namespace)::renderVoice((anonymous namespace)::Runtime&, (anonymous namespace)::Voice&, unsigned int) -> code ModSpring::State::advance(ModSpring::Config const&, float, bool) [clone .isra.0]
+(anonymous namespace)::resolveEq(float const*) -> code (anonymous namespace)::shelf(bool, float, float, float)
+(anonymous namespace)::updatePitchGesture(unsigned int) -> code (anonymous namespace)::pitchTarget(unsigned int)
+(anonymous namespace)::updatePitchGesture(unsigned int) -> code ModSpring::State::advance(ModSpring::Config const&, float, bool)
+SynthRack::channelEffects(unsigned int) -> indirect ldr.w (1 sites)
+SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::configure()
+SynthRack::process(long*, unsigned int) -> code ModSpring::State::advance(ModSpring::Config const&, float, bool) [clone .isra.0]
+
+# Two Physical Strings modulator banks use the same control-rate code and bounded switch tables.
+# December 7: a note waiting for a stolen voice's fade (VoiceSteal) starts from
+# each engine's render entry, before the render jobs. Its out-of-line service is
+# note intake and an audit boundary, like event dispatch.
+(anonymous namespace)::block() -> code PhysicalEngine::serviceSteals()
+SamplerEngine::render() -> code Sampler::Renderer::serviceSteals()
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code (anonymous namespace)::serviceSteals((anonymous namespace)::Runtime&)
+# December 7: Wavetable's overload governor runs after four renders over 2,500 us:
+# a ten-voice scan that may start one tail's fade. Other blocks pay one compare.
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code (anonymous namespace)::governor((anonymous namespace)::Runtime&)
+# December 7: SynthReverb::run, on exact-length delay lines, is the reverb kernel
+# kept in SRAM for every engine.
+# December 7, 2026: the SDK's single-precision expf, logf, sinf/cosf, tanf and
+# log2f moved to SRAM (per-voice control math every block). objdump names the
+# double-precision save-state stub after tanf as tanf's, and atan2f and fmodf,
+# still in flash, now sit next to each other; neither is a new call.
+__wrap_tanf -> code generic_save_state
+# December 7: each core keeps its evaluated Wavetable parameters between blocks;
+# render() recopies the patch's base values only when the patch or the set of
+# routed parameters changes.
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code memmove
+__wrap_atan2f -> code __wrap_powf
+__wrap_powf -> code __wrap_atan2f
+
+# December 13: AMY removed. PhysicalModel::render is each core's share of a
+# block: it clears that core's scratch and bus (memset), works out each
+# string's pitch and level, runs the resident kernel and mixes its two pickups.
+# block() hands the upper strings to core 1 and asks once whether any string
+# sounds before an exciter change. The output stage is physicalOutput, and the
+# reverb's room-size step is named for its own network type. Drive's level
+# table is read when Drive, its character or the note changes.
+(anonymous namespace)::block() -> code PhysicalModel::anyAudible()
+(anonymous namespace)::block() -> data (anonymous namespace)::renderUpperStrings()
+(anonymous namespace)::physicalOutput(float*) -> code __wrap_memcpy
+(anonymous namespace)::targets(unsigned int, float) -> data StringDriveLevel::gains
+PhysicalModel::render(unsigned int, unsigned int, unsigned int) -> code (anonymous namespace)::updatePitchGesture(unsigned int)
+PhysicalModel::render(unsigned int, unsigned int, unsigned int) -> code memset
+SynthReverb::State::process(float*, unsigned int, float, float, float, float) [clone .constprop.0] -> code SynthReverb::retune(SynthReverb::Network*, float, float, bool, float&)
+SynthReverb::State::process(long*, long*, unsigned int, float, float, float, float, float) [clone .constprop.0] -> code SynthReverb::retune(SynthReverb::Network*, float, float, bool, float&)
+entry (anonymous namespace)::renderUpperStrings()

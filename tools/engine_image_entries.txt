@@ -1,0 +1,82 @@
+# Calls and pointers into an engine image from code outside it, checked by
+# tools/check_engine_memory.py. An image holds code only one engine (or, for
+# the rack, Physical Strings and Wavetable) runs, and it is resident only while
+# that engine is selected. Before adding a line, confirm the caller runs only
+# while that engine's images are loaded (EngineMemory::begin/end).
+
+# Physical Strings (physical_engine.cpp) dispatches into its own image and the
+# rack. block() and renderUpperStrings() run only while it is prepared;
+# PhysicalEngine::event(), panic() and startNote() return before any of it
+# unless `initialized`, and begin() runs after EngineMemory::begin loaded the
+# image. startString() and PhysicalModel::noteOff() are a note's start and
+# release, called from those; pitchTarget() runs from startString and from
+# Physical's own render.
+(anonymous namespace)::block() -> physical: (anonymous namespace)::physicalOutput(float*)
+(anonymous namespace)::block() -> physical: PhysicalModel::mix()
+(anonymous namespace)::block() -> physical: PhysicalModel::render(unsigned int, unsigned int, unsigned int)
+(anonymous namespace)::block() -> physical: PhysicalModulation::beginBlock(float)
+(anonymous namespace)::block() -> rack: SynthRack::outputGain()
+(anonymous namespace)::pitchTarget(unsigned int) -> physical: (anonymous namespace)::readAll(Modulation::Sources&, unsigned int)
+(anonymous namespace)::renderUpperStrings() -> physical: PhysicalModel::render(unsigned int, unsigned int, unsigned int)
+(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::control(unsigned int, unsigned int)
+(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::directControl(unsigned int)
+(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::levelGain(unsigned int)
+(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::readAll(Modulation::Sources&, unsigned int)
+(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::targets(unsigned int, float)
+PhysicalEngine::begin(void (*)()) -> rack: SynthRack::outputGain()
+PhysicalModel::noteOff(unsigned int) -> physical: (anonymous namespace)::control(unsigned int, unsigned int)
+
+# SynthEngine::render() reaches the rack only for the selected Wavetable, whose
+# output stage calls it through the pointer passed here.
+SynthEngine::render() -> rack: SynthRack::outputGain()
+SynthEngine::render() -> rack: SynthRack::process(float*, float*, unsigned int)
+
+# Sampler dispatch: render() and renderWorker() run only for the selected
+# Sampler; service() returns unless a Sampler runtime exists, which is created
+# after the Sampler image loads and released before the region is reused.
+SamplerEngine::(anonymous namespace)::prepareRenderer() -> sampler: (anonymous namespace)::fetch(void*, unsigned int, unsigned long, unsigned int, short*)
+SamplerEngine::render() -> sampler: Sampler::Renderer::prepareBlock(unsigned int)
+SamplerEngine::render() -> sampler: SamplerEngine::mixOutput((anonymous namespace)::Runtime&)
+SamplerEngine::render() -> sampler: void Sampler::Renderer::render<0u>()
+SamplerEngine::renderWorker() -> sampler: Sampler::Renderer::prepareBlock(unsigned int)
+SamplerEngine::renderWorker() -> sampler: void Sampler::Renderer::render<1u>()
+SamplerEngine::service() -> sampler: Sampler::pageCrc32(unsigned char const*, unsigned int) [clone .constprop.0]
+SamplerEngine::service() -> sampler: SamplerReader::copyPage(void*, void const*, unsigned int)
+
+# Wavetable dispatch: render() and renderWorker() run only for the selected
+# Wavetable.
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> wavetable: (anonymous namespace)::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float)
+WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> wavetable: (anonymous namespace)::renderCore(unsigned int)
+WavetableEngine::renderWorker() -> wavetable: (anonymous namespace)::renderCore(unsigned int)
+
+# Engine-session state (HB_PHYSICAL_DATA). Voice owners, what Poly glide leaves
+# from, sustain flags and the steal queue are reset by PhysicalEngine::begin() after EngineMemory::begin and
+# read only while Physical Strings is prepared: event(), panic() and held()
+# return before them unless `initialized`; startNote, serviceSteals, bassSlot
+# and keepBass run only from event() and block().
+(anonymous namespace)::bassSlot(int) [clone .constprop.0] -> physical: (anonymous namespace)::owners
+(anonymous namespace)::keepBass(int, bool) -> physical: (anonymous namespace)::owners
+(anonymous namespace)::keepBass(int, bool) -> physical: (anonymous namespace)::sustained
+PhysicalEngine::begin(void (*)()) -> physical: (anonymous namespace)::owners
+PhysicalEngine::begin(void (*)()) -> physical: (anonymous namespace)::polyGlide
+PhysicalEngine::begin(void (*)()) -> physical: (anonymous namespace)::stealPending
+PhysicalEngine::begin(void (*)()) -> physical: (anonymous namespace)::sustained
+PhysicalEngine::event(MusicalSpi::Event const&) [clone .part.0] -> physical: (anonymous namespace)::owners
+PhysicalEngine::event(MusicalSpi::Event const&) [clone .part.0] -> physical: (anonymous namespace)::polyGlide
+PhysicalEngine::event(MusicalSpi::Event const&) [clone .part.0] -> physical: (anonymous namespace)::stealPending
+PhysicalEngine::event(MusicalSpi::Event const&) [clone .part.0] -> physical: (anonymous namespace)::sustained
+PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::owners
+PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::polyGlide
+PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::stealPending
+PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::sustained
+PhysicalEngine::serviceSteals() -> physical: (anonymous namespace)::stealPending
+PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::owners
+PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::polyGlide
+PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::stealPending
+PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::sustained
+# Engine-session state (HB_WAVETABLE_DATA). The warp and drawn-drive tables are
+# rebuilt by configure() for each runtime; Engine* staging (transfer) is
+# reached only through WavetableEngine::event of a prepared Wavetable.
+(anonymous namespace)::buildCurves((anonymous namespace)::Runtime&, WavetableSynth::Patch const&) [clone .constprop.0] -> wavetable: (anonymous namespace)::drawnDrive
+(anonymous namespace)::buildCurves((anonymous namespace)::Runtime&, WavetableSynth::Patch const&) [clone .constprop.0] -> wavetable: (anonymous namespace)::warpCurve
+WavetableEngine::patchEvent(MusicalSpi::Event const&) -> wavetable: (anonymous namespace)::transfer

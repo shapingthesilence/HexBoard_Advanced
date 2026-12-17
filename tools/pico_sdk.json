@@ -1,0 +1,12 @@
+{
+  "version": "2.3.1",
+  "arduino_core": "6.2.0",
+  "arduino_revision": "ca7b727df0e1b4266d6e09f93800ac839c2f4052",
+  "sdk_revision": "079c6f39023649b154152db30f1d781e884879bc",
+  "files": {
+    "source.tar.gz": {"url": "https://codeload.github.com/raspberrypi/pico-sdk/tar.gz/refs/tags/2.3.1", "sha256": "38d315b7091985134721cd3bb6a9656f0ef8462ec8dc7b62d5886bc7a9d275a2"},
+    "libpico.a": {"path": "lib/rp2350/libpico.a", "sha256": "1aaa45fe169c2cd759a11f084ef89ab27b3c959d24c2458dc8292a60dd6b01ec"},
+    "version.h": {"path": "include/rp2350/pico_base/pico/version.h", "sha256": "38c1b83b53cb23f7002fb646e71ea7a3e45e2562747a4c9077056864006bb068"},
+    "config_autogen.h": {"path": "include/rp2350/pico_base/pico/config_autogen.h", "sha256": "eba5e891b577ad2c133549eb9c5126f3a7869cbd40e87c1d5d0ccd0652bb0707"}
+  }
+}

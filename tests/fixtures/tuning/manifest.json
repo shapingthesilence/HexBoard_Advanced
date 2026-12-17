@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/shapingthesilence/HexBoard",
+  "commit": "02c981ccc562dc615b5ed18cf27972375f3b8012",
+  "producer": "web/src/catalogs/layoutsCatalog.ts",
+  "format": "HBS1 UserTuning schema 2.0 (bundle child object)",
+  "files": {
+    "12edo.hbs": "7a7790eb2ae837189e5ad072a44c77104095fa41c5b3c5b1b51b9d798c1dc78a",
+    "31edo.hbs": "ffb18508a3ee3f0bbd46b2cb4641799d2822ec90ae21fe2e27fd499cc5fad960",
+    "bohlen-pierce.hbs": "6f7a3e0a07e08cc62739fee9913ff88f26a076c3b91726bc50e706215f8d1885",
+    "unequal.hbs": "020571e35e871bf69d50b8ebea0b0558332856a651f18412828a58dfd95d2db4",
+    "non-octave.hbs": "beca232078f5c2c334a6925de53fe21894a52291b40f3a420632e04000faa0a9",
+    "1024edo.hbs": "033a228c1ba15477aba6a4c27eff62b7f351cba77c9a6c780130b9586f516660"
+  }
+}

@@ -1,0 +1,53 @@
+"""Linked hot-path regressions that cannot be checked by root symbol placement."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from check_render_memory import inspect
+
+DISASSEMBLY = """Disassembly of section .hb_physical_strike:
+20021000 <other>:
+20021000: 4770       bx lr
+Disassembly of section .hb_wavetable_code:
+20021000 <render>:
+20021000: f000 f802  bl 20021008 <trig_veneer>
+20021004: 4798       blx r3
+20021006: 4770       bx lr
+20021008 <trig_veneer>:
+20021008: f85f f000  ldr.w pc, [pc]
+2002100c: 10000001   .word 0x10000001
+Disassembly of section .text:
+10000000 <trig>:
+10000000: f000 f802  bl 10000008 <reduce>
+10000004: 4770       bx lr
+10000008 <reduce>:
+10000008: 4770       bx lr
+1000000c: 10010004   .word 0x10010004
+            1000000c: R_ARM_ABS32 .rodata
+"""
+SYMBOLS = '10010000 l     O .rodata 00000010 coefficients\n'
+
+
+class RenderMemoryAuditTest(unittest.TestCase):
+    def test_veneer_math_table_and_callback(self):
+        findings, errors, _ = inspect(DISASSEMBLY, SYMBOLS, ('render',), set())
+        self.assertEqual(errors, set())
+        self.assertEqual(findings, {'render -> code trig', 'trig -> code reduce',
+                                    'reduce -> data coefficients', 'render -> indirect blx (1 sites)'})
+
+    def test_other_overlay_at_same_address_has_no_flash_edge(self):
+        findings, errors, _ = inspect(DISASSEMBLY, SYMBOLS, ('other',), set())
+        self.assertEqual((findings, errors), (set(), set()))
+
+    def test_fail_closed(self):
+        damaged = DISASSEMBLY.replace('.word 0x10000001', '.short 0').replace('R_ARM_ABS32', 'R_ARM_NEW')
+        _, errors, _ = inspect(damaged, SYMBOLS, ('render', 'missing'), {'coefficients'})
+        self.assertIn('unknown veneer trig_veneer', errors)
+        self.assertIn('missing root missing', errors)
+        self.assertIn('missing SRAM symbol coefficients', errors)
+        self.assertTrue(any('missing linked relocations' in e for e in errors))
+
+
+if __name__ == '__main__':
+    unittest.main()

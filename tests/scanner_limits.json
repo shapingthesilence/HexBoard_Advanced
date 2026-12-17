@@ -1,0 +1,9 @@
+{
+  "jitter_pp_us": 0,
+  "period_max_us": 893,
+  "window_scan_max_us": 923,
+  "window_overruns": 0,
+  "window_invalid_frames": 0,
+  "queue_dropped": 0,
+  "queue_gaps": 0
+}

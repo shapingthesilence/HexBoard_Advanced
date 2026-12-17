@@ -1,0 +1,22 @@
+{
+  "commit": "f326329533bd04e9c224326f969bdb62eea12c95",
+  "producer": "web/src/catalogs/layoutsCatalog.ts and hexBoardGeometry.ts",
+  "files": {
+    "tuning.hbs": "7164610ef05bf4a664fafdf7670aac5718b83ff29328d3c7551f9291924a40f9",
+    "wicki.hbs": "fb488d4fdc0e430a3c7c759274c089e0d54f44c11a83b2f68f840efb7d420eff",
+    "rotated.hbs": "b493bd657d08a9fd6d9919f8a0eed3c3c413174d256392b309ec0bfdd6f53011",
+    "mirrored.hbs": "64d30daf5cc26de80f3c02374bb68d0778f0956ab28f377987586bc636c7fd02",
+    "palette.hbs": "6fe4bf31909f93bdd926d6af093c2a9e0f8924f156c1bd72f0ab2291aa3b8c65",
+    "mode0.hbs": "4eda2f6329f144b2aa87fa78d712bb7cc2eb76058c5a7b2643c2793b4c045a2d",
+    "mode1.hbs": "02280e59dcc952a08265aeba8f7bc63451f11caff6a5eec3b41a8844246bd4a9",
+    "mode2.hbs": "99a236af76797d83582d2e45ece31247bc5d3a64e351d2288004845ca2b61ddd",
+    "mode3.hbs": "dd86dcacfad1b60339b9cdfc590ab35acd91b80eccdb6c154f35eaafe91c3e61",
+    "mode4.hbs": "c3941975148cc8aaf59a35f2c7e82acefd30d82332b0726fa4fab1c4e83e2847",
+    "mode5.hbs": "aaf37fa38da842ba560011ddce02d55da0dc0b2de7b60862a8759fd71b49e2f6",
+    "mode6.hbs": "e2e08b2162e23418d5a78b533cf856c9004045705733319c6cdb38fa61ba6690",
+    "mode7.hbs": "20d3210e81a7831f0e8f8fc8ca5a5da9267d75f308aad7dbbcba27d113beae80",
+    "scale.hbs": "44d7dabcf40511325f31e6d2ed2d29b3f46e5b5034939e74ee3ae2a46fbd3485",
+    "map.hbs": "a91e7ad85a49ebd343a23d07eef09a158c3dc48762c52e4216647f1df0cdbac8",
+    "expected.h": "fc62e29d78900eb4b3c5edf159bf6af45a37daa27c66e2ad7650ecfa06d114c2"
+  }
+}

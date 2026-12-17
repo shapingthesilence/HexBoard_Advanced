@@ -1,0 +1,52 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HexBoard_Advanced
+    env:
+      WEB_SOURCE: ${{ github.workspace }}/HexBoard
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: HexBoard_Advanced
+          persist-credentials: false
+      - name: Check out the compatible HexBoard Sync revision
+        uses: actions/checkout@v4
+        with:
+          repository: shapingthesilence/HexBoard
+          # The development commit this firmware is tested with.
+          ref: 0590a0ab894c0b9353a2f34a9feee7026149c8f5
+          path: HexBoard
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.5.0'
+      - name: Install the pinned Arduino-Pico core
+        run: |
+          core_version=$(python3 -c 'import json; print(json.load(open("tools/pico_sdk.json"))["arduino_core"])')
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+          arduino-cli core update-index
+          arduino-cli core install "rp2040:rp2040@$core_version"
+      - name: Install the pinned Arduino libraries
+        # The OLED renderer draws with Adafruit GFX's classic font.
+        run: arduino-cli lib install "Adafruit GFX Library@1.12.6" "Adafruit BusIO@1.17.4"
+      - name: Host contracts, firmware builds and bundle audits
+        run: make check-bundle
+      - name: Content decoder memory and undefined-behavior checks
+        run: |
+          c++ -std=c++17 -O1 -g -fsanitize=address,undefined tests/tuning_test.cpp src/content/tuning.cpp -o /tmp/tuning-test
+          /tmp/tuning-test
+          c++ -std=c++17 -O1 -g -Itests/host_stubs -fsanitize=address,undefined tests/preview_test.cpp src/content/preview.cpp src/content/tuning.cpp -o /tmp/preview-test
+          /tmp/preview-test

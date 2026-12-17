@@ -1,0 +1,48 @@
+# HexBoard Advanced
+
+The firmware source and 3D-printable case for the HexBoard Advanced, so you can
+modify your board and share what you make.
+
+You can [order a HexBoard](https://shapingthesilence.com/) if you are interested
+in the hardware. The original HexBoard and HexBoard Sync, the web app that works
+with both boards, live in [shapingthesilence/HexBoard](https://github.com/shapingthesilence/HexBoard).
+
+## What is here
+
+| Folder | Contents |
+| --- | --- |
+| `HexBoard_Advanced.ino`, `src/` | Firmware for the main processor: keys, tuning, MIDI, lights, display and menu |
+| `firmware/` | Firmware for the audio processor: the synth engines, effects, SD card and audio output |
+| `hardware/case/` | The case as a FreeCAD model and STL files |
+| `tests/`, `tools/` | Tests that run on your computer, and the build scripts |
+| `docs/` | [Build and install the firmware](docs/building.md), and [find your way around the source](docs/firmware.md) |
+
+Schematics, circuit board files and the parts list are not published. The
+factory sounds are not part of this repository either, and nothing here
+licenses them. Installing firmware leaves the sounds on your board in place.
+
+## Make it yours
+
+You are welcome to change the firmware, publish your version and sell or share
+it under the GPL. You are welcome to remix the case and share it, for
+noncommercial use.
+
+- If you share a firmware file, share its source too. The GPL requires it.
+- Give your version its own name or version number (`src/config/version.h`), so
+  players can tell it from the official firmware.
+- The licenses cover the files, not the names. Please don't use the HexBoard or
+  Shaping The Silence names or logos in a way that suggests your product or
+  firmware is made or endorsed by Shaping The Silence. Saying it is "for
+  HexBoard Advanced" is fine.
+
+## Licenses
+
+| What | License |
+| --- | --- |
+| Firmware, tests, tools and documentation | [GNU GPL version 3](LICENSE.md) |
+| Everything in `hardware/`, except the display model | [CC BY-NC-SA 4.0](hardware/LICENSE.md) |
+| Code from other projects | Its own license, listed in [third-party code](third_party/README.md) |
+
+Copyright © 2026 Jared DeCook, Shaping The Silence.
+
+For commercial use of the case, [contact Shaping The Silence](https://shapingthesilence.com/).
