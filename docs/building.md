@@ -57,6 +57,17 @@ make upload-picotool PORT=/dev/cu.usbmodemXXXX
 
 To go back, install the official firmware file the same way.
 
+## If the firmware won't start
+
+You can always reach the USB drive with the bootloader button, whatever is
+installed. Two buttons sit next to the USB port: the one that is easy to press is
+the power button, and the one that is harder to press is the bootloader button.
+
+1. Unplug USB.
+2. Hold the bootloader button while you plug USB back in.
+3. The board appears on your computer as a USB drive. Copy a working `.uf2` file
+   onto it, such as the official firmware.
+
 ## Test
 
 The tests run on your computer. Some share code with HexBoard Sync and need

@@ -17,6 +17,6 @@
 In the model, start with **Frame Parameters** for clearances, thicknesses and
 key spacing. `PCB_Blank` is a plain stand-in for the circuit board with its
 outline and mounting holes, so check the fit of anything near the board against
-your own HexBoard. The battery and display are there for reference.
+your own HexBoard. The battery and the display (Waveshare's model) are there for reference.
 
 License: [CC BY-NC-SA 4.0](LICENSE.md), noncommercial use only.

@@ -15,6 +15,7 @@ you changed, use the same license, and do not use them commercially. Selling the
 files or parts printed from them is commercial use and needs permission from
 [Shaping The Silence](https://shapingthesilence.com/).
 
-The FreeCAD model also contains a reference model of the 1.5-inch RGB OLED
-module and its standoffs. It is there to show the fit, was not made by Shaping
-The Silence, and is not covered by this license.
+The FreeCAD model also contains Waveshare's publicly distributed model of its
+[1.5-inch RGB OLED module](https://www.waveshare.com/1.5inch-rgb-oled-module.htm)
+and standoffs. It is there to show the fit, belongs to Waveshare, and is not
+covered by this license.
