@@ -121,17 +121,26 @@ constexpr unsigned kContour=kDetailRoutes+8*kDetailStride, kCustomBody=kContour+
 constexpr unsigned kKeyRows=kParameters+2+kDetailCount, kKeyRanges=kKeyRoutes+kKeyRows,
     kExtensions=kKeyRanges+(kKeyRows+7)/8;
 // Each added voice control owns its base, 13 depths and two range words.
-enum Extension : unsigned { PairAM, PairRing, PairFeed, PairPoint, Regeneration, Sweep, PairPitch, ExtensionCount };
+enum Extension : unsigned { PairAM, PairRing, PairFeed, PairPoint, Regeneration, Sweep, PairPitch, PairPan, PairWidth, ExtensionCount };
 constexpr unsigned kExtSources=Modulation::kPhysicalSources+1,kExtStride=1+kExtSources+2;
-constexpr unsigned extension(unsigned id){return kExtensions+id*kExtStride;}
+// One lone word (kPartnerAlone) sits before Pan.
+constexpr unsigned extension(unsigned id){return kExtensions+id*kExtStride+(id>=PairPan);}
 // 0: String's Offset and Fine move both strings. 1: only the main string.
-constexpr unsigned kPartnerAlone=extension(ExtensionCount),kSettings=kPartnerAlone+1;
+constexpr unsigned kPartnerAlone=extension(PairPan)-1;
+// How far apart the strings sit: 100 together, 200 String left and Partner
+// right, 0 the other way round. Its depths and ranges follow it.
+constexpr unsigned kPartnerPan=extension(PairPan),kPanCentre=100;
+// PairWidth spreads the partner alone. At 0 it is heard at one point, as in
+// every sound saved before.
+constexpr unsigned kSettings=extension(ExtensionCount);
+static_assert(kPartnerPan==kPartnerAlone+1);
 inline bool extensionActive(const uint16_t* settings,unsigned row){
   return row==Regeneration||row==Sweep||settings[kPartner]!=0;
 }
 inline bool validExtension(unsigned id,unsigned value){
   if(id==kPartnerAlone)return value<=1;
-  const unsigned col=(id-kExtensions)%kExtStride;
+  if(id==kPartnerPan)return value<=2*kPanCentre;
+  const unsigned col=(id-kExtensions-(id>kPartnerPan))%kExtStride;
   if(col<=kExtSources)return true;
   for(unsigned i=0;i<8;++i){
     const unsigned source=(col-kExtSources-1)*8+i,range=value>>(2*i)&3;

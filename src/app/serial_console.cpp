@@ -1404,7 +1404,7 @@ void dispatchCommand(char* line) {
     }
     else if(action&&!strcmp(action,"bench"))DeviceMenu::benchmark();
     else if(action&&!strcmp(action,"reset"))DeviceMenu::resetTiming();
-    else if(action&&!strcmp(action,"edit")){if(!DeviceMenu::editSound())Serial.println("error,menu_edit_needs_playing_wavetable");}
+    else if(action&&!strcmp(action,"edit")){if(!DeviceMenu::editSound())Serial.println("error,menu_edit_needs_lunawave_or_skybow");}
     else if(action&&!strcmp(action,"stick")){
       // Bench: hold the stick at X Y (+-2047 from centre, down and right positive), optionally pressed, for MS.
       const char* xs=strtok_r(nullptr," \t",&saveptr);const char* ys=strtok_r(nullptr," \t",&saveptr);const char* ps=strtok_r(nullptr," \t",&saveptr);const char* ms=strtok_r(nullptr," \t",&saveptr);

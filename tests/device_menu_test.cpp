@@ -155,18 +155,27 @@ bool requestStart(MusicalSpi::Instrument){++stickStarts;synthRunning=true;return
 unsigned plainStarts=0;MusicalSpi::Instrument testInstrument{};
 bool startPlainWavetable(){++plainStarts;testInstrument=MusicalSpi::Instrument::Wavetable;synthPending=true;return true;}void requestStop(){++stickStops;synthRunning=false;}
 MusicalSpi::Instrument selectedInstrument(){return testInstrument;}
-// The sound editor's view of the synth: a patch and rack with main's own checks.
-FakeSound sound;
+// The sound editor's view of the synth: a patch and rack with main's own checks,
+// and a SkyBow sound for when Physical Strings plays. The rack is the playing synth's.
+FakeSound sound;FakeBow bow;
+FakeSound& playing(){return testInstrument==MusicalSpi::Instrument::Physical?static_cast<FakeSound&>(bow):sound;}
+uint32_t stringsWord(unsigned id){return bow.bow(id);}
+bool setStringsWord(unsigned id,uint32_t value){return bow.setBow(id,value);}
+const PhysicalMatrix::Patch& matrixState(){return bow.matrix;}
+bool editMatrix(const PhysicalMatrix::Patch& matrix){return bow.setBowMatrix(matrix);}
+unsigned stringsLoad(){return bow.load();}
+unsigned stringsSample(){return bow.recording;}
+bool setStringsSample(bool on){return bow.setBowSample(on);}
 uint32_t engineWord(unsigned id){return sound.word(id);}
 unsigned wavetableWordCount(){return WavetableSynth::wordCount(sound.patch);}
 bool advancedEdit(unsigned id,uint32_t value){return sound.edit(id,value);}
 bool advancedRoute(unsigned slot,uint32_t key,int32_t depth){return sound.route(slot,key,depth);}
-const MusicalSpi::FxRack& fxState(){return sound.effects;}
-bool editFxValue(unsigned row,unsigned column,uint16_t value){return sound.setFx(row,column,value);}
-bool editFxRoute(unsigned target,unsigned source,int32_t depth){return sound.setFxRoute(target,source,depth);}
-bool editFxOrder(const uint8_t* order){return sound.setFxOrder(order);}
-bool applyFx(const MusicalSpi::FxRack& rack){return sound.setRack(rack);}
-bool takeBudgetRejection(){return sound.budgetRejected();}
+const MusicalSpi::FxRack& fxState(){return playing().effects;}
+bool editFxValue(unsigned row,unsigned column,uint16_t value){return playing().setFx(row,column,value);}
+bool editFxRoute(unsigned target,unsigned source,int32_t depth){return playing().setFxRoute(target,source,depth);}
+bool editFxOrder(const uint8_t* order){return playing().setFxOrder(order);}
+bool applyFx(const MusicalSpi::FxRack& rack){return playing().setRack(rack);}
+bool takeBudgetRejection(){return playing().budgetRejected();}
 unsigned wavetableLoad(){return sound.load();}
 Expression expression(){return {};}
 void tilt(int16_t& x,int16_t& y){x=y=0;}
@@ -246,11 +255,11 @@ int main(){
   // The Synth page ends at Velocity: the speaker drive follows the volume.
   assert(MenuNavigation::State::rowCount(Page::Synth)==SynthRow::Count&&SynthRow::Velocity==SynthRow::Count-1);
   {
-    // Edit sound: Wavetable only. Another engine playing is refused; with
+    // Edit sound: LunaWave and SkyBow. An EmberTape instrument playing is refused; with
     // nothing playing, a plain Wavetable sound starts and the editor opens on it.
     using SynthOutput::sound;namespace W=WavetableSynth;
-    SynthOutput::testInstrument=MusicalSpi::Instrument::Physical;
-    synthRunning=true;choose(Page::Synth,SynthRow::EditSound);assert(navigation.page==Page::Synth&&!strcmp(presetNotice,"LunaWave sounds only")&&!SoundEditor::isOpen());
+    SynthOutput::testInstrument=MusicalSpi::Instrument::Sampler;
+    synthRunning=true;choose(Page::Synth,SynthRow::EditSound);assert(navigation.page==Page::Synth&&!strcmp(presetNotice,"LunaWave, SkyBow only")&&!SoundEditor::isOpen());
     synthRunning=false;choose(Page::Synth,SynthRow::EditSound);
     assert(SynthOutput::plainStarts==1&&navigation.page==Page::Synth&&!strcmp(presetNotice,"New LunaWave sound...")&&!SoundEditor::isOpen());
     tick();assert(navigation.page==Page::Synth&&!SoundEditor::isOpen()); // Still starting.
@@ -394,6 +403,26 @@ int main(){
       choose(Page::Synth,SynthRow::EditSound);for(unsigned i=0;i<6;++i)tick();assert(SoundEditor::isOpen()&&!KeyControls::gate.borrowing()&&litCount==0&&on(kFaderFirst)&&off(kFaderFirst));
       ++SynthOutput::testSerial;tick();assert(!SoundEditor::isOpen());
       for(bool held:MidiOutput::sounding)assert(!held);
+    }
+    {
+      // SkyBow: the same row opens the same editor on the string that is playing.
+      using SynthOutput::bow;namespace BW=PhysicalWords;
+      SynthOutput::testInstrument=MusicalSpi::Instrument::Physical;synthRunning=true;bow=FakeBow{};
+      choose(Page::Synth,SynthRow::EditSound);assert(navigation.page==Page::SoundEdit&&SoundEditor::isOpen()&&!strcmp(SoundEditor::pageName(),"SkyBow"));
+      refresh(true);if(SoundEditor::pictureDue()){refreshed=fake_millis;DeviceMenu::loop();}
+      // Up to Exciter, down to a value, hold it and tap: one percent, sent as its own word.
+      for(unsigned i=0;i<6;++i)tick(2048,0);for(unsigned i=0;i<4;++i)tick();assert(!strcmp(SoundEditor::pageName(),"Exciter"));
+      for(unsigned i=0;i<4;++i){tick(2048,4095);tick();}tick(4095);tick();
+      const unsigned edits=bow.bowEdits;const uint16_t was=bow.strings.parameters[MusicalSpi::ExcitationPosition];
+      tick(2048,0);tick();assert(bow.bowEdits==edits+1&&bow.strings.parameters[MusicalSpi::ExcitationPosition]==was+655);
+      // The sound menu names the synth and prices the sound by its own estimate.
+      tick(0);tick();tick(0);tick();assert(!strcmp(SoundEditor::pageName(),"SkyBow"));
+      tick(2048,2048,true);tick();assert(!strcmp(SoundEditor::pageName(),"Sound"));refresh(true);
+      assert(!strcmp(scene.lines[2],"SkyBow")&&!strncmp(scene.values[2],"DSP ",4)&&atoi(scene.values[2]+4)==int(bow.load()));
+      // LunaWave taking over ends the session, as SkyBow ends LunaWave's.
+      SynthOutput::testInstrument=MusicalSpi::Instrument::Wavetable;tick();assert(navigation.page==Page::Synth&&!SoundEditor::isOpen());
+      choose(Page::Synth,SynthRow::EditSound);assert(SoundEditor::isOpen()&&!strcmp(SoundEditor::pageName(),"Hex"));
+      SynthOutput::testInstrument=MusicalSpi::Instrument::Physical;tick();assert(!SoundEditor::isOpen());
     }
     SynthOutput::testInstrument=MusicalSpi::Instrument{};synthRunning=false;presetNotice="";
   }

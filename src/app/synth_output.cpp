@@ -19,6 +19,7 @@
 #include <new>
 #include "../synth/protocol.h"
 #include "../synth/dsp_budget.h"
+#include "../synth/physical_words.h"
 #include "../sampler/key_damper.h"
 #include "../sampler/settings.h"
 #include "../calibration/linearization_lut.h"
@@ -773,7 +774,7 @@ static bool serviceStart() {
     ConfigurationBatch ordered;
     for (unsigned p = 0; p < MusicalSpi::kPhysicalParameters; ++p) {
       setParameter(p, parameters[p]);
-      for (unsigned source = 0; !MusicalSpi::discreteParameter(p) && source < MusicalSpi::kPhysicalSources; ++source) setRoute(p, source, routes[p][source]);
+      for (unsigned source = 0; MusicalSpi::routable(p) && source < MusicalSpi::kPhysicalSources; ++source) setRoute(p, source, routes[p][source]);
     }
   }
   // Start already queues the physical model; defer FX until that batch drains.
@@ -1362,7 +1363,7 @@ bool applyModel(const uint16_t* values, const int32_t* depths) {
   if (running) { MusicalSpi::Event e; e.kind = MusicalSpi::PresetBegin; emit(e); }
   for (unsigned p = 0; p < MusicalSpi::kPhysicalParameters; ++p) {
     setParameter(p, values[p]);
-    for (unsigned s = 0; !MusicalSpi::discreteParameter(p) && s < MusicalSpi::kPhysicalSources; ++s) setRoute(p, s, depths[p * MusicalSpi::kPhysicalSources + s]);
+    for (unsigned s = 0; MusicalSpi::routable(p) && s < MusicalSpi::kPhysicalSources; ++s) setRoute(p, s, depths[p * MusicalSpi::kPhysicalSources + s]);
   }
   if (running) { MusicalSpi::Event e; e.kind = MusicalSpi::PresetCommit; emit(e); }
   return true;
@@ -1394,6 +1395,52 @@ bool applyMatrix(const PhysicalMatrix::Patch& patch){
   physicalMatrix=patch;
   return applyModulation(modSettings,modRoutes);
 }
+bool editMatrix(const PhysicalMatrix::Patch& patch){
+  if(!patch.valid())return false;
+  unsigned groups=0;
+  for(unsigned i=0;i<PhysicalMatrix::kWords;i+=4)groups+=memcmp(patch.words+i,physicalMatrix.words+i,4*sizeof(uint16_t))!=0;
+  if(!groups)return true;
+  // A change this wide is a new matrix: send it whole.
+  if(groups>16)return applyMatrix(patch);
+  auto next=strings();next.matrix=&patch;
+  if(!stringsFit(next)||!roomForEdit(2+groups))return false;
+  // Audio stages the settings and matrix it has at PresetBegin, so the changed words alone travel.
+  if(running&&!modPending){
+    ConfigurationBatch ordered;
+    MusicalSpi::Event e;e.kind=MusicalSpi::PresetBegin;emit(e);
+    for(unsigned i=0;i<PhysicalMatrix::kWords;i+=4){
+      if(!memcmp(patch.words+i,physicalMatrix.words+i,4*sizeof(uint16_t)))continue;
+      e={};e.kind=MusicalSpi::MatrixWords;e.id=uint16_t(MusicalSpi::kMatrixStart+i);
+      e.value=int32_t(uint32_t(patch.words[i])|uint32_t(patch.words[i+1])<<16);e.generation=uint32_t(patch.words[i+2])|uint32_t(patch.words[i+3])<<16;emit(e);
+    }
+    e={};e.kind=MusicalSpi::PresetCommit;emit(e);
+  }
+  physicalMatrix=patch;return true;
+}
+uint32_t stringsWord(unsigned id){
+  namespace Words=PhysicalWords;
+  if(id<Words::kSettings)return parameters[id];
+  if(id<Words::kRoutes)return modSettings[id-Words::kSettings];
+  if(id<Words::kTilt)return uint32_t(routes[(id-Words::kRoutes)/3][(id-Words::kRoutes)%3]+int32_t(Words::kBias));
+  if(id<Words::kModulation)return uint32_t(tiltRoutes[id-Words::kTilt]+int32_t(Words::kBias));
+  if(id<Words::kControllers)return uint32_t(modRoutes[id-Words::kModulation]+int32_t(Words::kBias));
+  return id<Words::kCount?uint32_t(controllerRoutes[id-Words::kControllers]+int32_t(Words::kBias)):0;
+}
+bool setStringsWord(unsigned id,uint32_t value){
+  namespace Words=PhysicalWords;
+  if(!Words::valid(id,value))return false;
+  if(stringsWord(id)==value)return true;
+  const int32_t depth=int32_t(value)-int32_t(Words::kBias);
+  if(id<Words::kSettings)return setParameter(uint8_t(id),uint16_t(value));
+  if(id<Words::kRoutes)return setModSetting(id-Words::kSettings,uint16_t(value));
+  if(id<Words::kTilt)return setRoute(uint8_t((id-Words::kRoutes)/3),uint8_t((id-Words::kRoutes)%3),depth);
+  if(id<Words::kModulation)return setTiltRoute(uint8_t((id-Words::kTilt)/2),uint8_t((id-Words::kTilt)%2),depth);
+  if(id<Words::kControllers)return setModRoute((id-Words::kModulation)/2,(id-Words::kModulation)%2,depth);
+  return setControllerRoute((id-Words::kControllers)/2,(id-Words::kControllers)%2,depth);
+}
+unsigned stringsLoad(){return DspBudget::cost(strings())*100/DspBudget::kLimitUs;}
+unsigned stringsSample(){return !sampleInfo.length||sampleInfo.uploading?0u:sampleInfo.enabled?2u:1u;}
+bool setStringsSample(bool on){return sampleConfigure(on,sampleInfo.gain,sampleInfo.direct);}
 void modulationState(uint16_t* settings,int32_t* depths){memcpy(settings,modSettings,sizeof(modSettings));memcpy(depths,modRoutes,sizeof(modRoutes));}
 bool setModSetting(unsigned id,uint16_t value){
   if(!MusicalSpi::validModSetting(id,value)||!roomForEdit())return false;

@@ -410,7 +410,7 @@ constexpr uint8_t kSoundChoice=1; // flags: stored sound choice is valid
 // flags: no preset held the sound, so the idea carries its own copy after the
 // events. soundChoice then starts with the sound's patch signature.
 constexpr uint8_t kSoundPatch=2;
-constexpr unsigned kSoundBytes=6560; // Most that copy may take.
+constexpr unsigned kSoundBytes=6624; // Most that copy may take.
 constexpr uint8_t kSetupContent=1; // setupFlags: content IDs are valid
 // ji: Dynamic JI as the idea was played (formerly reserved; zero in older ideas).
 constexpr uint8_t kJiRecorded=1,kJiOn=2;

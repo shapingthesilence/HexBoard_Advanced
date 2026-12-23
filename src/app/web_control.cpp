@@ -14,6 +14,7 @@
 #include <type_traits>
 
 #include "../calibration/calibration.h"
+#include "../config/version.h"
 #include "../content/preview.h"
 #include "../content/library.h"
 #include "board_bringup.h"
@@ -40,8 +41,8 @@ using HexBoardContent::Preview;
 // Additive Sync extensions: RAM content/model preview, no durable synth catalog.
 constexpr uint32_t capabilities =
     (1u << 9) | (1u << 14) | (1u << 16) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 13) | (1u << 17) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 23) | (1u << 25) | (1u << 26);  // 25: wavetable Engine* layout; 26: menu position (0x5a)
-// The longest frame is Physical Strings' modulation (1705 reply payload bytes);
-// at most 576 USB MIDI packets, inside the transport's bulk queue.
+// The longest frame is Physical Strings' modulation (1804 reply payload bytes);
+// at most 605 USB MIDI packets, inside the transport's bulk queue.
 constexpr unsigned objectCapacity = 16384, frameCapacity = MidiTransport::kMaxSysexBytes;
 Preview active, staging;
 bool activeTwelveEqual=true; // The playing tuning has twelve equal steps (the default layout does).
@@ -402,7 +403,10 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
           n==2+3*(PhysicalPitch::kKeyRoutes+MusicalSpi::kModRoutes)?PhysicalPitch::kKeyRoutes:
           n==2+3*(PhysicalPitch::kExtensions+MusicalSpi::kModRoutes)?PhysicalPitch::kExtensions:
           n==2+3*(PhysicalPitch::extension(PhysicalPitch::Sweep)+MusicalSpi::kModRoutes)?PhysicalPitch::extension(PhysicalPitch::Sweep):
-          n==2+3*(PhysicalPitch::kPartnerAlone+MusicalSpi::kModRoutes)?PhysicalPitch::kPartnerAlone:MusicalSpi::kModSettings;
+          n==2+3*(PhysicalPitch::kPartnerAlone+MusicalSpi::kModRoutes)?PhysicalPitch::kPartnerAlone:
+          n==2+3*(PhysicalPitch::kPartnerPan+MusicalSpi::kModRoutes)?PhysicalPitch::kPartnerPan:
+          n==2+3*(PhysicalPitch::kPartnerPan+1+MusicalSpi::kModRoutes)?PhysicalPitch::kPartnerPan+1:
+          n==2+3*(PhysicalPitch::extension(PhysicalPitch::PairWidth)+MusicalSpi::kModRoutes)?PhysicalPitch::extension(PhysicalPitch::PairWidth):MusicalSpi::kModSettings;
         if(n!=2+3*(count+MusicalSpi::kModRoutes))break;
         bool valid=true;
         for(unsigned i=count;i<MusicalSpi::kModSettings;++i)settings[i]=MusicalSpi::defaultModSetting(i);
@@ -925,6 +929,12 @@ void sync(const uint8_t* bytes, unsigned size) {
     if(n){nack(type,transaction,3);return;}
     MenuWhere::Report where;DeviceMenu::where(where);
     uint8_t payload[MenuWhere::kBytes];response(0x5b,transaction,payload,MenuWhere::encode(where,payload));return;
+  }
+  // Sync's update prompt. Firmware up to 1.0.5 answers this with "unknown message".
+  if(type==0x60){
+    if(n){nack(type,transaction,3);return;}
+    static_assert(sizeof(kFirmwareVersion)<=32,"Sync shows at most 31 characters");
+    response(0x61,transaction,reinterpret_cast<const uint8_t*>(kFirmwareVersion),sizeof(kFirmwareVersion)-1);return;
   }
   if(DeviceCalibration::active()&&type!=1&&type!=0x20){nack(type,transaction,8);return;}
   if(type==0x34&&((transfer&&objectType>=12)||settingsSaveRequested)&&n>=2&&p[1]!=0&&p[1]!=2){nack(type,transaction,8);return;}

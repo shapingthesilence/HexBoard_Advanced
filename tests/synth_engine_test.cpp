@@ -5,6 +5,7 @@
 #include "../firmware/audio/HexBoard_Audio/src/synth/sustained_contact.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/output_limiter.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/physical_model.h"
+#include <array>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -865,6 +866,127 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     checkPitch(pairOf220(true,29,32768,false,65535),330*std::pow(2.,200/1200.),4);
     // A moving main string leaves a partner on its own pitch at one length.
     assert(pairOf220(true,24,32768,true)!=pairOf220(false,24,32768,true));
+    // Felt muffles the string without pulling it flat: high or low, struck or
+    // bowed, and however quiet the note has become.
+    auto feltNote=[&](unsigned exciter,unsigned felt,double hz){
+      assert(prepare(Sound::Physical));
+      MusicalSpi::Event e;e.kind=MusicalSpi::Parameter;e.id=MusicalSpi::ExcitationMode;e.value=exciter;event(e);
+      e={};e.kind=MusicalSpi::ModSetting;e.id=PhysicalPitch::kSurface;e.value=100+felt;event(e);
+      e={};e.kind=MusicalSpi::On;e.id=1;e.generation=91;e.velocity=100;e.value=MusicalSpi::logHzForHz(hz);event(e);
+      std::vector<double> samples;
+      for(unsigned b=0;b<90;++b){const auto* out=render();if(b>=15)for(unsigned i=0;i<kBlockFrames;++i)samples.push_back(double(out[2*i])/2147483648.);}
+      assert(!telemetry().boundedSamples);stop();return samples;
+    };
+    for(unsigned felt:{15u,50u,100u})for(double hz:{110.,440.})checkPitch(feltNote(0,felt,hz),hz,2);
+    for(double hz:{110.,440.,880.})checkPitch(feltNote(32768,100,hz),hz,8);
+    // Letting go changes how fast the string fades, not its shape: nothing
+    // above the note's own partials jumps out.
+    auto releaseClick=[&](unsigned exciter){
+      assert(prepare(Sound::Physical));
+      MusicalSpi::Event e;e.kind=MusicalSpi::Parameter;e.id=MusicalSpi::ExcitationMode;e.value=exciter;event(e);
+      e={};e.kind=MusicalSpi::On;e.id=1;e.generation=92;e.velocity=100;e.value=MusicalSpi::logHzForHz(110);event(e);
+      std::vector<double> x;
+      for(unsigned b=0;b<260;++b){
+        if(b==240){e.kind=MusicalSpi::Off;e.velocity=0;event(e);}
+        const auto* out=render();for(unsigned i=0;i<kBlockFrames;++i)x.push_back(double(out[2*i])/2147483648.);
+      }
+      stop();
+      // Two high-passes at 2.5 kHz, where a click stands clear of the note.
+      for(unsigned pass=0;pass<2;++pass){
+        const double w=2*M_PI*2500/kSampleRate,c=std::cos(w),alpha=std::sin(w)/std::sqrt(2.),a0=1+alpha;
+        double x1=0,x2=0,y1=0,y2=0;
+        for(auto& v:x){const double in=v,out=((1+c)/2*(in-2*x1+x2)+2*c*y1-(1-alpha)*y2)/a0;x2=x1;x1=in;y2=y1;y1=out;v=out;}
+      }
+      double held=0,after=0;const unsigned key=240*kBlockFrames;
+      for(unsigned i=key-2000;i<x.size();++i)(i<key?held:after)=std::max(i<key?held:after,std::abs(x[i]));
+      std::cout<<"Release click ratio "<<exciter<<": "<<after/held<<std::endl;return after/held;
+    };
+    for(unsigned exciter:{0u,unsigned(MusicalSpi::kReed),unsigned(MusicalSpi::kEbow)})assert(releaseClick(exciter)<2);
+    // Pan moves the strings apart. Fully right, the partner's fifth is only
+    // on the right and the main string only on the left, whatever the Width.
+    auto panned=[&](unsigned pan,unsigned width,unsigned partner=289,unsigned balance=50,unsigned volume=21845,unsigned depth=32768,unsigned source=0){
+      assert(prepare(Sound::Physical));
+      MusicalSpi::Event e;e.kind=MusicalSpi::ModSetting;
+      e.id=PhysicalPitch::kPartner;e.value=partner;event(e);
+      e.id=PhysicalPitch::extension(PhysicalPitch::PairFeed);e.value=60000;event(e);
+      e.id=PhysicalPitch::kPartnerPan;e.value=pan;event(e);
+      e.id=PhysicalPitch::kPartnerPan+1+source;e.value=depth;event(e);
+      e.id=PhysicalPitch::kPartnerMix;e.value=balance;event(e);
+      e.kind=MusicalSpi::Parameter;e.id=MusicalSpi::PreparationPosition;e.value=0;event(e);
+      e.id=MusicalSpi::StereoWidth;e.value=width;event(e);
+      e.id=MusicalSpi::OutputLevel;e.value=volume;event(e);
+      e={};e.kind=MusicalSpi::On;e.id=1;e.generation=93;e.velocity=98;e.value=MusicalSpi::logHzForHz(220);event(e);
+      std::vector<int32_t> x;for(unsigned b=0;b<150;++b){const auto* out=render();x.insert(x.end(),out,out+2*kBlockFrames);}
+      assert(!telemetry().boundedSamples&&!telemetry().rejected);stop();return x;
+    };
+    const auto tone=[&](const std::vector<int32_t>& x,unsigned side,double hz){
+      double real=0,imaginary=0;const unsigned from=20*kBlockFrames,count=120*kBlockFrames;
+      for(unsigned i=0;i<count;++i){const double w=.5-.5*std::cos(2*M_PI*i/(count-1)),phase=2*M_PI*hz*i/kSampleRate,v=x[2*(from+i)+side];real+=v*w*std::cos(phase);imaginary+=v*w*std::sin(phase);}
+      return std::hypot(real,imaginary);
+    };
+    for(unsigned width:{0u,65535u}){
+      const auto right=panned(200,width),left=panned(0,width);
+      std::cout<<"Pan separation "<<tone(right,0,220)/tone(right,1,220)<<" "<<tone(right,1,330)/tone(right,0,330)<<std::endl;
+      assert(tone(right,0,220)>30*tone(right,1,220)&&tone(right,1,330)>30*tone(right,0,330));
+      assert(tone(left,1,220)>30*tone(left,0,220)&&tone(left,0,330)>30*tone(left,1,330));
+    }
+    assert(panned(200,32768,0)==panned(100,32768,0));  // No partner, no pan.
+    // Connections move Pan from where its knob is, and stop at either side.
+    {const auto right=panned(150,32768,289,50,21845,65535),left=panned(50,32768,289,50,21845,0);
+     std::cout<<"Pan by velocity "<<tone(right,0,220)/tone(right,1,220)<<" "<<tone(left,1,220)/tone(left,0,220)<<std::endl;
+     assert(tone(right,0,220)>30*tone(right,1,220)&&tone(right,1,330)>30*tone(right,0,330));
+     assert(tone(left,1,220)>30*tone(left,0,220)&&tone(left,0,330)>30*tone(left,1,330));
+     const auto part=panned(100,32768,289,50,21845,45000);  // Partway, both sides still hear String.
+     assert(tone(part,0,220)>1.2*tone(part,1,220)&&tone(part,0,220)<10*tone(part,1,220));
+     assert(panned(100,32768,0,50,21845,65535)==panned(100,32768,0));}
+    // Partner Width spreads the partner alone, evenly, and about as loud. With
+    // the main string's own Width at 0, that string stays in the center.
+    struct Spread{unsigned width=0,stringWidth=0,balance=100,pickup=0,partner=289,pan=100,depth=32768,source=0,vibrato=32768;};
+    auto spread=[&](const Spread& c){
+      assert(prepare(Sound::Physical));
+      const auto set=[](MusicalSpi::Kind kind,unsigned id,unsigned value){MusicalSpi::Event e;e.kind=kind;e.id=id;e.value=value;event(e);};
+      using namespace PhysicalPitch;
+      const auto mod=[&](unsigned id,unsigned value){set(MusicalSpi::ModSetting,id,value);};
+      mod(kPartner,c.partner);mod(kPartnerMix,c.balance);mod(kPickup,c.pickup);mod(kPartnerPan,c.pan);
+      mod(extension(PairFeed),60000);mod(extension(PairWidth),c.width);
+      mod(extension(PairWidth)+1+c.source,c.depth);mod(extension(PairPitch)+1+5,c.vibrato);
+      set(MusicalSpi::Parameter,MusicalSpi::PreparationPosition,0);
+      set(MusicalSpi::Parameter,MusicalSpi::StereoWidth,c.stringWidth);
+      set(MusicalSpi::Parameter,MusicalSpi::OutputLevel,0);
+      MusicalSpi::Event e;e.kind=MusicalSpi::On;e.id=1;e.generation=94;e.velocity=98;e.value=MusicalSpi::logHzForHz(220);event(e);
+      std::vector<int32_t> x;for(unsigned b=0;b<150;++b){const auto* out=render();x.insert(x.end(),out,out+2*kBlockFrames);}
+      assert(!telemetry().boundedSamples&&!telemetry().rejected);stop();return x;
+    };
+    const auto balance=[](const std::vector<int32_t>& x){
+      double l=0,r=0,lr=0;for(unsigned i=0;i<x.size();i+=2){const double a=x[i],b=x[i+1];l+=a*a;r+=b*b;lr+=a*b;}
+      return std::array<double,3>{10*std::log10(l/r),lr/std::sqrt(l*r),10*std::log10(l+r)};
+    };
+    {const auto narrow=balance(spread({})),half=balance(spread({32768})),full=balance(spread({65535}));
+     std::cout<<"Partner Width: lean "<<full[0]<<" dB, likeness "<<narrow[1]<<" "<<half[1]<<" "<<full[1]<<", level "<<full[2]-narrow[2]<<" dB"<<std::endl;
+     assert(narrow[1]>.999999&&half[1]<.8&&full[1]<.3&&std::abs(full[0])<1&&std::abs(half[2]-narrow[2])<1.5&&std::abs(full[2]-narrow[2])<1.5);
+     const auto both=spread({65535,0,50});
+     assert(std::abs(tone(both,0,220)/tone(both,1,220)-1)<.02);
+     // A single string has nothing to spread, however the sound is connected.
+     assert(spread({65535,32768,50,0,0,100,65535})==spread({0,32768,50,0,0}));
+     assert(tone(spread({65535,0,50,0,289,200}),1,330)>30*tone(spread({65535,0,50,0,289,200}),0,330));
+     // Velocity opens it from closed, and closes it from open.
+     assert(balance(spread({0,0,100,0,289,100,65535}))[1]<half[1]);
+     assert(balance(spread({65535,0,100,0,289,100,0}))[1]>half[1]);
+     for(unsigned pickup:{1u,2u,3u})assert(balance(spread({65535,0,100,pickup}))[1]<.8);
+     // LFO 1 on Partner's pitch, then on Width: the taps glide with no steps
+     // beyond those the same note makes at one point. The strike is left out.
+     const auto step=[](const std::vector<int32_t>& x){double most=0;for(unsigned i=60*kBlockFrames;i<x.size();++i)most=std::max(most,std::abs(double(x[i])-2.*x[i-2]+x[i-4]));return most;};
+     const double still=step(spread({})),glide=step(spread({0,0,100,0,289,100,32768,0,45000})),
+         vibrato=step(spread({65535,0,100,0,289,100,32768,0,45000})),moving=step(spread({32768,0,100,0,289,100,60000,5}));
+     std::cout<<"Partner Width steps "<<vibrato/glide<<" "<<moving/still<<std::endl;
+     assert(vibrato<1.4*glide&&moving<1.4*still);}
+    // Past the middle of Balance the partner rises to +10 dB while String fades
+    // out. Quiet enough to stay clear of the limiter.
+    const auto partner=[&](unsigned balance){return tone(panned(200,32768,289,balance,0),1,330);};
+    const double level=partner(50);
+    std::cout<<"Partner at balance 25, 75, 100: "<<partner(25)/level<<" "<<partner(75)/level<<" "<<partner(100)/level<<std::endl;
+    assert(std::abs(partner(25)/level-.5)<.01&&std::abs(partner(75)/level-1.84)<.03&&std::abs(partner(100)/level-3.162)<.04);
+    assert(tone(panned(200,32768,289,100,0),0,220)<1e-3*level);
     // Velocity on each voice row, shared LFO 2 on each body row.
     std::vector<std::vector<int16_t>> moved;
     for(unsigned row=0;row<9;++row){
@@ -1692,6 +1814,19 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     // Level swings about unity, or an envelope closes it.
     const auto level=[&](unsigned range,unsigned source){return play([&](auto& send){send(MusicalSpi::ModRoute,MusicalSpi::OutputLevel,depthWord(50000,range),source);});};
     assert(level(Unipolar,0)==level(SourceRange,0)&&level(Bipolar,0)!=level(SourceRange,0)&&level(Unipolar,1)!=level(Bipolar,1));
+    // Every source moves a note's volume. Velocity 30 of 127 and no pressure at
+    // +100% follow the source; -100% turns those same notes up.
+    const auto rms=[](const std::vector<int32_t>& a){double e=0;for(auto v:a)e+=double(v)*v;return std::sqrt(e/a.size());};
+    const auto route=[&](unsigned source,int32_t depth){return rms(play([&](auto& send){
+      send(MusicalSpi::Parameter,MusicalSpi::OutputLevel,8000);send(MusicalSpi::Route,MusicalSpi::OutputLevel,depth,source);}));};
+    const double plain=route(0,0),soft=route(0,65536),loud=route(0,-65536);
+    assert(std::abs(soft/plain-30/127.)<.02&&std::abs(loud/plain-(2-30/127.))<.05);
+    assert(route(1,65536)<1e-3*plain&&route(1,32768)<.51*plain&&route(1,32768)>.49*plain&&std::abs(route(2,65536)/plain-1)<1e-6);
+    // An envelope's shape survives a soft note: the two scale each other.
+    const auto shaped=[&](bool velocity){return rms(play([&](auto& send){
+      send(MusicalSpi::Parameter,MusicalSpi::OutputLevel,8000);send(MusicalSpi::ModSetting,0,0);send(MusicalSpi::ModSetting,1,20000);send(MusicalSpi::ModSetting,2,20000);
+      send(MusicalSpi::ModRoute,MusicalSpi::OutputLevel,65536,0);if(velocity)send(MusicalSpi::Route,MusicalSpi::OutputLevel,65536,0);}));};
+    assert(std::abs(shaped(true)/shaped(false)-30/127.)<.02);
   }
   effectsForNextPrepare(0);
   assert(prepare(Sound::Physical));

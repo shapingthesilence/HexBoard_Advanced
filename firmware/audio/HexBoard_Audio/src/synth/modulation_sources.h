@@ -18,6 +18,9 @@ constexpr unsigned kColumns=PhysicalMatrix::kRenderColumns,kPitchRow=MusicalSpi:
 // Columns by what moves them: the generators advance with the note.
 constexpr unsigned kTilts=3u<<3,kControllers=3u<<7,kSpringBit=1u<<PhysicalPitch::kSpringSource,kSecondBits=3u<<PhysicalPitch::kSecondSource;
 constexpr unsigned kGenerated=3u<<5|kSpringBit|kSecondBits;
+// Level: sources that add to one gain, sources that each multiply it, and those
+// read from nothing up, which close it.
+constexpr unsigned kLevelFactors=7u|kTilts|kSpringBit,kLevelGates=3u|1u<<5|1u<<8|1u<<PhysicalPitch::kSecondSource;
 struct Connections {
   int32_t words[kRows][kColumns]={};
   uint16_t used[kRows]={};

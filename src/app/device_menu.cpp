@@ -69,12 +69,20 @@ void setPreferredTrsMidi(bool on) {
   UserSettings::set(&UserSettings::Values::trsMidiOff, !on);
 }
 MenuDisplay::Scene scene;
-// On-board sound editor (Wavetable). It edits the sound that is playing, so
-// every value comes from SynthOutput and every change goes through it.
+// On-board sound editor (LunaWave and SkyBow). It edits the sound that is
+// playing, so every value comes from SynthOutput and every change goes through it.
 MenuDisplay::Art editorArt;
 uint8_t editorView=0;
 uint32_t editorSerial=0;
 struct EditorHost final : SoundEditor::Host {
+  SoundEditor::Engine engine() override{return SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Physical?SoundEditor::Engine::SkyBow:SoundEditor::Engine::LunaWave;}
+  uint32_t bow(unsigned id) override{return SynthOutput::stringsWord(id);}
+  bool setBow(unsigned id,uint32_t value) override{return SynthOutput::setStringsWord(id,value);}
+  const PhysicalMatrix::Patch& bowMatrix() override{return SynthOutput::matrixState();}
+  bool setBowMatrix(const PhysicalMatrix::Patch& matrix) override{return SynthOutput::editMatrix(matrix);}
+  // The Sample exciter plays a recording Sync put on the board; here it is only switched in and out.
+  unsigned bowSample() override{return SynthOutput::stringsSample();}
+  bool setBowSample(bool on) override{return SynthOutput::setStringsSample(on);}
   uint32_t word(unsigned id) override{return SynthOutput::storedWord(id);}
   bool edit(unsigned id,uint32_t value) override{return SynthOutput::advancedEdit(id,value);}
   bool route(unsigned slot,unsigned key,int32_t depth) override{return SynthOutput::advancedRoute(slot,key,depth);}
@@ -95,7 +103,7 @@ struct EditorHost final : SoundEditor::Host {
   const MusicalSpi::FxRack& rack() override{return SynthOutput::fxState();}
   bool setRack(const MusicalSpi::FxRack& rack) override{return SynthOutput::applyFx(rack);}
   bool budgetRejected() override{return SynthOutput::takeBudgetRejection();}
-  unsigned load() override{return SynthOutput::wavetableLoad();}
+  unsigned load() override{return engine()==SoundEditor::Engine::SkyBow?SynthOutput::stringsLoad():SynthOutput::wavetableLoad();}
   SoundEditor::Sources sources() override{
     SoundEditor::Sources in;const auto key=SynthOutput::expression();const auto& controls=PerformanceControls::state();
     in.held=key.held;in.key=key.key;in.velocity=key.velocity/127.f;in.pressure=key.pressure/65535.f;in.release=key.release/127.f;
@@ -123,7 +131,10 @@ struct EditorHost final : SoundEditor::Host {
   unsigned boardTurn() override;
   void setKeyControls(bool on) override{UserSettings::set(&UserSettings::Values::keyControls, on);}
 } editorHost;
-bool editorAvailable(){return SynthOutput::active()&&!SynthOutput::pending()&&SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Wavetable;}
+// The synths the editor works on: LunaWave and SkyBow.
+bool editable(MusicalSpi::Instrument sound){return sound==MusicalSpi::Instrument::Wavetable||sound==MusicalSpi::Instrument::Physical;}
+bool editorAvailable(){return SynthOutput::active()&&!SynthOutput::pending()&&editable(SynthOutput::selectedInstrument());}
+MusicalSpi::Instrument editorInstrument=MusicalSpi::Instrument::None; // The synth the open session edits.
 JoystickCalibration::Wizard stickWizard;
 JoystickCalibration::BootCheck bootCheck;
 // Where the joystick wizard returns: Settings, or Performance from the boot check.
@@ -1067,7 +1078,7 @@ void leaveStickCalibration(){
 void toEditSound(){navigation.page=Page::Synth;navigation.row=kEditSoundRow;navigation.requireCenter();}
 bool openEditor(uint32_t now){
   if(!editorAvailable())return false;
-  if(!SoundEditor::isOpen()){if(!SoundEditor::open(editorHost,now))return false;editorSerial=SynthOutput::soundSerial();}
+  if(!SoundEditor::isOpen()){if(!SoundEditor::open(editorHost,now))return false;editorSerial=SynthOutput::soundSerial();editorInstrument=SynthOutput::selectedInstrument();}
   navigation.page=MenuNavigation::Page::SoundEdit;navigation.editing=false;navigation.requireCenter();
   return true;
 }
@@ -1777,7 +1788,7 @@ void loop(){
   serviceReveal(now,input.valid&&input.pressed);
   // Another sound, another engine or a stopped synth ends an edit session.
   // A table or attack being changed from the editor keeps its session.
-  if(SoundEditor::isOpen()&&!SynthOutput::assetChanging()&&(!SynthOutput::active()||SynthOutput::selectedInstrument()!=MusicalSpi::Instrument::Wavetable||SynthOutput::soundSerial()!=editorSerial)){
+  if(SoundEditor::isOpen()&&!SynthOutput::assetChanging()&&(!SynthOutput::active()||SynthOutput::selectedInstrument()!=editorInstrument||SynthOutput::soundSerial()!=editorSerial)){
     closeEditor();
     if(navigation.page==MenuNavigation::Page::SoundEdit){toEditSound();pendingMove=-1;}
     refreshed=0;

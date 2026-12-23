@@ -59,7 +59,7 @@ int main(){
 
   // Physical's 16-bit depths and their ranges, kept in the settings block.
   {using namespace PhysicalPitch;uint16_t s[kSettings];for(unsigned i=0;i<kSettings;++i)s[i]=MusicalSpi::defaultModSetting(i);
-   assert(s[kRanges]==0&&kRanges==148&&kCoarse==158&&s[kCoarse]==24&&kTouchNode==173&&kContour==292&&kContourRoutes==326&&kKeyRoutes==340&&kExtensions==390&&kPartnerAlone==502&&kSettings==503&&MusicalSpi::kModPresetEvents<=MusicalSpi::kControlBudget);
+   assert(s[kRanges]==0&&kRanges==148&&kCoarse==158&&s[kCoarse]==24&&kTouchNode==173&&kContour==292&&kContourRoutes==326&&kKeyRoutes==340&&kExtensions==390&&kPartnerAlone==502&&kPartnerPan==503&&kSettings==535&&MusicalSpi::kModPresetEvents<=MusicalSpi::kControlBudget);
    for(unsigned i=0;i<kSourceCount;++i)assert(s[kCoarseRoutes+i]==kNeutral&&!coarseRange(s,i));
    for(unsigned id=kTouchNode;id<kDetailRoutes;++id){
      const unsigned limits[]={7,4,3,4800,100,100,200};
@@ -68,7 +68,7 @@ int main(){
    }
    for(unsigned row=0;row<ExtensionCount;++row){
      const auto base=extension(row);
-     assert(s[base]==(row==PairRing||row==PairPitch?32768:row==PairPoint?22937:0));
+     assert(s[base]==(row==PairRing||row==PairPitch?32768:row==PairPoint?22937:row==PairPan?kPanCentre:0));
      for(unsigned src=0;src<kExtSources;++src){
        assert(s[base+1+src]==kNeutral&&MusicalSpi::validModSetting(base+1+src,65535));
        const auto cell=PhysicalMatrix::kExtension+row*kExtSources+src;
@@ -76,6 +76,8 @@ int main(){
      }
      assert(!MusicalSpi::validModSetting(base+15,1<<10));
    }
+   assert(s[kPartnerPan]==kPanCentre&&MusicalSpi::validModSetting(kPartnerPan,200)&&!MusicalSpi::validModSetting(kPartnerPan,201));
+   assert(extension(PairPan)==503&&extension(PairPitch)==486&&extension(PairWidth)==519&&!s[519]&&MusicalSpi::validModSetting(519,65535)&&MusicalSpi::validModSetting(517,Bipolar)&&!MusicalSpi::validModSetting(518,1<<10)&&MusicalSpi::validModSetting(kSettings-2,Bipolar)&&!MusicalSpi::validModSetting(kSettings-1,1<<10));
    assert(!s[kPartnerAlone]&&MusicalSpi::validModSetting(kPartnerAlone,1)&&!MusicalSpi::validModSetting(kPartnerAlone,2));
    assert(!PhysicalMatrix::validCell(PhysicalMatrix::kCells));
    for(unsigned mode:{256u,289u,511u})assert(MusicalSpi::validModSetting(kPartner,mode));

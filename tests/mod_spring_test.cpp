@@ -60,8 +60,8 @@ int main(){
  static_assert(MusicalSpi::kSingleModSettings==62&&kPitch==18&&kRoutes==19&&kSpringRoutes==29);
  for(unsigned i=0;i<MusicalSpi::kModSettings;++i)assert(MusicalSpi::validModSetting(i,MusicalSpi::defaultModSetting(i)));
  assert(MusicalSpi::validModSetting(kPitch,0)&&MusicalSpi::validModSetting(kRoutes+kSpringSource,65535)&&!MusicalSpi::validModSetting(MusicalSpi::kModSettings,32768)&&!MusicalSpi::validModSetting(kPitch,65536));
- // Mod Spring cannot move a discrete selector, and Level keeps its two sources.
- assert(MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::Decay,0)&&!MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::ContactMode,0)&&!MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::OutputLevel,0)&&MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::OutputLevel,kNeutral));
+ // Mod Spring cannot move a discrete selector. Level takes every source.
+ assert(MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::Decay,0)&&!MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::ContactMode,0)&&MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::OutputLevel,0)&&MusicalSpi::validModSetting(kSpringRoutes+MusicalSpi::OutputLevel,kNeutral));
  assert(signedWord(0)==-1&&signedWord(kNeutral)==0&&signedWord(65535)==1);
  puts("Mod Spring: weighted entry, centering, direction, release, bounce, hold, Rock and Shake kicks, and Pitch words passed");
 }

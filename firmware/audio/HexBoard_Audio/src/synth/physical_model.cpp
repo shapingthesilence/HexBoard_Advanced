@@ -77,6 +77,7 @@ struct State {
   unsigned driveCharacter=0,targetDriveCharacter=0;
   float delay = 100, pole = 0, gain = 0.99f, dispersion = 0, dispersionB = 0;
   uint32_t cachedRevision = 0;
+  float heldDecay = 0, heldStretch = 0;  // Ring as the key lifted.
   float cachedVelocity = -1, cachedPressure = -1, cachedRelease = -1;
   bool cachedReleased = false;
   bool pressureFresh = false;  // The first value after note-on applies at once.
@@ -94,12 +95,13 @@ struct State {
   float clearance = .18f;
   float marbleCenter=.5f, marbleSpread=.15f;
   unsigned pairValid=0;
-  float felt=0, surface=0, balance=.5f;
-  float pairLoss=0, coupling=0, partnerDelay=0;
+  // Felt's two lowpass stages, and the coefficient the tuning allowed for.
+  float felt=0, feltLow=0, targetFeltPole=0, surface=0, balance=.5f, pan=0;
+  float pairLoss=0, coupling=0, partnerDelay=0, pairWidth=0, pairPeriod=0;
   float pairAM=0, pairFeed=0, returnGain=1, power=0, freeze=0;
   unsigned ageBlocks=0;
   float sweep[2]={},sweepRate=1;
-  float sensorLow[2]={},sensorFast[2]={};
+  float sensorLow[3]={},sensorFast[3]={};
   float bridge = 0;
   float allpass[2] = {};
   // The last sample each side put out and its step from the one before: a
@@ -195,10 +197,11 @@ HB_PHYSICAL_HOT __attribute__((noinline)) float directControl(unsigned osc){
   Modulation::Sources in;readAll(in,osc);
   return std::clamp(parameters[id]+PhysicalModulation::sum(id,~0u,in),0.f,1.f);
 }
-// Level scales the voice about unity. An envelope or pedal read from nothing
-// up closes it instead of opening it: +100% follows the source's whole shape.
+// Level scales the voice about unity. Velocity, pressure, an envelope or a pedal
+// read from nothing up closes it instead of opening it: +100% follows the
+// source's whole shape.
 HB_PHYSICAL_HOT float levelTerm(unsigned mask,const Modulation::Sources& in){
-  constexpr unsigned gates=1u<<5|1u<<8|1u<<PhysicalPitch::kSecondSource,id=MusicalSpi::OutputLevel;
+  constexpr unsigned gates=PhysicalModulation::kLevelGates,id=MusicalSpi::OutputLevel;
   const auto& c=PhysicalModulation::workspace().connections;float total=PhysicalModulation::sum(id,mask,in);
   if(PhysicalModulation::workspace().shaped[id]&mask)return total;
   for(unsigned bits=c.used[id]&mask&gates;bits;bits&=bits-1){
@@ -210,8 +213,13 @@ HB_PHYSICAL_HOT float levelTerm(unsigned mask,const Modulation::Sources& in){
 HB_PHYSICAL_HOT __attribute__((noinline)) float levelGain(unsigned osc){
   if(!PhysicalModulation::used(MusicalSpi::OutputLevel))return 1.f;
   Modulation::Sources in;readAll(in,osc);
-  const float generated=std::clamp(1+levelTerm(PhysicalModulation::kGenerated,in),0.f,2.f);
-  return std::clamp(generated+levelTerm(PhysicalModulation::kControllers|(1u<<Modulation::kPhysicalKey),in),0.f,2.f);
+  using namespace PhysicalModulation;
+  float gain=std::clamp(1+levelTerm(kGenerated&~kLevelFactors,in),0.f,2.f);
+  gain=std::clamp(gain+levelTerm(kControllers|(1u<<Modulation::kPhysicalKey),in),0.f,2.f);
+  // A soft note keeps the envelope's shape, so these multiply instead of adding.
+  for(unsigned bits=used(MusicalSpi::OutputLevel)&kLevelFactors;bits;bits&=bits-1)
+    gain*=std::clamp(1+levelTerm(bits&-bits,in),0.f,2.f);
+  return std::min(gain,2.f);
 }
 // Resolve both rows from one source snapshot and retune once per gesture.
 __attribute__((noinline)) float pitchTarget(unsigned osc){
@@ -266,6 +274,31 @@ bool init() {
   return true;
 }
 
+// String Surface as it stands, from fully felted (-1) to a full buzz (1).
+HB_PHYSICAL_HOT float surfaceTarget(unsigned osc){
+  constexpr unsigned row=PhysicalModulation::kDetailRow+3;
+  const int material=PhysicalModulation::workspace().settings[PhysicalPitch::kSurface];
+  return std::clamp(.01f*(material>100?100-material:material)+
+      (PhysicalModulation::used(row)?PhysicalModulation::sum(row,~0u,objects[osc].control):0.f),-1.f,1.f);
+}
+// What the connections add to one per-note control. The kernels ask about a
+// dozen times a block, so they share one copy.
+HB_PHYSICAL_HOT __attribute__((noinline)) float detailMovement(unsigned osc,unsigned row){
+  return PhysicalModulation::used(row)?PhysicalModulation::sum(row,~0u,objects[osc].control):0.f;
+}
+// Balance: String is full up to the middle and Partner full from it on. Past
+// the middle Partner also rises to +10 dB, since it rings quieter than the
+// string that drives it. The square follows 10^(x/2) within half a decibel.
+inline float partnerGain(float balance){
+  if(balance<=.5f)return 2*balance;
+  const float x=2*balance-1;return 1+x*(1.2f+.962f*x);
+}
+// Partner Width adds the difference of two points a fifth of the way in from
+// either end to one side and takes it from the other. The mirrored pair keeps
+// the partner centered; one point alone leans by several decibels. The gain
+// keeps the partner about as loud at any width.
+constexpr float kSidePoint=.2f,kSideGain=.7f;
+inline float widthLevel(float width){return 1/sqrtf(1+width*width);}
 struct Tap { unsigned delay; float c[4]; };
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -333,7 +366,7 @@ HB_PHYSICAL_PART("targets") void targets(unsigned osc, float frequency) {
     const bool decayChanged=loss!=s.cachedLoss||decayControl!=s.cachedDecayControl||s.released!=s.cachedDecayPhase;
     // The last fifth lengthens both time scales and reduces the fundamental
     // loss. Keep the release loop alive longer than its output envelope.
-    const float stretch=MusicalSpi::ringStretch(decayControl);
+    float stretch=MusicalSpi::ringStretch(decayControl);
     float decay=s.cachedDecay;
     if(decayChanged){
       const float time=s.released?MusicalSpi::releaseSeconds(decayControl):.15f*expf(4.38202663f*decayControl);
@@ -345,19 +378,34 @@ HB_PHYSICAL_PART("targets") void targets(unsigned osc, float frequency) {
     const float base=PhysicalModulation::workspace().settings[PhysicalPitch::kContour]/65535.f;
     const float contour=PhysicalModulation::used(row)?
         std::clamp(base+PhysicalModulation::sum(row,~0u,s.control),0.f,1.f):base;
-    if (contour!=s.cachedContour || frequency != s.cachedFrequency || decay != s.cachedDecay || loss != s.cachedLoss || stiffness != s.cachedStiffness) {
-      s.cachedContour=contour; s.cachedFrequency = frequency; s.cachedDecay = decay; s.cachedLoss = loss; s.cachedStiffness = stiffness;
+    // Felt's filter opens over its first eighth, so Surface can cross its
+    // centre without a jump in the string's length.
+    // High notes have little string to give up: an eighth of it at most.
+    const float feltDelay=.125f*kRate/frequency;
+    const float feltPole=std::min(.68f,std::max(0.f,(feltDelay-1)/(feltDelay+1)))*std::clamp(-8*surfaceTarget(osc),0.f,1.f);
+    if (feltPole!=s.targetFeltPole || contour!=s.cachedContour || frequency != s.cachedFrequency || decay != s.cachedDecay || loss != s.cachedLoss || stiffness != s.cachedStiffness) {
+      s.targetFeltPole=feltPole; s.cachedContour=contour; s.cachedFrequency = frequency; s.cachedDecay = decay; s.cachedLoss = loss; s.cachedStiffness = stiffness;
       const float omega = 2 * pi * frequency / kRate;
       const float sine=sinf(omega),cosine=cosf(omega);
-      const float logGain = -6.90775528f / (frequency * decay);
+      // Letting go only drains the string faster. Moving its damping filter
+      // would change its length at once and click, so the filter stays as Ring
+      // left it unless Release outlasts Ring.
+      if(!s.released){s.heldDecay=decay;s.heldStretch=stretch;}
+      const bool draining=s.released&&s.heldDecay>decay;
+      const float ring=draining?s.heldDecay:decay;
+      const float drain=draining?-6.90775528f/frequency*(1/decay-1/ring):0;
+      if(draining)stretch=s.heldStretch;
+      const float logGain = -6.90775528f / (frequency * ring);
       // Keep upper partials of long low notes from aliasing on large retunes.
       const float share = std::max((0.02f + loss * 0.88f)*(1-.87f*stretch),
           .16f*stretch*std::clamp((320.f-frequency)/80.f,0.f,1.f));
       const float h2 = expf(2 * logGain * share);
       const float ratio = 1 + h2 * (1 - cosine) / (1 - h2);
       s.targetPole = 1 / (ratio + sqrtf(std::max(0.0f, ratio * ratio - 1)));
-      s.targetGain = expf(logGain * (1 - share));
-      const float dampingDelay = atan2f(s.targetPole * sine, 1 - s.targetPole * cosine) / omega;
+      s.targetGain = expf(logGain * (1 - share) + drain);
+      float dampingDelay = atan2f(s.targetPole * sine, 1 - s.targetPole * cosine) / omega;
+      // Felt delays the wave by the same phase however hard it damps.
+      if(feltPole>0)dampingDelay+=1+2*atan2f(feltPole*sine,1-feltPole*cosine)/omega;
       // Two first-order allpasses: higher partials see less delay than the
       // fundamental. Limit phase consumption in the upper register so a full
       // bend can still fit a realizable loop; compensate fundamental phase.
@@ -392,7 +440,7 @@ HB_PHYSICAL_PART("targets") void targets(unsigned osc, float frequency) {
         const auto stage=[](float x){return atanf(x)-x/(1+x*x);};
         const auto argument=[tangent](float x){return (1-x)/(1+x)*tangent;};
         const float trip=(pi-stage(argument(s.targetDispersion))-stage(argument(s.targetB)))/(pi-2*stage(d*tangent));
-        s.targetGain=expf(logGain*(1-share)*std::min(1.f,trip));
+        s.targetGain=expf((logGain*(1-share)+drain)*std::min(1.f,trip));
       }
       const auto phase=[tangent](float a){return atanf((1-a)/(1+a)*tangent);};
       const float first=phase(s.targetDispersion);
@@ -643,7 +691,8 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   const float blockGain=s.gain+(s.targetGain-s.gain)*blend;
   const float blockB=s.dispersionB+(s.targetB-s.dispersionB)*blend;
   const float blockDispersion=s.dispersion+(s.targetDispersion-s.dispersion)*blend;
-  const float blockBowForce=s.bowForce+(s.targetBowForce-s.bowForce)*blend;
+  // A lifted key takes the bow or breath away over about 50 ms.
+  const float blockBowForce=s.released?std::max(s.targetBowForce,s.bowForce>2e-4f?s.bowForce*.65f:0.f):s.bowForce+(s.targetBowForce-s.bowForce)*blend;
   const float blockBowSpeed=s.bowSpeed+(std::clamp(s.targetBowSpeed+(s.tool==StringTools::Plectrum?s.wanderTarget:s.wander)*6,0.f,1.f)-s.bowSpeed)*blend;
   // Released tails still render the string and contacts. Stop computing
   // friction once the fading bow force is below the audible range.
@@ -751,13 +800,10 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   float bridge = s.bridge, z0 = s.allpass[0], z1 = s.allpass[1];
 
   const auto* modes=PhysicalModulation::workspace().settings;
-  const auto movement=[&](unsigned offset){
-    const unsigned row=PhysicalModulation::kDetailRow+offset;
-    return PhysicalModulation::used(row)?PhysicalModulation::sum(row,~0u,s.control):0.f;
-  };
-  const int material=modes[PhysicalPitch::kSurface];
-  const float targetSurface=std::clamp(.01f*(material>100?100-material:material)+movement(3),-1.f,1.f);
-  float surface=s.surface, felt=s.felt;
+  const auto movement=[osc](unsigned offset){return detailMovement(osc,PhysicalModulation::kDetailRow+offset);};
+  const float targetSurface=surfaceTarget(osc);
+  float surface=s.surface, felt=s.felt, feltLow=s.feltLow;
+  const float feltPole=s.targetFeltPole,feltRate=1-feltPole,feltScale=1/feltRate;
   const float surfaceStep=(targetSurface-surface)/kBlock;
   const bool nonlinear=surface!=0||targetSurface!=0;
   float touch=s.preparation;
@@ -795,9 +841,39 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   float coupling=s.coupling,other=s.pairLoss;
   const bool coupled=feeding||coupling>0||targetCoupling>0;
   const float couplingStep=(targetCoupling-coupling)/kBlock;
-  float balance=s.balance;
   const float mixTarget=std::clamp(.01f*modes[PhysicalPitch::kPartnerMix]+movement(1),0.f,1.f);
-  const float mixStep=(mixTarget-balance)/kBlock;
+  // The strings pan apart: each fades from the side the other moves to.
+  const float panTarget=interval?std::clamp(float(int(modes[PhysicalPitch::kPartnerPan])-int(PhysicalPitch::kPanCentre))*.01f+
+      movement(PhysicalPitch::kDetailCount+PhysicalPitch::PairPan),-1.f,1.f):0;
+  const bool panned=panTarget!=0||s.pan!=0;
+  const float pairWidth=interval?ext(PhysicalPitch::PairWidth):0;
+  const bool wide=coupled&&(pairWidth>0||s.pairWidth>0);
+  float sideGain=0,sideGainStep=0,sideLeft=1,sideRight=1,sideLeftStep=0,sideRightStep=0;
+  // Balance and pan fold into each string's own gain ramps, so neither costs
+  // anything per sample. The direct sample belongs to the main string.
+  float pairLeft=0,pairRight=0,pairLeftStep=0,pairRightStep=0,mainLeft=1,mainRight=1,mainLeftStep=0,mainRightStep=0;
+  if(coupled||panned){
+    const auto mainGain=[&](float mix,float away){return (coupled?std::min(1.f,2-2*mix):1.f)*(1-std::max(0.f,away));};
+    const float pair0=partnerGain(s.balance)*(wide?widthLevel(s.pairWidth):1.f),pair1=partnerGain(mixTarget)*(wide?widthLevel(pairWidth):1.f);
+    if(wide){
+      sideGain=.5f*kSideGain*(amp0+right0)*pair0*s.pairWidth;
+      sideGainStep=(.5f*kSideGain*(amp1+right1)*pair1*pairWidth-sideGain)/kBlock;
+      sideLeft=1-std::max(0.f,s.pan);sideRight=1-std::max(0.f,-s.pan);
+      sideLeftStep=(1-std::max(0.f,panTarget)-sideLeft)/kBlock;sideRightStep=(1-std::max(0.f,-panTarget)-sideRight)/kBlock;
+    }
+    pairLeft=amp0*pair0*(1-std::max(0.f,s.pan));pairRight=right0*pair0*(1-std::max(0.f,-s.pan));
+    pairLeftStep=(amp1*pair1*(1-std::max(0.f,panTarget))-pairLeft)/kBlock;
+    pairRightStep=(right1*pair1*(1-std::max(0.f,-panTarget))-pairRight)/kBlock;
+    mainLeft=mainGain(s.balance,-s.pan);mainRight=mainGain(s.balance,s.pan);
+    const float left1=mainGain(mixTarget,-panTarget),rightEnd=mainGain(mixTarget,panTarget);
+    mainLeftStep=(left1-mainLeft)/kBlock;mainRightStep=(rightEnd-mainRight)/kBlock;
+    amplitude=amp0*mainLeft;ampStep=(amp1*left1-amplitude)/kBlock;
+    rightAmplitude=right0*mainRight;rightAmpStep=(right1*rightEnd-rightAmplitude)/kBlock;
+  }
+  if(panned){  // Width must not fold the two strings back together.
+    const float from=std::max(s.width,fabsf(s.pan));
+    width=from;widthStep=(std::max(blockWidth,fabsf(panTarget))-from)/kBlock;
+  }
   const float tone=std::clamp(.01f*modes[PhysicalPitch::kPartnerTone]+movement(2),0.f,1.f);
   const float response=.35f+tone*(1.f-.4f*tone);
   const float root=PhysicalPitch::ratio(interval)?float(1+((interval>>4)&15))/float(1+(interval&15)):
@@ -816,15 +892,23 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   // Keep extreme ratios within the delay line and below Nyquist.
   while(pairDelay>pairSamples-2.f)pairDelay*=.5f;
   while(pairDelay<4.f)pairDelay*=2.f;
+  // The width taps sit on whole samples: a fraction would only move where they
+  // listen. When the pitch moves one, the block fades between the two places.
+  const float pairPeriod=pairDelay,oldPeriod=s.pairPeriod>0?s.pairPeriod:pairDelay;
+  const auto sideTap=[](float period,float point){return unsigned(.5f+point*period);};
+  const unsigned nearTap=sideTap(pairPeriod,kSidePoint),farTap=sideTap(pairPeriod,1-kSidePoint);
+  const unsigned oldNear=sideTap(oldPeriod,kSidePoint),oldFar=sideTap(oldPeriod,1-kSidePoint);
+  const bool movingSides=nearTap!=oldNear||farTap!=oldFar;
   pairDelay=std::max(2.f,pairDelay-(1-response)/response);
   const PickupTap pairTap(pairDelay),oldTap(s.partnerDelay);
   const bool movingPair=s.partnerDelay>0&&s.partnerDelay!=pairDelay;
   float* line=partner[osc];
   const float point=feeding?.025f+.455f*ext(PhysicalPitch::PairPoint):.25f;
   const Injection pairInjection(pairDelay,point,1-point);
-  if(feeding&&s.pairValid<pairSamples){
-    // Direct excitation can write ahead of the travelling wave. Silence only
-    // history this note has not written, once when enabling that input.
+  if((feeding||wide)&&s.pairValid<pairSamples){
+    // Direct excitation can write ahead of the travelling wave, and the width
+    // taps read without checking. Silence only history this note has not
+    // written, once when either starts.
     for(unsigned j=s.pairValid;j<pairSamples;++j)line[(s.write-1-j)&(pairSamples-1)]=0;
     s.pairValid=pairSamples;
   }
@@ -894,9 +978,14 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
         const float gap=.16f*(1-surface)*(1-surface);
         wave-=1.5f*surface*std::max(0.f,wave-gap);
       }else{
-        felt+=.22f*(wave-felt);
+        // The clear wave takes an allpass and the damped one two lowpasses
+        // with the same phase, so damping never moves the pitch.
+        const float last=felt;
+        felt+=feltRate*(wave-felt);
+        feltLow+=feltRate*(last-feltLow);
+        wave=(last-feltPole*felt)*feltScale;
         const float damping=-surface*std::max(.06f,1.f-6.f*fabsf(wave));
-        wave+=damping*(.95f*felt-wave);
+        wave+=damping*(.95f*feltLow-wave);
       }
     }
     if (contact.mode == 1 || contact.mode == 3) {
@@ -1016,31 +1105,37 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
     }
     float left = (front.read(ring, write,mask) - back.read(ring, write,mask))*amplitude;
     float right = (rightFront.read(ring, write,mask) - rightBack.read(ring, write,mask))*rightAmplitude;
-    if(sampling){const float direct=sampleDirect*directGain;left+=direct;right+=direct;}
+    if(sampling){const float direct=sampleDirect*directGain;left+=direct*mainLeft;right+=direct*mainRight;mainLeft+=mainLeftStep;mainRight+=mainRightStep;}
     if(sensor==2){
       // Opposed coils. Each original pickup and its offset coil move together.
       left-=.75f*amplitude*(coilLeft.read(ring,write,mask)-coilBack.read(ring,write,mask));
       right-=.75f*rightAmplitude*(coilRight.read(ring,write,mask)-coilRightBack.read(ring,write,mask));
     }
+    float side=0;
     if(coupled){
-      balance+=mixStep;
-      const float companion=other*std::min(1.f,5*coupling+feed)*std::min(1.f,2*balance);
-      const float direct=std::min(1.f,2-2*balance);
-      left=left*direct+companion*amplitude;
-      right=right*direct+companion*rightAmplitude;
+      const float reach=std::min(1.f,5*coupling+feed),companion=other*reach;
+      left+=companion*pairLeft;right+=companion*pairRight;
+      pairLeft+=pairLeftStep;pairRight+=pairRightStep;
+      if(wide){
+        side=line[(write-nearTap)&(pairSamples-1)]-line[(write-farTap)&(pairSamples-1)];
+        if(movingSides)side+=(line[(write-oldNear)&(pairSamples-1)]-line[(write-oldFar)&(pairSamples-1)]-side)*(1-float(i+1)/kBlock);
+        side*=reach*sideGain;sideGain+=sideGainStep;
+      }
     }
     if(sensor && sensor!=2){
       left=sense(left,s.sensorLow[0],s.sensorFast[0],sensor);
       right=sense(right,s.sensorLow[1],s.sensorFast[1],sensor);
+      if(wide)side=sense(side,s.sensorLow[2],s.sensorFast[2],sensor);
     }
     if(coupled&&(targetAM>0||amStep!=0)){
       am+=amStep;
       const float factor=1+std::clamp(other*am,-1.f,1.f);
-      left*=factor;right*=factor;
+      left*=factor;right*=factor;side*=factor;
     }
     const float middle = .5f*(left + right);
-    const float value = (std::clamp(middle + width*(left - middle),-8.f,8.f));
-    const float rightValue = (std::clamp(middle + width*(right - middle),-8.f,8.f));
+    float value = middle + width*(left - middle), rightValue = middle + width*(right - middle);
+    if(wide){value+=side*sideLeft;rightValue-=side*sideRight;sideLeft+=sideLeftStep;sideRight+=sideRightStep;}
+    value=std::clamp(value,-8.f,8.f);rightValue=std::clamp(rightValue,-8.f,8.f);
     rightOutput[i] = rightValue;
     buffer[i] = value;
     peakBits=std::max(peakBits,std::max(PickupDrive::magnitude(value),PickupDrive::magnitude(rightValue)));
@@ -1048,7 +1143,7 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
     amplitude += ampStep; rightAmplitude += rightAmpStep; width += widthStep; pole += poleStep; gain += gainStep; dispersion += dispersionStep; dispersionB+=stepB;
   }
   if(touching)s.pinHits+=kBlock;
-  s.surface=targetSurface;s.felt=targetSurface<0?felt:0;s.balance=mixTarget;
+  s.surface=targetSurface;if(targetSurface<0){s.felt=felt;s.feltLow=feltLow;}else s.felt=s.feltLow=ring[(write-1)&mask];s.balance=mixTarget;s.pan=panTarget;s.pairWidth=pairWidth;s.pairPeriod=pairPeriod;
   s.returnGain=gainTarget;s.freeze=freezeEnd;
   s.power+=.12f*(blockPower/kBlock-s.power);
   s.pairAM=targetAM;s.pairFeed=targetFeed;
@@ -1163,9 +1258,9 @@ HB_PHYSICAL_HOT float renderString(float* buffer, unsigned osc) {
     readGenerators(s.control,osc);
   }
   // Damping changes the compensated delay and excitation/pickup geometry.
-  // Spread an early sample release across 35 ms rather than one audio block.
+  // Spread a release across 35 ms rather than one audio block.
   if(immediate)s.rampBlocks=1;
-  if(s.released && s.samplePulse.length && s.releaseBlocks<=12)s.rampBlocks=13-s.releaseBlocks;
+  if(s.released && s.releaseBlocks<=12)s.rampBlocks=13-s.releaseBlocks;
   if((pitchControls.parameterSources&PhysicalModulation::kControllers)&&controlDue&&((controlFrame+osc)&1)==0){readControllers(s.control);s.rampBlocks=std::max(2u,s.rampBlocks);}
   if(pitchMoving&&!gliding)s.rampBlocks=std::max(4u,s.rampBlocks);
   if(controlDue){if(qualityInterval>1&&!edited)s.rampBlocks=std::max(qualityInterval,s.rampBlocks);targets(osc, frequency);}

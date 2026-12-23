@@ -34,7 +34,9 @@ noncommercial use.
 
 - If you share a firmware file, share its source too. The GPL requires it.
 - Give your version its own name or version number (`src/config/version.h`), so
-  players can tell it from the official firmware.
+  players can tell it from the official firmware. HexBoard Sync offers official
+  updates to boards whose version is three numbers, such as 1.0.6. It leaves a
+  version like `1.0.6-yourname` alone.
 - The licenses cover the files, not the names. Please don't use the HexBoard or
   Shaping The Silence names or logos in a way that suggests your product or
   firmware is made or endorsed by Shaping The Silence. Saying it is "for

@@ -3,8 +3,8 @@
 #include <stdint.h>
 
 namespace MidiTransport {
-constexpr unsigned kCapacity=2048;
-constexpr unsigned kBulkPackets=576, kMaxSysexBytes=3*kBulkPackets;
+constexpr unsigned kCapacity=2080;
+constexpr unsigned kBulkPackets=605, kMaxSysexBytes=3*kBulkPackets;
 constexpr unsigned kReleaseReserve=1200; // 2 boards * 133 keys * 4 tones + setup margin.
 // Core 0 only. Whole messages are queued or rejected; USB backpressure retains
 // unsent packets. No writes wait for a host, and no partial SysEx is enqueued.

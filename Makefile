@@ -4,6 +4,7 @@ BUILD_DIR ?= $(SKETCH_DIR)/build
 FQBN ?= rp2040:rp2040:generic_rp2350
 BOARD_OPTIONS ?= variantchip=RP2350B,flash=16777216_2097152,freq=150,usbstack=picosdk
 MAIN_BUILD_DIR = $(BUILD_DIR)/main
+MAIN_SKETCH_DIR = $(BUILD_DIR)/main-sketch/HexBoard_Advanced
 PORT ?=
 BAUD ?= 115200
 TEST_SECONDS ?= 15
@@ -49,7 +50,8 @@ test-hardware:
 	python3 tools/scanner_regression.py --port "$(PORT)" --seconds "$(TEST_SECONDS)" --output "$(HARDWARE_TEST_OUTPUT)"
 
 compile:
-	$(ARDUINO_CLI) compile --fqbn $(FQBN) --board-options "$(BOARD_OPTIONS)" --build-path "$(MAIN_BUILD_DIR)" "$(SKETCH_DIR)"
+	python3 tools/prepare_main_sketch.py "$(MAIN_SKETCH_DIR)"
+	$(ARDUINO_CLI) compile --fqbn $(FQBN) --board-options "$(BOARD_OPTIONS)" --build-path "$(MAIN_BUILD_DIR)" "$(MAIN_SKETCH_DIR)"
 	python3 tools/check_scanner_ram.py "$(MAIN_BUILD_DIR)/HexBoard_Advanced.ino.elf"
 	python3 tools/check_scheduler_ram.py "$(MAIN_BUILD_DIR)/HexBoard_Advanced.ino.elf"
 	python3 tools/check_main_memory.py "$(MAIN_BUILD_DIR)/HexBoard_Advanced.ino.elf"
@@ -90,7 +92,8 @@ clean:
 compile-bundle: compile-audio
 	python3 tools/build_audio_loader.py "$(BUILD_DIR)/generated" "$(ARDUINO_CLI)"
 	python3 tools/prepare_bundle.py "$(AUDIO_BUILD_DIR)/HexBoard_Audio.ino.uf2" "$(BUILD_DIR)/generated"
-	$(ARDUINO_CLI) compile --fqbn $(FQBN) --board-options "$(BOARD_OPTIONS)" --build-property 'build.extra_flags=-DHEXBOARD_BUNDLE=1 -I $(BUILD_DIR)/generated' --build-path "$(BUILD_DIR)/bundle" "$(SKETCH_DIR)"
+	python3 tools/prepare_main_sketch.py "$(MAIN_SKETCH_DIR)"
+	$(ARDUINO_CLI) compile --fqbn $(FQBN) --board-options "$(BOARD_OPTIONS)" --build-property 'build.extra_flags=-DHEXBOARD_BUNDLE=1 -I $(BUILD_DIR)/generated' --build-path "$(BUILD_DIR)/bundle" "$(MAIN_SKETCH_DIR)"
 	python3 tools/check_scanner_ram.py "$(BUILD_DIR)/bundle/HexBoard_Advanced.ino.elf"
 	python3 tools/check_scheduler_ram.py "$(BUILD_DIR)/bundle/HexBoard_Advanced.ino.elf"
 	python3 tools/check_main_memory.py "$(BUILD_DIR)/bundle/HexBoard_Advanced.ino.elf"

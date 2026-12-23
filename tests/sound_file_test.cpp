@@ -156,7 +156,7 @@ int main(){
    tuned.settings[extension(PairFeed)]=26000;
    tuned.settings[extension(Sweep)]=16500;tuned.settings[extension(Sweep)+7]=45000;
    tuned.settings[extension(PairPitch)]=29200;tuned.settings[extension(PairPitch)+12]=35200;
-   tuned.settings[extension(Regeneration)+9]=60000;tuned.settings[kPartnerAlone-1]=Modulation::Bipolar;tuned.settings[kPartnerAlone]=1;
+   tuned.settings[extension(Regeneration)+9]=60000;tuned.settings[kPartnerAlone-1]=Modulation::Bipolar;tuned.settings[kPartnerAlone]=1;tuned.settings[kPartnerPan]=160;tuned.settings[kPartnerPan+7]=45000;tuned.settings[517]=Modulation::Bipolar;tuned.settings[519]=40000;tuned.settings[523]=21000;tuned.settings[kSettings-2]=Modulation::Bipolar;
    tuned.settings[kCoarse]=36;setDepth(tuned,kCoarseControl,11,{-12000,Modulation::Bipolar});
    auto result=loaded<Physical>(bytesOf(tuned));
    assert(result.valid(64000)&&!memcmp(result.settings,tuned.settings,sizeof(tuned.settings)));

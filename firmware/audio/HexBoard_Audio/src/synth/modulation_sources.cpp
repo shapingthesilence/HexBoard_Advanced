@@ -40,7 +40,8 @@ void updateMasks(){
  using namespace MusicalSpi;
  const auto& u=w.dependencies;
  auto& t=modulation.targets;
- t.tuning=u[Loss]|u[Decay]|u[ReleaseTime]|u[Stiffness]|u[PhysicalModulation::kContourRow];
+ t.tuning=u[Loss]|u[Decay]|u[ReleaseTime]|u[Stiffness]|u[PhysicalModulation::kContourRow]|
+           u[PhysicalModulation::kDetailRow+3];  // Felt takes part of the string's length.
  t.pickups=t.tuning|u[PickupPosition]|u[RightPickupPosition]|u[StereoWidth];
  t.bow=u[ExcitationMode]|u[BowForce]|u[BowSpeed];
  t.drive=u[Drive]|u[DriveCharacter]|u[ExcitationMode];
@@ -129,7 +130,7 @@ HB_PHYSICAL_HOT __attribute__((flatten)) float shapedSum(unsigned row,unsigned b
     for(unsigned k=modulation.head[cell];k;k=modulation.links[k-1].next)
       depth*=factor(modulation.links[k-1],in);
     float value=Modulation::read(in,Modulation::fromPhysical(column),Modulation::wordRange(word),modulation.shape[cell],curve);
-    if(row==MusicalSpi::OutputLevel&&(column==5||column==8||column==10)&&Modulation::wordRange(word)!=Modulation::Bipolar)value-=1;
+    if(row==MusicalSpi::OutputLevel&&(kLevelGates>>column&1)&&Modulation::wordRange(word)!=Modulation::Bipolar)value-=1;
     total+=value*depth;
   }
   return total;

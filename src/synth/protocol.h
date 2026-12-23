@@ -144,8 +144,8 @@ constexpr int32_t kPhysicalRoutes[kPhysicalParameters][kPhysicalSources] = {
   {0, 0, 0}, {0, 42000, 0}, {0, 0, 0}, {0, 0, 0},
   {0, 0, 0}, {0, -50000, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, -20000, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
 // Nonmodulatable rows are permanently zero; omit their redundant route events.
-constexpr unsigned kPhysicalPresetEvents=2+4*kPhysicalParameters-15;
-constexpr unsigned kControlBudget=206, kQueueCapacity=kControlBudget+32;
+constexpr unsigned kPhysicalPresetEvents=2+4*kPhysicalParameters-12;
+constexpr unsigned kControlBudget=214, kQueueCapacity=kControlBudget+32;
 constexpr unsigned kTiltRoutes=2*kPhysicalParameters, kTiltPresetEvents=2+kTiltRoutes;
 static_assert(kPhysicalPresetEvents<=kControlBudget,"Keep musical transition reserve");
 // The controls Sync's editor leaves out for an exciter and Contact mode, a bit
@@ -162,7 +162,9 @@ constexpr uint64_t idleControls(bool bow,bool sample,unsigned contact,bool paire
          (contact&&contact<4?0:controlBits(Clearance,ContactMass,Gravity,ContactDamping))|
          (contact==3?controlBits(Gravity,ContactDamping):0)|(contact?0:controlBits(ContactStrength));
 }
-inline bool discreteParameter(unsigned id) { return id==OutputLevel || id==ContactMode || id==ExcitationMode || id==DriveCharacter || id==ContactStart; }
+constexpr bool discreteParameter(unsigned id) { return id==OutputLevel || id==ContactMode || id==ExcitationMode || id==DriveCharacter || id==ContactStart; }
+// Level is set in whole steps by its knob, but every source can move it.
+constexpr bool routable(unsigned id) { return !discreteParameter(id) || id==OutputLevel; }
 constexpr unsigned kSingleModSettings=PhysicalPitch::kSecondMod, kModSettings=PhysicalPitch::kSettings, kModRoutes=2*kPhysicalParameters;
 static_assert(PhysicalPitch::kOffset==Modulators::kSettings&&PhysicalPitch::kParameters==kPhysicalParameters,"Pitch words follow the envelope and LFO");
 // Envelope: attack, decay, sustain, release, delay, hold, attack curve, loop.
@@ -177,7 +179,8 @@ inline uint16_t defaultModSetting(unsigned id){
     if(id==extension(PairRing)||id==extension(PairPitch))return 32768;
     if(id==extension(PairPoint))return 22937;
     if(id==kPartnerAlone)return 0;
-    const unsigned col=(id-kExtensions)%kExtStride;
+    if(id==kPartnerPan)return kPanCentre;
+    const unsigned col=(id-kExtensions-(id>kPartnerPan))%kExtStride;
     return col&&col<=kExtSources?kNeutral:0;
   }
   if(id>=PhysicalPitch::kKeyRoutes)return id<PhysicalPitch::kKeyRanges?PhysicalPitch::kNeutral:0;
@@ -201,7 +204,7 @@ inline bool validModSetting(unsigned id,int32_t value){
   if(id>=kExtensions)return validExtension(id,unsigned(value));
   if(id>=kKeyRoutes){
     const auto allowed=[](unsigned row){return row<kKeyRows&&keyTarget(row)&&
-        (row>=kPhysicalParameters||!discreteParameter(row)||row==OutputLevel);};
+        (row>=kPhysicalParameters||routable(row));};
     if(id<kKeyRanges)return allowed(id-kKeyRoutes)||value==kNeutral;
     for(unsigned i=0;i<8;++i){
       unsigned range=(value>>(2*i))&3;
@@ -229,20 +232,19 @@ inline bool validModSetting(unsigned id,int32_t value){
   if(id>=kSecondPitch||id<kSpringRoutes)return true;
   const bool secondRoute=id>=kSecondRoutes;
   const unsigned target=secondRoute?(id-kSecondRoutes)/2:id-kSpringRoutes;
-  return !discreteParameter(target)||(secondRoute&&target==OutputLevel)||value==kNeutral;
+  return routable(target)||value==kNeutral;
 }
 // A complete modulation load is one transaction: begin, every setting and
-// route that can differ from neutral, commit. Selectors never take an
-// envelope, LFO or Mod Spring route (Level takes the first two), so those
-// words stay neutral on both sides and are not sent.
-inline bool modRouteSent(unsigned id){return !discreteParameter(id)||id==OutputLevel;}
-inline bool modSettingSent(unsigned id){return id<PhysicalPitch::kSpringRoutes||!discreteParameter(id-PhysicalPitch::kSpringRoutes);}
+// route that can differ from neutral, commit. Selectors never take a route,
+// so those words stay neutral on both sides and are not sent.
+inline bool modRouteSent(unsigned id){return routable(id);}
+inline bool modSettingSent(unsigned id){return id<PhysicalPitch::kSpringRoutes||routable(id-PhysicalPitch::kSpringRoutes);}
 constexpr unsigned kModPresetEvents=2+(PhysicalPitch::kContour+1)/2+(kModRoutes-8)/2;
 // Physical Strings' depths are Modulation depth words, grouped on the wire and
 // in stored sounds as they were added: source is the Physical source id.
 inline bool validPhysicalRoute(unsigned id,unsigned source,int32_t word){
   if(id>=kPhysicalParameters||source>=9||!Modulation::validWord(word,Modulation::fromPhysical(source)))return false;
-  return !word||!discreteParameter(id)||(id==OutputLevel&&source>=5);
+  return !word||routable(id);
 }
 inline bool validModRoute(unsigned id,unsigned source,int32_t word){return source<2&&validPhysicalRoute(id,source+5,word);}
 inline bool validControllerRoute(unsigned id,unsigned source,int32_t word){return source<2&&validPhysicalRoute(id,source+7,word);}

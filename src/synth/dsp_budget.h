@@ -130,6 +130,7 @@ inline unsigned cost(const Strings& s) {
     if(s.settings[start]||n){
       if(row==PhysicalPitch::PairAM)total+=us(65,20);
       if(row==PhysicalPitch::PairFeed)total+=us(180,55);
+      if(row==PhysicalPitch::PairWidth)total+=us(80,25);
       if(row==PhysicalPitch::Regeneration)total+=us(135,40);
     }
   }

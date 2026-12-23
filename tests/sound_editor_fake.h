@@ -88,3 +88,47 @@ struct FakeSound : SoundEditor::Host {
   bool keyControls()override{return keys;}
   void setKeyControls(bool on)override{keys=on;}
 };
+
+// A SkyBow sound the editor can work on without a board: Physical Strings'
+// words, matrix and rack with the validation and DSP admission main applies.
+#include "../src/synth/physical_words.h"
+struct FakeBow : FakeSound {
+  PhysicalWords::Sound strings;
+  PhysicalMatrix::Patch matrix;
+  unsigned recording=0;  // The Sample exciter: 0 none on the board, 1 there, 2 playing.
+  unsigned bowEdits=0,matrixEdits=0;
+  DspBudget::Strings view(const PhysicalWords::Sound& s,const MusicalSpi::FxRack& r,const PhysicalMatrix::Patch& m,bool sampled){
+    return {s.parameters,s.settings,s.routes,s.tilt,s.modulation,s.controllers,&r,false,sampled,&m};
+  }
+  unsigned cost(){return DspBudget::cost(view(strings,effects,matrix,recording==2));}
+  bool admit(unsigned after){const bool ok=DspBudget::accepts(cost(),after);rejected|=!ok;return ok;}
+  SoundEditor::Engine engine()override{return SoundEditor::Engine::SkyBow;}
+  uint32_t bow(unsigned id)override{return PhysicalWords::word(strings,id);}
+  bool setBow(unsigned id,uint32_t value)override{
+    if(busy||!PhysicalWords::valid(id,value))return false;
+    auto next=strings;PhysicalWords::put(next,id,value);
+    if(!admit(DspBudget::cost(view(next,effects,matrix,recording==2))))return false;
+    strings=next;++bowEdits;return true;
+  }
+  const PhysicalMatrix::Patch& bowMatrix()override{return matrix;}
+  bool setBowMatrix(const PhysicalMatrix::Patch& next)override{
+    if(busy||!next.valid()||!admit(DspBudget::cost(view(strings,effects,next,recording==2))))return false;
+    matrix=next;++matrixEdits;return true;
+  }
+  unsigned bowSample()override{return recording;}
+  bool setBowSample(bool on)override{
+    if(busy||!recording||!admit(DspBudget::cost(view(strings,effects,matrix,on))))return false;
+    recording=on?2:1;return true;
+  }
+  bool applyRack(const MusicalSpi::FxRack& next){
+    if(busy||!MusicalSpi::validFxValues(next)||!MusicalSpi::validFxOrder(MusicalSpi::fxOrder(next))||
+       !SynthFx::validRoutes([&](unsigned t,unsigned s){return next.routes[t][s];})||!admit(DspBudget::cost(view(strings,next,matrix,recording==2))))return false;
+    effects=next;++rackEdits;return true;
+  }
+  bool setFx(unsigned row,unsigned column,uint16_t value)override{auto next=effects;next.values[row][column]=value;return applyRack(next);}
+  bool setFxRoute(unsigned target,unsigned source,int32_t depth)override{auto next=effects;next.routes[target][source]=depth;return applyRack(next);}
+  bool setFxOrder(const uint8_t* order)override{auto next=effects;for(unsigned i=0;i<SynthFx::kSlots;++i)next.order[i]=order[i];return applyRack(next);}
+  bool setRack(const MusicalSpi::FxRack& next)override{return applyRack(next);}
+  unsigned load()override{return cost()*100/DspBudget::kLimitUs;}
+  const char* name()override{return "Wire Harp";}
+};

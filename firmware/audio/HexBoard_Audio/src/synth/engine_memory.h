@@ -11,7 +11,7 @@
 namespace EngineMemory {
 // Linked RP2350 sizes rounded to 16 bytes; construct() rejects growth until
 // these slices are deliberately resized. Slice padding stays bounded.
-constexpr size_t kPhysicalBytes = 21904, kModulationBytes = 10144;
+constexpr size_t kPhysicalBytes = 22000, kModulationBytes = 10432;
 constexpr size_t kSampleBytes = 64, kEffectsBytes = 6912;
 constexpr size_t kModulationOffset = kPhysicalBytes;
 constexpr size_t kSampleOffset = kModulationOffset + kModulationBytes;

@@ -3,10 +3,16 @@
 #include "menu_display.h"
 #include "../synth/protocol.h"
 
-// On-board sound editor for the Wavetable engine: its pages and controls, the
-// stick grammar, and the Scene and Art each page draws. Pure core-0 logic. The
-// host owns the sound: every value is read from it and every edit goes through
-// it, so the editor never holds a second copy of the live patch.
+// On-board sound editor for LunaWave (Wavetable) and SkyBow (Physical Strings):
+// each synth's pages and controls, the stick grammar they share, and the Scene
+// and Art each page draws. Pure core-0 logic. The host owns the sound: every
+// value is read from it and every edit goes through it, so the editor never
+// holds a second copy of the live patch.
+//
+// Both synths have six parts around the Sound hexagon, in the same places and
+// colours. LunaWave: Wave, Mixer, Filter, Amp, FX, Motion. SkyBow: Exciter,
+// String, Pickups, Ring, FX, Motion. FX, Motion, connections, the sound menu
+// and the key controls are the same code for both.
 //
 // Stick grammar. Flick up/down moves between rows; flick right goes deeper (a
 // value: edit it, then its motion); flick left steps back. While a value is
@@ -24,9 +30,21 @@ struct Sources {
   uint16_t key=0xffff; // The key those values belong to; a change is a new strike.
   float keyTracking=0;
 };
+// The synth a session edits: whichever plays when it opens.
+enum class Engine : uint8_t { LunaWave, SkyBow };
 // An installed table or attack sample, as the pickers list it.
 struct Asset { uint32_t crc=0; uint16_t descriptor=0; bool factory=false; char name[36]={}; };
 struct Host {
+  virtual Engine engine(){return Engine::LunaWave;}
+  // SkyBow's sound a word at a time (PhysicalWords: parameters, settings and
+  // depth words), its curves and modifiers as one matrix, and its Sample
+  // exciter: 0 no recording on the board, 1 one that is not playing, 2 playing.
+  virtual uint32_t bow(unsigned){return 0;}
+  virtual bool setBow(unsigned,uint32_t){return false;}
+  virtual const PhysicalMatrix::Patch& bowMatrix(){static const PhysicalMatrix::Patch none;return none;}
+  virtual bool setBowMatrix(const PhysicalMatrix::Patch&){return false;}
+  virtual unsigned bowSample(){return 0;}
+  virtual bool setBowSample(bool){return false;}
   // Wavetable patch words in the engine transport's order: parameters, both
   // modulator banks, then each route's key (WavetableSynth::routeKey) and depth + 65536.
   virtual uint32_t word(unsigned id)=0;
@@ -92,7 +110,9 @@ void drawPicture(Host& host,MenuDisplay::Art& art);
 // move() is +1 deeper, -1 back, 0 a cut.
 uint8_t view();
 int8_t move();
-const char* pageName();    // Bench and the manual: the current page's title.
+// Bench and the manual: the current page's title. LunaWave's hexagon is "Hex"
+// and SkyBow's "SkyBow"; SkyBow's Pitch, Drive and Body are "SkyBow Pitch" and so on.
+const char* pageName();
 // MenuWhere flags for the session: kEditing (a value is held), kPad, kComparing.
 uint8_t where();
 
@@ -110,7 +130,7 @@ uint8_t where();
 // every note under the flower exists elsewhere on the board, and the top row
 // holds its highest notes.
 constexpr uint8_t kFlowerCentre=20;
-constexpr uint8_t kFlowerKeys[6]={11,21,30,29,19,10}; // Clockwise from the upper right: Wave, Mixer, Filter, Amp, FX, Motion.
+constexpr uint8_t kFlowerKeys[6]={11,21,30,29,19,10}; // Clockwise from the upper right: the six parts in the hexagon's order.
 // The key for a part (in that order) with the board turned `turn` quarters
 // clockwise. The parts turn back around the flower to follow the screen: after
 // a quarter turn either way each key lies exactly where its part is on the

@@ -29,6 +29,7 @@ suites = {
     'preset_browser': ['tests/preset_browser_test.cpp'],
     'device_menu': ['tests/device_menu_test.cpp','src/app/sound_editor.cpp'],
     'sound_editor': ['tests/sound_editor_test.cpp','src/app/sound_editor.cpp'],
+    'sound_editor_skybow': ['tests/sound_editor_skybow_test.cpp','src/app/sound_editor.cpp'],
     'sampler_library': ['tests/sampler_library_test.cpp'],
     'sampler_library_job': ['tests/sampler_library_job_test.cpp'],
     'preset_sd_paths': ['tests/preset_sd_paths_test.cpp'],

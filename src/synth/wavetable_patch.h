@@ -225,6 +225,11 @@ constexpr unsigned curveCount(const uint16_t* w){return w[0]&15u;}
 constexpr float curveStart(const uint16_t* w){return float(w[0]>>4)*(1.f/4095.f);}
 inline bool validCurve(const uint16_t* w){return curveCount(w)>=1&&curveCount(w)<=kCurveNodes;}
 inline void straightCurve(uint16_t* w){for(unsigned i=0;i<kCurveWords;++i)w[i]=0;w[0]=1;w[1]=w[2]=65535;w[3]=Modulators::kLinear;}
+// The four curves a sound's matrix starts with, as Sync presets them: Late,
+// Early, S-curve and Threshold. Physical Strings' matrix starts with the same.
+constexpr uint16_t kPresetCurves[kMatrixCurves][10]={{1,65535,65535,55705},{1,65535,65535,9831},
+  {2,32768,32768,52428,65535,65535,13108},{3,29491,0,32768,36044,65535,32768,65535,65535,32768}};
+inline void presetCurve(unsigned n,uint16_t* w){for(unsigned i=0;i<kCurveWords;++i)w[i]=i<10?kPresetCurves[n][i]:0;}
 // y for x in 0..1.
 inline float curveAt(const uint16_t* w,float x){
   float x0=0,y0=curveStart(w);const unsigned count=curveCount(w);
@@ -463,11 +468,9 @@ inline Patch initial() {
   p.parameters[FilterGain]=kDefaultFilterGain;
   p.parameters[AttackLength]=65535;
   straightCurve(p.parameters+WarpCurve);straightCurve(p.parameters+DriveCurve);
-  // A new sound's modifier curves start as Sync's four presets: Late, Early,
-  // S-curve and Threshold. Sounds from before keep their straight curves.
-  const uint16_t curves[kMatrixCurves][10]={{1,65535,65535,55705},{1,65535,65535,9831},
-    {2,32768,32768,52428,65535,65535,13108},{3,29491,0,32768,36044,65535,32768,65535,65535,32768}};
-  for(unsigned c=0;c<kMatrixCurves;++c)memcpy(p.curves[c],curves[c],sizeof(curves[c]));
+  // A new sound's modifier curves start as Sync's four presets. Sounds from
+  // before keep their straight curves.
+  for(unsigned c=0;c<kMatrixCurves;++c)presetCurve(c,p.curves[c]);
   p.parameters[CarrierRatioNum]=p.parameters[CarrierRatioDen]=1;
   p.parameters[SubRatioNum]=1;p.parameters[SubRatioDen]=2;
   p.parameters[Osc2RatioNum]=p.parameters[Osc2RatioDen]=1;

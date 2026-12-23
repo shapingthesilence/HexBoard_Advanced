@@ -66,15 +66,16 @@ const char* const clocks[]={"Auto","Jack","USB","Internal"};
 constexpr Row kClockRow=value("Clock",[]{return Shown{clocks[MidiIn::config().clock]};},[](int d){editMidiIn([&](auto& c){c.clock=uint8_t(adjust(c.clock,d,1,0,MidiIn::Config::Clocks-1));});});
 
 // ---- Synth ----
-// Right on Edit sound with nothing playing starts the stopped Wavetable sound,
-// or a plain one, and opens the editor on it once it plays.
+// Right on Edit sound with nothing playing starts the stopped LunaWave or
+// SkyBow sound, or else a plain LunaWave one, and opens the editor on it once
+// it plays. EmberTape's instruments are not edited here.
 void editSound(){
   presetNotice="";navigation.parent=Page::Synth;navigation.requireCenter();
   if(openEditor(millis()))return;
   pendingMove=0;
-  const bool wave=SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Wavetable;
-  if(SynthOutput::active()&&!SynthOutput::pending())presetNotice=wave?"Synth busy. Retry.":"LunaWave sounds only";
-  else if(!SynthOutput::pending()&&(wave?SynthOutput::requestStart(MusicalSpi::Instrument::Wavetable):SynthOutput::startPlainWavetable())){editorAfterStart=true;presetNotice=wave?"Starting the synth...":"New LunaWave sound...";}
+  const auto sound=SynthOutput::selectedInstrument();const bool own=editable(sound);
+  if(SynthOutput::active()&&!SynthOutput::pending())presetNotice=own?"Synth busy. Retry.":"LunaWave, SkyBow only";
+  else if(!SynthOutput::pending()&&(own?SynthOutput::requestStart(sound):SynthOutput::startPlainWavetable())){editorAfterStart=true;presetNotice=own?"Starting the synth...":"New LunaWave sound...";}
   else presetNotice="Synth busy. Retry.";
 }
 // The offered velocity engines: Threshold Strike and Fixed Velocity.

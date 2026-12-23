@@ -1,6 +1,7 @@
 #include "sound_editor.h"
 #include "menu_where.h"
 #include "hex_choice.h"
+#include "../synth/physical_words.h"
 #include <math.h>
 #include <string.h>
 #include <algorithm>
@@ -11,21 +12,24 @@ namespace SoundEditor {
 namespace {
 using MenuDisplay::Art;using MenuDisplay::Scene;using MenuDisplay::Section;
 namespace W=WavetableSynth;
+namespace BW=PhysicalWords;namespace PP=PhysicalPitch;namespace PM=PhysicalMatrix;
 constexpr unsigned kMod1=W::kParameters,kMod2=W::kParameters+W::kModSettings,kRouteWords=W::kEdits;
 constexpr uint16_t kWhite=0xffff,kSoft=0xbdf7,kGray=0x8410,kDim=0x4a69,kDark=0x2104,kRose=0xfbf9,kLilac=0xc45f;
-// Dark background for the editor plots (RGB565).
-constexpr uint16_t kScope=0x1083;
 // Rounding without a library call: this runs for every point of every picture.
 constexpr int nearest(float v){return int(v+(v<0?-.5f:.5f));}
 constexpr uint16_t scale(uint16_t c,unsigned level){return uint16_t(((c>>11)*level>>8)<<11|(((c>>5)&63)*level>>8)<<5|((c&31)*level>>8));}
 
 // ---- Controls -------------------------------------------------------------
-// Pick: an installed table (id 1) or attack (id 2), chosen on its own list page.
-enum Kind : uint8_t { Cont, Choice, Switch, Ratio, Link, Raw, EffectOn, Pick };
-enum Space : uint8_t { P, M1, M2, F, None };
+// Pick: an installed table (id 1), an attack (id 2) or SkyBow's exciter (id 3), chosen on its own list page.
+// Preset: named settings of two controls at once. Part: the switch of one of SkyBow's parts.
+enum Kind : uint8_t { Cont, Choice, Switch, Ratio, Link, Raw, EffectOn, Pick, Preset, Part };
+// P: a LunaWave patch word. M1, M2: an envelope and LFO bank, in either synth.
+// F: the rack. B: a SkyBow control by its target (PhysicalWords), 0..65535. BX: a SkyBow selector.
+enum Space : uint8_t { P, M1, M2, F, None, B, BX };
 enum Format : uint8_t { fPct, fFade, fAttackGain, fPosition, fSpread, fHarmonics, fDetune, fBeat, fOffset, fFine, fHz, fQ, fFilterDb, fTime, fLevel, fDegrees,
   fDrive, fTune, fRing, fBodyDb, fAttackPitch, fStereo, fWarp, fRate, fSmooth, fDistDrive, fDistOut, fRoomTime, fRoomSize, fBpm, fChorusHz,
-  fTimes, fEqDb, fBellHz, fLowHz, fHighHz, fBits, fCrushHz, fGain, fBend };
+  fTimes, fEqDb, fBellHz, fLowHz, fHighHz, fBits, fCrushHz, fGain, fBend,
+  fAlong, fStringRing, fStringRelease, fHold, fVolume, fFine200, fBalance, fPan, fTouchPos, fSurface, fMarbles, fSpread90, fBodyMix, fBodyTune, fBodyMorph, fBodyDecay };
 struct Control { const char* name; const char* brief; uint8_t kind,space,id,format; const char* const* names; uint8_t count; };
 const char* const kWarps[]={"Off","Bend +","Bend -","Bend +/-","Mirror","PWM","Sync","Custom"};
 const char* const kVoices[]={"1","2","3","4","5","6","7"};
@@ -45,10 +49,22 @@ const char* const kRestarts[]={"Free","Each note"};
 const char* const kCharacters[]={"Warm","Clip","Fold","Diode","Crush"};
 const char* const kRackFilters[]={"Low-pass","Band-pass","High-pass"};
 const char* const kEnsembles[]={"Duo","Quad"};
+const char* const kContactModes[]={"Rattle","Mute","Marbles"};
+const char* const kContactStarts[]={"Note on","Note off"};
+const char* const kPickups[]={"Standard","Bright","Twin coil","Magnetic"};
+const char* const kDrivePlaces[]={"Bridge","Pickup"};
+const char* const kDriveShapes[]={"Warm","Edge","Fold","Bias","Octave","Fuzz"};
+const char* const kBodyBanks[]={"Wood","Ceramic","Glass","Symp D+A","Symp Scale","Symp Choir","Custom"};
+const char* const kBodyShort[]={"Wood","Ceramic","Glass","D+A","Scale","Choir"};
+// Exciters, in Sync's order. Sample plays a recording imported in Sync, so it
+// is offered only while one is on the board.
+constexpr unsigned kExciters=13,kSampleExciter=kExciters;
+const char* const kExciterNames[kExciters+1]={"Strike","Pluck","Felt hammer","Double strike","Scrape","Plectrum","Brush","Tremolo","Reed","Jet","E-bow","Natural bow","Clean bow","Sample"};
 // Pages a row can open.
 enum PageId : uint8_t { Hex, Wave, Unison, Pitch, Mixer, Osc2, Sub, Attack, Filter, Drive, Body, Amp, Motion, Env1, Lfo1, Env2, Lfo2, Routes,
   Fx, FxDist, FxReverb, FxSteps, FxChorus, FxFilter, FxEnsemble, FxEq, FxCrusher, ControlMotion, Learn, Sound,
-  Connection, Modifier, ModSource, Picker, PageCount };
+  Connection, Modifier, ModSource, Picker,
+  BowExciter, BowString, BowPitch, BowPartner, BowTouch, BowContact, BowPickups, BowDrive, BowBody, BowRing, PageCount };
 #define MOD_ENV(n,space) \
   X(E##n##A,"Attack","Attack",Cont,space,0,fTime,nullptr,0) X(E##n##D,"Decay","Decay",Cont,space,1,fTime,nullptr,0) \
   X(E##n##S,"Sustain","Sustain",Cont,space,2,fPct,nullptr,0) X(E##n##R,"Release","Release",Cont,space,3,fTime,nullptr,0) \
@@ -60,6 +76,44 @@ enum PageId : uint8_t { Hex, Wave, Unison, Pitch, Mixer, Osc2, Sub, Attack, Filt
   X(L##n##Fade,"Fade in","Fade in",Cont,space,13,fTime,nullptr,0) X(L##n##Delay,"Delay","Delay",Cont,space,12,fTime,nullptr,0) \
   X(L##n##Restart,"Restart","Restart",Choice,space,10,fPct,kRestarts,2) X(L##n##Phase,"Start phase","Phase",Cont,space,11,fDegrees,nullptr,0) \
   X(L##n##Positive,"Positive only","Positive",Switch,space,14,fPct,nullptr,0) X(L##n##Smooth,"Smooth","Smooth",Cont,space,15,fSmooth,nullptr,0)
+// SkyBow's controls. A B control's id is its target; a selector's and a part's are in sound_editor_skybow.h.
+#define BOW_CONTROLS(X) \
+  X(SExciter,"Exciter","",Pick,None,3,fPct,nullptr,0) X(SStriker,"Striker","",Preset,BX,0,fPct,nullptr,0) \
+  X(SHardness,"Hardness","Hardness",Cont,B,MusicalSpi::Hardness,fPct,nullptr,0) X(SStrikerRes,"Resonance","Striker res",Cont,B,MusicalSpi::StrikerResonance,fPct,nullptr,0) \
+  X(SBowSpeed,"Bow speed","Bow speed",Cont,B,MusicalSpi::BowSpeed,fPct,nullptr,0) X(SBowForce,"Bow force","Bow force",Cont,B,MusicalSpi::BowForce,fPct,nullptr,0) \
+  X(STexture,"Irregularity","Irregular",Cont,B,MusicalSpi::Irregularity,fPct,nullptr,0) X(SDirect,"Direct","Direct",Cont,B,MusicalSpi::SampleDirect,fPct,nullptr,0) \
+  X(SPosition,"Position","Exciter pos",Cont,B,MusicalSpi::ExcitationPosition,fAlong,nullptr,0) \
+  X(SMaterial,"Material","",Preset,BX,1,fPct,nullptr,0) X(SStiffness,"Stiffness","Stiffness",Cont,B,MusicalSpi::Stiffness,fPct,nullptr,0) \
+  X(SLoss,"Loss","Loss",Cont,B,MusicalSpi::Loss,fPct,nullptr,0) X(SContour,"Contour","Contour",Cont,B,BW::Contour,fPct,nullptr,0) \
+  X(SToPitch,"Pitch","",Link,None,BowPitch,fPct,nullptr,0) X(SToPartner,"Partner","",Link,None,BowPartner,fPct,nullptr,0) \
+  X(SToTouch,"Touch","",Link,None,BowTouch,fPct,nullptr,0) X(SToContact,"Contact","",Link,None,BowContact,fPct,nullptr,0) \
+  X(SOffset,"Offset","Offset",Cont,B,BW::Coarse,fOffset,nullptr,0) X(SFine,"Fine","Fine",Cont,B,BW::Pitch,fFine200,nullptr,0) \
+  X(SPartnerOn,"On","",Part,BX,0,fPct,nullptr,0) X(SRatio,"Ratio","",Ratio,BX,8,fPct,nullptr,0) \
+  X(SFollow,"Follow String","",Switch,BX,6,fPct,nullptr,0) X(SSolo,"Solo","",Switch,BX,7,fPct,nullptr,0) \
+  X(SPairOffset,"Offset","Pair offset",Cont,B,BW::PartnerTune,fOffset,nullptr,0) X(SPairFine,"Fine","Pair fine",Cont,B,BW::PairPitch,fFine200,nullptr,0) \
+  X(SBalance,"Balance","Balance",Cont,B,BW::PartnerMix,fBalance,nullptr,0) X(SPan,"Pan","Pan",Cont,B,BW::PairPan,fPan,nullptr,0) X(SPairWidth,"Width","Pair width",Cont,B,BW::PairWidth,fPct,nullptr,0) \
+  X(SAm,"AM","AM",Cont,B,BW::PairAM,fPct,nullptr,0) X(SPairTone,"Pair tone","Pair tone",Cont,B,BW::PartnerTone,fPct,nullptr,0) \
+  X(SPairRing,"Pair ring","Pair ring",Cont,B,BW::PairRing,fPct,nullptr,0) X(SCoupling,"Coupling","Coupling",Cont,B,MusicalSpi::PreparationPosition,fPct,nullptr,0) \
+  X(SFeed,"Feed","Feed",Cont,B,BW::PairFeed,fPct,nullptr,0) X(SFeedPoint,"Feed point","Feed point",Cont,B,BW::PairPoint,fPct,nullptr,0) \
+  X(STouchOn,"On","",Part,BX,1,fPct,nullptr,0) X(STouch,"Touch","Touch",Cont,B,MusicalSpi::Preparation,fPct,nullptr,0) \
+  X(STouchPos,"Position","Touch pos",Cont,B,BW::Sweep,fTouchPos,nullptr,0) X(SSurface,"Surface","Surface",Cont,B,BW::Surface,fSurface,nullptr,0) \
+  X(SContactOn,"On","",Part,BX,2,fPct,nullptr,0) X(SContactMode,"Mode","",Choice,BX,0,fPct,kContactModes,3) X(SStarts,"Starts","",Choice,BX,1,fPct,kContactStarts,2) \
+  X(SStrength,"Strength","Contact",Cont,B,MusicalSpi::ContactStrength,fPct,nullptr,0) X(SClearance,"Clearance","Clearance",Cont,B,MusicalSpi::Clearance,fPct,nullptr,0) \
+  X(SMass,"Mass","Mass",Cont,B,MusicalSpi::ContactMass,fPct,nullptr,0) X(SGravity,"Gravity","Gravity",Cont,B,MusicalSpi::Gravity,fPct,nullptr,0) \
+  X(SDamping,"Damping","Damping",Cont,B,MusicalSpi::ContactDamping,fPct,nullptr,0) X(SMarbles,"Marbles","Marbles",Cont,B,MusicalSpi::MarbleRate,fMarbles,nullptr,0) \
+  X(SDropCenter,"Drop center","Drop center",Cont,B,MusicalSpi::MarbleCenter,fAlong,nullptr,0) X(SDropSpread,"Drop spread","Drop spread",Cont,B,MusicalSpi::MarbleSpread,fSpread90,nullptr,0) \
+  X(STiming,"Timing random","Timing",Cont,B,MusicalSpi::TimingRandomness,fPct,nullptr,0) X(SMarble,"Marble","",Preset,BX,2,fPct,nullptr,0) \
+  X(SMarbleHard,"Marble hardness","Marble hard",Cont,B,MusicalSpi::MarbleHardness,fPct,nullptr,0) X(SMarbleRes,"Marble resonance","Marble res",Cont,B,MusicalSpi::MarbleResonance,fPct,nullptr,0) \
+  X(SPickup,"Type","",Choice,BX,2,fPct,kPickups,4) X(SLeft,"Left","L pickup",Cont,B,MusicalSpi::PickupPosition,fAlong,nullptr,0) \
+  X(SRight,"Right","R pickup",Cont,B,MusicalSpi::RightPickupPosition,fAlong,nullptr,0) X(SWidth,"Width","Width",Cont,B,MusicalSpi::StereoWidth,fPct,nullptr,0) \
+  X(SToDrive,"Drive","",Link,None,BowDrive,fPct,nullptr,0) X(SToBody,"Body","",Link,None,BowBody,fPct,nullptr,0) \
+  X(SDriveOn,"On","",Part,BX,3,fPct,nullptr,0) X(SDrive,"Drive","Drive",Cont,B,MusicalSpi::Drive,fPct,nullptr,0) \
+  X(SDriveWhere,"Where","",Choice,BX,3,fPct,kDrivePlaces,2) X(SDriveShape,"Character","",Choice,BX,4,fPct,kDriveShapes,6) \
+  X(SBodyOn,"On","",Part,BX,4,fPct,nullptr,0) X(SBodyBank,"Body","",Choice,BX,5,fPct,kBodyBanks,6) \
+  X(SBodyMix,"Mix","Body mix",Cont,B,BW::BodyMix,fBodyMix,nullptr,0) X(SBodyTune,"Tune","Body tune",Cont,B,BW::BodyTune,fBodyTune,nullptr,0) \
+  X(SBodyMorph,"Morph","Body morph",Cont,B,BW::BodyMorph,fBodyMorph,nullptr,0) X(SBodyDecay,"Decay","Body decay",Cont,B,BW::BodyDecay,fBodyDecay,nullptr,0) \
+  X(SRing,"Ring","Ring",Cont,B,MusicalSpi::Decay,fStringRing,nullptr,0) X(SRelease,"Release","Release",Cont,B,MusicalSpi::ReleaseTime,fStringRelease,nullptr,0) \
+  X(SHold,"Hold","Hold",Cont,B,BW::Regeneration,fHold,nullptr,0) X(SVolume,"Volume","Volume",Cont,B,MusicalSpi::OutputLevel,fVolume,nullptr,0)
 // tag, row label, name in route lists, kind, space, id, format, option names, option count.
 #define CONTROLS(X) \
   X(Table,"Table","",Pick,None,1,fPct,nullptr,0) X(Position,"Position","Position",Cont,P,W::Frame,fPosition,nullptr,0) X(WarpMode,"Warp","Warp",Choice,P,W::WarpMode,fPct,kWarps,8) \
@@ -94,7 +148,7 @@ enum PageId : uint8_t { Hex, Wave, Unison, Pitch, Mixer, Osc2, Sub, Attack, Filt
   X(BodyAir,"Air","Body air",Cont,P,W::BodyAir,fPct,nullptr,0) X(BodyMove,"Pitch move","",Choice,P,W::BodyMotion,fPct,kBodyMoves,4) \
   X(AmpA,"Attack","Amp attack",Cont,P,W::AmpAttack,fTime,nullptr,0) X(AmpD,"Decay","Amp decay",Cont,P,W::AmpDecay,fTime,nullptr,0) \
   X(AmpS,"Sustain","Amp sust",Cont,P,W::AmpSustain,fPct,nullptr,0) X(AmpR,"Release","Amp rel",Cont,P,W::AmpRelease,fTime,nullptr,0) \
-  X(Level,"Level","Level",Cont,P,W::Level,fLevel,nullptr,0) X(AmpVelocity,"Velocity","Amp vel",Cont,P,W::AmpVelocity,fPct,nullptr,0) \
+  X(Level,"Volume","Volume",Cont,P,W::Level,fLevel,nullptr,0) X(AmpVelocity,"Velocity","Amp vel",Cont,P,W::AmpVelocity,fPct,nullptr,0) \
   X(AmpAc,"Curve","Curve",Cont,P,W::AmpAttackCurve,fBend,nullptr,0) X(AmpDc,"Curve","Curve",Cont,P,W::AmpDecayCurve,fBend,nullptr,0) X(AmpRc,"Curve","Curve",Cont,P,W::AmpReleaseCurve,fBend,nullptr,0) \
   X(ToEnv1,"Env 1","",Link,None,Env1,fPct,nullptr,0) X(ToLfo1,"LFO 1","",Link,None,Lfo1,fPct,nullptr,0) X(ToEnv2,"Env 2","",Link,None,Env2,fPct,nullptr,0) \
   X(ToLfo2,"LFO 2","",Link,None,Lfo2,fPct,nullptr,0) X(ToRoutes,"All motion","",Link,None,Routes,fPct,nullptr,0) \
@@ -117,19 +171,23 @@ enum PageId : uint8_t { Hex, Wave, Unison, Pitch, Mixer, Osc2, Sub, Attack, Filt
   X(EqHigh,"High","EQ high",Cont,F,31,fEqDb,nullptr,0) X(EqHighHz,"High corner","",Cont,F,41,fHighHz,nullptr,0) \
   X(CrushOn,"On","",EffectOn,None,8,fPct,nullptr,0) X(CrushBits,"Bit depth","Crush bits",Cont,F,36,fBits,nullptr,0) X(CrushRate,"Sample rate","Crush rate",Cont,F,37,fCrushHz,nullptr,0) \
   X(CrushMix,"Mix","Crush mix",Cont,F,38,fPct,nullptr,0) \
-  X(InGain,"Input gain","Input gain",Cont,F,32,fGain,nullptr,0) X(OutGain,"Output gain","Out gain",Cont,F,46,fGain,nullptr,0)
+  X(InGain,"Input gain","Input gain",Cont,F,32,fGain,nullptr,0) X(OutGain,"Output gain","Out gain",Cont,F,46,fGain,nullptr,0) \
+  BOW_CONTROLS(X)
 enum : uint8_t {
 #define X(tag,...) c##tag,
   CONTROLS(X)
 #undef X
   cCount, cNone=255 };
+// A control's number fits a byte, below the gesture names Undo keeps for whole-sound changes (251 up).
+static_assert(cCount<251,"Controls are numbered in a byte");
 const Control controls[cCount]={
 #define X(tag,name,brief,kind,space,id,format,names,count) {name,brief,kind,space,uint8_t(id),format,names,count},
   CONTROLS(X)
 #undef X
 };
 // ---- Pages ----------------------------------------------------------------
-enum Hero : uint8_t { hNone, hWave, hLayers, hFilter, hEnv, hLfo, hMotion, hFx };
+enum Hero : uint8_t { hNone, hWave, hLayers, hFilter, hEnv, hLfo, hMotion, hFx,
+  hBowString, hBowPartials, hBowPitch, hBowPartner, hBowTouch, hBowContact, hBowPickups, hBowDrive, hBowBody, hBowRing };
 enum Pad : uint8_t { pNone, pXY, pMix, pEnv };
 struct PageDef { const char* title; uint8_t parent; Section section; uint8_t hero,pad,padX,padY; const uint8_t* rows; uint8_t count; };
 const uint8_t rWave[]={cPosition,cWarpMode,cWarpAmount,cBrightness,cToUnison,cToPitch,cAliasGuard,cTable};
@@ -156,6 +214,18 @@ const uint8_t rRackFilter[]={cFltOn,cFltCutoff,cFltRes,cFltMix,cFltMode};
 const uint8_t rEnsemble[]={cEnsOn,cEnsMix,cEnsWidth,cEnsVoices,cEnsRate};
 const uint8_t rEq[]={cEqOn,cEqLow,cEqLowHz,cEqMid1,cEqMid1Hz,cEqMid1Q,cEqMid2,cEqMid2Hz,cEqMid2Q,cEqHigh,cEqHighHz};
 const uint8_t rCrusher[]={cCrushOn,cCrushBits,cCrushRate,cCrushMix};
+// SkyBow. A page lists every row it can hold; the exciter, Contact mode and a
+// part's switch decide which of them show (bowShown).
+const uint8_t rBowExciter[]={cSExciter,cSStriker,cSHardness,cSStrikerRes,cSBowSpeed,cSBowForce,cSTexture,cSDirect,cSPosition};
+const uint8_t rBowString[]={cSMaterial,cSStiffness,cSLoss,cSContour,cSToPitch,cSToPartner,cSToTouch,cSToContact};
+const uint8_t rBowPitch[]={cSOffset,cSFine,cSTexture};
+const uint8_t rBowPartner[]={cSPartnerOn,cSRatio,cSFollow,cSSolo,cSPairOffset,cSPairFine,cSBalance,cSPan,cSPairWidth,cSAm,cSPairTone,cSPairRing,cSCoupling,cSFeed,cSFeedPoint};
+const uint8_t rBowTouch[]={cSTouchOn,cSTouch,cSTouchPos,cSSurface};
+const uint8_t rBowContact[]={cSContactOn,cSContactMode,cSStarts,cSStrength,cSClearance,cSMass,cSGravity,cSDamping,cSMarbles,cSDropCenter,cSDropSpread,cSTiming,cSMarble,cSMarbleHard,cSMarbleRes};
+const uint8_t rBowPickups[]={cSPickup,cSLeft,cSRight,cSWidth,cSToDrive,cSToBody};
+const uint8_t rBowDrive[]={cSDriveOn,cSDrive,cSDriveWhere,cSDriveShape};
+const uint8_t rBowBody[]={cSBodyOn,cSBodyBank,cSBodyMix,cSBodyTune,cSBodyMorph,cSBodyDecay};
+const uint8_t rBowRing[]={cSRing,cSRelease,cSHold,cSVolume};
 #define ROWS(a) a,uint8_t(sizeof(a))
 const PageDef pages[PageCount]={
   {"",Hex,Section::Settings,hNone,pNone,cNone,cNone,nullptr,0},
@@ -193,9 +263,21 @@ const PageDef pages[PageCount]={
   {"Connection",Motion,Section::Colors,hNone,pNone,cNone,cNone,nullptr,0},
   {"Modifier",Motion,Section::Colors,hNone,pNone,cNone,cNone,nullptr,0},
   {"Scaled by",Motion,Section::Colors,hNone,pNone,cNone,cNone,nullptr,0},
-  // A table or attack list (arg: its control) under its picture, over the page it opened from.
-  {"",Hex,Section::Settings,hNone,pNone,cNone,cNone,nullptr,0}};
-const uint8_t kHexPages[6]={Wave,Mixer,Filter,Amp,Fx,Motion};
+  // A table, attack or exciter list (arg: its control) under its picture, over the page it opened from.
+  {"",Hex,Section::Settings,hNone,pNone,cNone,cNone,nullptr,0},
+  // SkyBow: the string and what acts on it, in LunaWave's places and colours.
+  {"Exciter",Hex,Section::Scale,hBowString,pXY,cSHardness,cSStrikerRes,ROWS(rBowExciter)},
+  {"String",Hex,Section::Layout,hBowPartials,pXY,cSStiffness,cSLoss,ROWS(rBowString)},
+  {"Pitch",BowString,Section::Layout,hBowPitch,pNone,cNone,cNone,ROWS(rBowPitch)},
+  {"Partner",BowString,Section::Layout,hBowPartner,pXY,cSBalance,cSCoupling,ROWS(rBowPartner)},
+  {"Touch",BowString,Section::Layout,hBowTouch,pXY,cSTouchPos,cSTouch,ROWS(rBowTouch)},
+  {"Contact",BowString,Section::Layout,hBowContact,pXY,cSClearance,cSStrength,ROWS(rBowContact)},
+  {"Pickups",Hex,Section::Tuning,hBowPickups,pXY,cSLeft,cSRight,ROWS(rBowPickups)},
+  {"Drive",BowPickups,Section::Tuning,hBowDrive,pNone,cNone,cNone,ROWS(rBowDrive)},
+  {"Body",BowPickups,Section::Tuning,hBowBody,pXY,cSBodyTune,cSBodyMix,ROWS(rBowBody)},
+  {"Ring",Hex,Section::Presets,hBowRing,pXY,cSRing,cSRelease,ROWS(rBowRing)}};
+// The six parts around the hexagon, clockwise from the top, for each synth.
+const uint8_t kHexPages[2][6]={{Wave,Mixer,Filter,Amp,Fx,Motion},{BowExciter,BowString,BowPickups,BowRing,Fx,Motion}};
 const char* const kEffectNames[SynthFx::kEffects+1]={"","Distortion","Reverb","Volume Steps","Chorus","Filter","Ensemble","EQ","Bitcrusher"};
 const char* const kEffectTags[SynthFx::kEffects+1]={"","Ds","Rv","St","Ch","Fl","En","EQ","Bc"};
 // Sources, by Wavetable source id (11 is the unused marker).
@@ -212,16 +294,37 @@ enum : uint8_t { aCompare, aUndo, aSurprise, aSave, aFresh, aKeys, aClose, aCoun
 // One undo step is every change made by one gesture. Large changes (Surprise
 // me, Start fresh) keep the whole patch they replaced instead.
 struct Change { uint8_t kind,group; uint16_t id; uint32_t before; int32_t extra; };
-enum : uint8_t { kWord, kRoute, kFxValue, kFxRoute, kFxOrder, kPatch };
+// kWord: a word of the sound, in its synth's own addresses. kMatrix: a word of SkyBow's matrix. kSample: its Sample exciter, on or off.
+enum : uint8_t { kWord, kRoute, kFxValue, kFxRoute, kFxOrder, kPatch, kMatrix, kSample };
 constexpr unsigned kJournal=96;
 struct Row { uint8_t kind; uint16_t a; uint8_t b,c; };
 enum : uint8_t { rControl, rRoute, rFxRoute, rAdd, rSource, rAction, rEffect, rNothing, rBypass, rModifier, rAddMod, rModField, rCurve, rRange, rOption };
 // A modifier's page: what it reads, through which curve, how much, and Remove.
 enum : uint8_t { mfSource, mfCurve, mfDepth, mfRemove, mfCount };
-// FX connections bypassed in this session: the rack has no bypass of its own,
-// so the board gets 0 and the depth waits here, as Sync keeps it in its draft.
-constexpr unsigned kHeldFx=16;
-struct Level { uint8_t page; uint16_t sel,top; uint8_t arg; };
+// Connections bypassed in this session: the rack and SkyBow have no bypass of
+// their own, so the board gets 0 and the depth word waits here, as Sync keeps
+// it in its draft.
+constexpr unsigned kHeld=16;
+struct Level { uint8_t page; uint16_t sel,top,arg; };
+// SkyBow's whole sound outside its rack, for Compare and one Undo of a replaced sound.
+struct BowSnap { BW::Sound sound; PM::Patch matrix; bool sample=false; };
+// A SkyBow connection that shows: its matrix cell, and its depth (the waiting one if it is bypassed).
+struct BowLink { uint16_t cell; uint8_t range; bool held; int32_t depth; };
+constexpr unsigned kBowLinks=48;
+// What a SkyBow session keeps, apart from what both synths share.
+struct BowSession {
+  BowSnap opened;
+  std::unique_ptr<BowSnap> edited,replaced,target;
+  PM::Patch matrixWas,matrixNext;       // One change to the matrix, worked out off the stack.
+  BowLink links[kBowLinks],next[kBowLinks];  // The connections that show, and the pass that will replace them.
+  uint8_t linkCount=0,nextCount=0,scanAt=0;
+  uint8_t rows[16],rowsCount=0,rowsPage=0;bool rowsValid=false;  // The rows one page shows, kept for a visit.
+  uint64_t idle=0;                      // Targets out of use, read with the links.
+  uint8_t control[BW::TargetCount];     // The control each target is, or cNone.
+  // Parts switched off keep the amount to come back to; Touch, Drive and Body
+  // stay open at zero once switched on; Solo keeps the Balance it replaced.
+  uint16_t remembered[5]={};uint8_t open=0,soloMix=255;
+};
 struct Session {
   W::Patch opened,edited,replaced,target;
   MusicalSpi::FxRack rackOpened,rackEdited;
@@ -234,11 +337,12 @@ struct Session {
   uint8_t depth=1,views=0,group=0,changes=0;
   int8_t moved=0;
   bool edit=false,pad=false,comparing=false,replacedValid=false,dirty=false;
+  bool bow=false;std::unique_ptr<BowSession> b;  // Which synth the session edits; SkyBow's own state.
   uint8_t field=0,handle=0,bar=0;
   // The table or attack list: the sound's words as it was opened, to go back
   // to; the option they are (-1 not yet known, -2 not installed); the row last
   // tried, and when the focus last moved. A preview plays once the stick rests.
-  struct Picker { uint8_t control=0;int16_t original=-1,attempted=-1;uint16_t row=0;bool touched=false;
+  struct Picker { uint8_t control=0,group=0;int16_t original=-1,attempted=-1;uint16_t row=0;bool touched=false;
     uint32_t movedAt=0,table=0,crc=0;uint16_t descriptor=0,shape=0; } picker;
   // A change of asset waiting for the board: an option, or back to the opened words.
   // loading: its words are worked out and asked for; the shape follows them.
@@ -255,7 +359,7 @@ struct Session {
   int16_t liveRoute=-1;bool liveRack=false;
   // Modifier being given a depth: one left at zero is removed.
   int8_t liveModifier=-1;
-  struct HeldFx { uint8_t connection; int32_t word; } heldFx[kHeldFx];uint8_t heldFxCount=0;
+  struct Held { uint16_t connection; int32_t word; } parked[kHeld];uint8_t parkedCount=0;
   // Syncing the sound to a target patch, a few words per visit.
   uint8_t morph=0,morphPasses=0;uint16_t morphAt=0,morphRefused=0,morphDone=0,morphWaits=0;bool morphRack=false;
   const char* notice="";uint32_t noticeUntil=0;
@@ -280,14 +384,41 @@ Art* art=nullptr;
 Scene* scene=nullptr;
 
 // ---- Values ---------------------------------------------------------------
-unsigned wordOf(const Control& c){return c.space==M1?kMod1+c.id:c.space==M2?kMod2+c.id:c.id;}
+// A word of the sound in the session's synth: LunaWave's transport words, or
+// SkyBow's (PhysicalWords). Both keep two banks of envelope and LFO settings.
+uint32_t word(Host& h,unsigned id){return s->bow?h.bow(id):h.word(id);}
+bool edit(Host& h,unsigned id,uint32_t value){return s->bow?h.setBow(id,value):h.edit(id,value);}
+unsigned modBase(unsigned bank){return s->bow?BW::kSettings+(bank?PP::kSecondMod:0u):bank?kMod2:kMod1;}
+uint32_t modWord(Host& h,unsigned bank,unsigned id){return word(h,modBase(bank)+id);}
+const char* engineName(){return s->bow?"SkyBow":"LunaWave";}
+unsigned hexPage(unsigned part){return kHexPages[s->bow?1:0][part];}
+// SkyBow's own controls (sound_editor_skybow.h).
+uint32_t bowBase(Host& h,unsigned target);
+bool setBowBase(Host& h,unsigned target,uint32_t word,bool quiet);
+int32_t bowTap(unsigned target);
+unsigned bowChoice(Host& h,const Control& c);
+unsigned bowChoiceCount(Host& h,const Control& c);
+const char* bowChoiceName(Host& h,const Control& c,unsigned n);
+bool setBowChoice(Host& h,const Control& c,unsigned n);
+bool bowSwitch(Host& h,const Control& c);
+bool setBowSwitch(Host& h,const Control& c,bool on);
+unsigned bowRatio(Host& h,unsigned field);
+bool setBowRatio(Host& h,unsigned field,unsigned value);
+unsigned bowExciter(Host& h);
+bool bowShown(Host& h,unsigned page,unsigned control);
+void bowPad(Host& h,unsigned page,unsigned& x,unsigned& y);
+const char* controlName(Host& h,unsigned control);
+const char* controlBrief(Host& h,unsigned control);
+unsigned wordOf(const Control& c){return c.space==M1?modBase(0)+c.id:c.space==M2?modBase(1)+c.id:c.id;}
 uint32_t raw(Host& h,const Control& c){
+  if(c.space==B)return bowBase(h,c.id);
   if(c.space==F){const uint16_t v=h.fx(c.id/4,c.id%4);return c.format==fDistOut&&!v?SynthFx::kDistortionUnity:v;}
   // Attack gain is stored signed (0: as recorded); its control is centred.
   if(c.format==fAttackGain)return h.word(wordOf(c))^0x8000u;
-  return h.word(wordOf(c));
+  return word(h,wordOf(c));
 }
 unsigned choice(Host& h,const Control& c){
+  if(c.space==BX)return bowChoice(h,c);
   const uint32_t v=raw(h,c);
   if(c.kind==Raw)return std::min<unsigned>(v,c.count-1);
   if(c.space==P)return W::option(c.id,uint16_t(v));
@@ -299,15 +430,21 @@ uint32_t choiceWord(const Control& c,unsigned n){
   return c.id==9?n*13107:n?65535:0;
 }
 bool switchOn(Host& h,const Control& c){
+  if(c.space==BX)return bowSwitch(h,c);
   if(c.space==P)return W::option(c.id,uint16_t(raw(h,c)))==0; // The filter switch stores "bypass".
   return raw(h,c)!=0;
 }
 // Controls with a middle that means "none": a glide pauses there.
 bool centred(const Control& c){
+  if(c.space==B)return c.format==fOffset||c.format==fFine200||c.format==fBalance||c.format==fPan||c.format==fSurface||c.format==fBodyTune||c.id==BW::PairRing;
   return c.kind==Cont&&(c.format==fOffset||c.format==fFine||c.format==fStereo||c.format==fFilterDb||c.format==fEqDb||c.format==fAttackPitch||c.format==fAttackGain||c.format==fBend||c.format==fDistOut||c.format==fTimes);
 }
+// How many options a control offers, and what each is called.
+unsigned choiceCount(Host& h,const Control& c){return c.space==BX?bowChoiceCount(h,c):c.count;}
+const char* choiceName(Host& h,const Control& c,unsigned n){return c.space==BX?bowChoiceName(h,c,n):c.names[std::min<unsigned>(n,c.count-1)];}
 bool movable(const Control& c){
   if(c.kind!=Cont)return false;
+  if(c.space==B)return BW::connectable(c.id,BW::kSpring)||BW::connectable(c.id,0);
   if(c.space==P)return W::modulatable(c.id,0);
   return c.space==F&&SynthFx::target(c.id)>=0;
 }
@@ -340,6 +477,7 @@ struct Text {
 void hertz(Text& t,float hz){if(hz>=10000)t.f(hz/1000,0).s("kHz");else if(hz>=1000)t.f(hz/1000,1).s("kHz");else t.f(hz,0).s("Hz");}
 void seconds(Text& t,float sec){if(sec<=0)t.s("0ms");else if(sec<1)t.f(sec*1000,0).s("ms");else t.f(sec,sec<10?2:1).s("s");}
 void decibels(Text& t,float gain){if(gain<=0)t.s("-inf dB");else t.f(20*log10f(gain),1,true).s("dB");}
+float bodyPosition(uint32_t word);
 void describe(Host& h,const Control& c,uint32_t word,char* out,unsigned size){
   Text t(out,size);const float v=float(word)*(1.f/65535.f),centre=std::clamp((float(word)-32768.f)/32767.f,-1.f,1.f);
   switch(c.format){
@@ -383,6 +521,25 @@ void describe(Host& h,const Control& c,uint32_t word,char* out,unsigned size){
     case fCrushHz:hertz(t,SynthFx::crusherHz(v));break;
     case fGain:if(word==SynthFx::kGainUnity)t.s("0.0dB");else decibels(t,SynthFx::gainOf(v));break;
     case fBend:{const float b=Modulators::bend(uint16_t(word));if(b==0)t.s("Linear");else t.s(b<0?"Fast ":"Slow ").f(100*fabsf(b),0).s("%");break;}
+    // SkyBow, as Sync reads the same controls.
+    case fAlong:t.f(5+90*v,0).s("%");break;
+    case fStringRing:{const float stretch=std::max(0.f,5*v-4);seconds(t,.15f*expf(4.38202663f*v+1.61f*stretch));break;}
+    case fStringRelease:seconds(t,v<=.8f?.03f+.7125f*v:.6f*expf(23.028661f*(v-.8f)));break;
+    case fHold:if(word>=65535)t.s("Freeze");else t.f(100*v,0).s("%");break;
+    case fVolume:t.f(-12+36*v,1,true).s("dB");break;
+    case fFine200:t.f(PP::kCents*centre,0,true).s("c");break;
+    case fBalance:{const int n=nearest(100*v);if(n==50)t.s("Equal");else if(n<50)t.s("Main ").n(100-2*n).s("%");else t.s("Pair ").n(2*n-100).s("%");break;}
+    case fPan:{const int n=nearest(200*v)-100;if(!n)t.s("Center");else t.s(n>0?"Pair R ":"Pair L ").n(n<0?-n:n).s("%");break;}
+    // A whole fraction of the string is named beside its harmonic.
+    case fTouchPos:{const int node=nearest(6*v);if(fabsf(v-float(node)*(1.f/6))<.002f)t.s("1/").n(node+2).s(" ");t.f(2+6*v,2).s("x");break;}
+    case fSurface:{const int n=nearest(200*v)-100;if(!n)t.s("Clean");else t.s(n<0?"Felt ":"Buzz ").n(n<0?-n:n).s("%");break;}
+    case fMarbles:{const float fast=std::max(0.f,(v-.8f)*5);if(!word)t.s("Off");else t.f(.5f+29.5f*v+30*fast*fast,1).s("/s");break;}
+    case fSpread90:t.f(90*v,0).s("%");break;
+    case fBodyMix:if(!word)t.s("Off");else t.f(100*v,0).s("%");break;
+    case fBodyTune:t.f(1200*(float(word)-32768.f)*(1.f/32768.f),0,true).s("c");break;
+    case fBodyMorph:{const float at=bodyPosition(word);const unsigned bank=std::min<unsigned>(unsigned(at),5);const int mix=nearest(100*(at-float(bank)));
+      if(!mix||bank==5)t.s(kBodyBanks[bank]);else if(mix>=100)t.s(kBodyBanks[bank+1]);else t.s("\x1a").s(kBodyShort[bank+1]).s(" ").n(mix).s("%");break;}
+    case fBodyDecay:t.f(.1f*exp2f(float(word)*(1.f/11500)),2).s("s");break;
     default:t.f(100*v,0).s("%");break;
   }
 }
@@ -437,8 +594,12 @@ void serviceAssets(Host& h){
   const uint16_t shape=j.shape;j={};
   setWord(h,W::TransientShape,shape,false);
 }
+// A ratio's two numbers: LunaWave keeps a word each, SkyBow both in one.
+unsigned ratioPart(Host& h,const Control& c,unsigned field){return c.space==BX?bowRatio(h,field):unsigned(h.word(c.id+field));}
+unsigned ratioLimit(const Control& c){return c.space==BX?16:32;}
 void value(Host& h,const Control& c,char* out,unsigned size){
   Text t(out,size);
+  if(c.kind==Pick&&c.id==3){t.s(kExciterNames[bowExciter(h)]);return;}
   if(c.kind==Pick){
     h.assets(c.id); // Showing the row starts reading its list.
     if(h.assetBusy()||(s&&s->job.active)){t.s("Loading...");return;}
@@ -446,8 +607,8 @@ void value(Host& h,const Control& c,char* out,unsigned size){
     if(!pickName(h,c,option,t))t.s(option==-2?"Missing":"...");
     return;
   }
-  if(c.kind==Choice||c.kind==Raw)t.s(c.names[choice(h,c)]);
-  else if(c.kind==Ratio)t.n(int32_t(h.word(c.id))).s(":").n(int32_t(h.word(c.id+1)));
+  if(c.kind==Choice||c.kind==Raw||c.kind==Preset)t.s(choiceName(h,c,choice(h,c)));
+  else if(c.kind==Ratio)t.n(int32_t(ratioPart(h,c,0))).s(":").n(int32_t(ratioPart(h,c,1)));
   else if(c.kind==Cont)describe(h,c,raw(h,c),out,size);
 }
 
@@ -455,13 +616,22 @@ void value(Host& h,const Control& c,char* out,unsigned size){
 struct RouteView { uint8_t source; int32_t depth; };
 void lookRoute(Host& h,unsigned slot){const uint32_t key=h.word(kRouteWords+2*slot);s->routeSource[slot]=uint8_t(key>>8&15);s->routeDestination[slot]=uint8_t(key);s->routeBypassed[slot]=uint8_t(key>>12&1);s->routeRange[slot]=uint8_t(W::keyRange(key));s->routeDepth[slot]=int32_t(h.word(kRouteWords+2*slot+1))-65536;}
 // Only the slots in use are read; the ones a shorter table left behind are cleared.
+void lookBow(Host& h);
 void lookRoutes(Host& h){
+  if(s->bow){lookBow(h);return;}
   const unsigned span=std::min<unsigned>(h.routes(),W::kRoutes);
   for(unsigned i=0;i<span;++i)lookRoute(h,i);
   for(unsigned i=span;i<s->span;++i){s->routeSource[i]=W::SourceCount;s->routeDestination[i]=0;s->routeBypassed[i]=0;s->routeRange[i]=0;s->routeDepth[i]=0;}
   s->span=uint16_t(span);
 }
-void look(Host& h){s->in=h.sources();lookRoutes(h);}
+// The routes for a visit that only shows them. SkyBow's list is a pass in progress (lookBowSome).
+void lookBowSome(Host& h,unsigned targets);
+constexpr unsigned kLookTargets=9;  // Controls read on each visit: a pass in six.
+void lookSome(Host& h){if(s->bow){s->b->rowsValid=false;lookBowSome(h,kLookTargets);}else lookRoutes(h);}
+void look(Host& h){s->in=h.sources();lookSome(h);}
+// The rack's connections, as a modifier names them: after the voice's own.
+unsigned rackBase(){return s->bow?PM::kRack:W::kRackConnection;}
+unsigned rackConnection(unsigned target,unsigned source){return rackBase()+target*SynthFx::kSources+source;}
 RouteView patchRoute(Host&,unsigned slot){return {s->routeSource[slot],s->routeDepth[slot]};}
 unsigned patchDestination(Host&,unsigned slot){return s->routeDestination[slot];}
 // The snapshot's slots past the span are clear, so loops over it stop there,
@@ -469,9 +639,9 @@ unsigned patchDestination(Host&,unsigned slot){return s->routeDestination[slot];
 // of its 64 slots, and the rows' meters walk them for every visible row.
 unsigned routeSpan(){return std::max<unsigned>(s->span,s->liveRoute>=0&&!s->liveRack?unsigned(s->liveRoute)+1:0u);}
 bool patchRouteUsed(Host& h,unsigned slot){const auto r=patchRoute(h,slot);return r.source<W::SourceEnd&&r.source!=W::SourceCount&&(r.depth||(s->liveRoute==int(slot)&&!s->liveRack));}
-int heldFxAt(unsigned connection){for(unsigned i=0;i<s->heldFxCount;++i)if(s->heldFx[i].connection==connection)return int(i);return -1;}
+int heldAt(unsigned connection){for(unsigned i=0;i<s->parkedCount;++i)if(s->parked[i].connection==connection)return int(i);return -1;}
 bool rackRouteUsed(const MusicalSpi::FxRack& rack,unsigned target,unsigned source){
-  return rack.routes[target][source]||(s->liveRack&&s->liveRoute==int(target*SynthFx::kSources+source))||heldFxAt(W::kRackConnection+target*SynthFx::kSources+source)>=0;
+  return rack.routes[target][source]||(s->liveRack&&s->liveRoute==int(target*SynthFx::kSources+source))||heldAt(rackConnection(target,source))>=0;
 }
 float tilted(float v,unsigned mode){return mode==SynthFx::kTiltEitherWay?fabsf(v):mode==SynthFx::kTiltPositive?std::max(v,0.f):mode==SynthFx::kTiltNegative?std::max(-v,0.f):v;}
 float sourceValue(Host& h,unsigned source,const Sources& in){
@@ -488,8 +658,8 @@ bool bipolar(Host& h,unsigned source,unsigned range=Modulation::SourceRange){
   if(range)return range==Modulation::Bipolar;
   if(source==W::TiltX)return !h.fx(SynthFx::kShared,SynthFx::kTiltX);
   if(source==W::TiltY)return !h.fx(SynthFx::kShared,SynthFx::kTiltY);
-  if(source==W::Lfo1)return !h.word(kMod1+14);
-  if(source==W::Lfo2)return !h.word(kMod2+14);
+  if(source==W::Lfo1)return !modWord(h,0,14);
+  if(source==W::Lfo2)return !modWord(h,1,14);
   return source==W::Joystick||source==W::Spring;
 }
 // What a connection reads of its source now.
@@ -502,24 +672,33 @@ float rangedValue(Host& h,unsigned source,unsigned range,const Sources& in){
 int32_t fxDepth(Host& h,unsigned target,unsigned source){return Modulation::wordDepth(h.fxRoute(target,source));}
 // Where a control sits now, with its routes applied to what the player is doing.
 struct Travel { float base,low,high,now; unsigned routes; };
+// What a control's connections add up to: now, and at most either way.
+struct Reach {
+  float sum=0,up=0,down=0;unsigned routes=0;
+  void add(Host& h,unsigned source,unsigned range,int32_t depth){
+    const float d=float(depth)*(1.f/65536.f);sum+=d*rangedValue(h,source,range,s->in);++routes;
+    if(bipolar(h,source,range)){up+=fabsf(d);down+=fabsf(d);}else if(d>0)up+=d;else down-=d;
+  }
+};
+void bowReachOf(Host& h,unsigned target,Reach& reach);
 Travel travel(Host& h,const Control& c){
   Travel t{float(raw(h,c))*(1.f/65535.f),0,0,0,0};
   if(c.kind!=Cont){t.low=t.high=t.now=t.base;return t;}
-  const Sources& in=s->in;float sum=0,up=0,down=0;
-  const auto add=[&](unsigned source,unsigned range,int32_t depth){
-    const float d=float(depth)*(1.f/65536.f);sum+=d*rangedValue(h,source,range,in);++t.routes;
-    if(bipolar(h,source,range)){up+=fabsf(d);down+=fabsf(d);}else if(d>0)up+=d;else down-=d;
-  };
-  if(c.space==P){for(unsigned i=0,n=routeSpan();i<n;++i)if(patchDestination(h,i)==c.id&&patchRouteUsed(h,i)&&!s->routeBypassed[i]){const auto r=patchRoute(h,i);add(r.source,s->routeRange[i],r.depth);}}
-  else if(c.space==F){const int target=SynthFx::target(c.id);if(target>=0)for(unsigned k=0;k<SynthFx::kSources;++k)if(const int32_t word=h.fxRoute(unsigned(target),k))add(kRackSources[k],Modulation::wordRange(word),Modulation::wordDepth(word));}
-  t.low=std::clamp(t.base-down,0.f,1.f);t.high=std::clamp(t.base+up,0.f,1.f);t.now=std::clamp(t.base+sum,0.f,1.f);
+  Reach r;
+  if(c.space==P){for(unsigned i=0,n=routeSpan();i<n;++i)if(patchDestination(h,i)==c.id&&patchRouteUsed(h,i)&&!s->routeBypassed[i]){const auto route=patchRoute(h,i);r.add(h,route.source,s->routeRange[i],route.depth);}}
+  else if(c.space==F){const int target=SynthFx::target(c.id);if(target>=0)for(unsigned k=0;k<SynthFx::kSources;++k)if(const int32_t word=h.fxRoute(unsigned(target),k))r.add(h,kRackSources[k],Modulation::wordRange(word),Modulation::wordDepth(word));}
+  else if(c.space==B)bowReachOf(h,c.id,r);
+  t.routes=r.routes;
+  t.low=std::clamp(t.base-r.down,0.f,1.f);t.high=std::clamp(t.base+r.up,0.f,1.f);t.now=std::clamp(t.base+r.sum,0.f,1.f);
   return t;
 }
 float live(Host& h,unsigned control){return travel(h,controls[control]).now;}
-unsigned routesFrom(Host& h,unsigned source){unsigned n=0;for(unsigned i=0,end=routeSpan();i<end;++i){const auto r=patchRoute(h,i);if(r.source==source&&r.depth)++n;}return n;}
+unsigned routesFrom(Host& h,unsigned source){unsigned n=0;
+  if(s->bow){for(unsigned i=0;i<s->b->linkCount;++i){const BowLink& l=s->b->links[i];n+=!l.held&&l.depth&&unsigned(Modulation::fromPhysical(BW::cellSource(l.cell)))==source;}return n;}
+  for(unsigned i=0,end=routeSpan();i<end;++i){const auto r=patchRoute(h,i);if(r.source==source&&r.depth)++n;}return n;}
 unsigned connectionCount(Host& h){
-  unsigned n=0;
-  for(unsigned i=0,end=routeSpan();i<end;++i)n+=patchRouteUsed(h,i);
+  unsigned n=s->bow?s->b->linkCount:0u;
+  if(!s->bow)for(unsigned i=0,end=routeSpan();i<end;++i)n+=patchRouteUsed(h,i);
   const auto& rack=h.rack();
   for(unsigned t=0;t<SynthFx::kTargets;++t)
     for(unsigned k=0;k<SynthFx::kSources;++k)n+=rackRouteUsed(rack,t,k);
@@ -533,6 +712,7 @@ bool noticing(){return *s->notice&&int32_t(s->noticeUntil-s->now)>0;}
 // ---- Undo ------------------------------------------------------------------
 void gesture(unsigned what){++s->group;s->groupWhat[s->group&31]=uint8_t(what);}
 void record(uint8_t kind,unsigned id,uint32_t before,int32_t extra=0){
+  if(s->b)s->b->rowsValid=false;  // What a page shows can follow any change.
   for(unsigned i=s->changes;i&&s->journal[i-1].group==s->group;--i)if(s->journal[i-1].kind==kind&&s->journal[i-1].id==id)return;
   if(s->changes==kJournal){memmove(s->journal,s->journal+1,sizeof(Change)*(kJournal-1));--s->changes;}
   s->journal[s->changes++]={kind,s->group,uint16_t(id),before,extra};
@@ -542,8 +722,8 @@ bool refused(Host& h){if(h.budgetRejected())say("DSP budget full");else say("Not
 // quiet: a glide. A busy link is tried again without a notice; the budget still speaks.
 bool refusedQuietly(Host& h){if(h.budgetRejected())say("DSP budget full");return false;}
 bool setWord(Host& h,unsigned id,uint32_t value,bool quiet=false){
-  const uint32_t before=h.word(id);if(before==value)return true;
-  if(!h.edit(id,value))return quiet?refusedQuietly(h):refused(h);
+  const uint32_t before=word(h,id);if(before==value)return true;
+  if(!edit(h,id,value))return quiet?refusedQuietly(h):refused(h);
   record(kWord,id,before);return true;
 }
 bool setRoute(Host& h,unsigned slot,unsigned source,unsigned destination,int32_t depth){
@@ -574,66 +754,126 @@ bool setOrder(Host& h,const uint8_t* order){
   record(kFxOrder,0,before);return true;
 }
 bool setControl(Host& h,const Control& c,uint32_t value,bool quiet=false){
+  if(c.space==B)return setBowBase(h,c.id,value,quiet);
   if(c.space==F)return setFx(h,c.id,c.format==fDistOut?std::max<uint32_t>(1,value):value,quiet);
   return setWord(h,wordOf(c),c.format==fAttackGain?value^0x8000u:value,quiet);
 }
+#include "sound_editor_skybow.h"
 // ---- Matrix: bypass and modifiers -----------------------------------------
-// A connection is a route slot (0..63) or a rack connection
-// (kRackConnection + target * kSources + source), as a modifier names it.
-unsigned connectionOf(const Row& row){return row.kind==rRoute?row.a:W::kRackConnection+row.a*SynthFx::kSources+row.b;}
-bool onRack(unsigned c){return c>=W::kRackConnection;}
-unsigned rackTarget(unsigned c){return (c-W::kRackConnection)/SynthFx::kSources;}
-unsigned rackColumn(unsigned c){return (c-W::kRackConnection)%SynthFx::kSources;}
-bool connectionInUse(Host& h,unsigned c){return onRack(c)?rackRouteUsed(h.rack(),rackTarget(c),rackColumn(c)):c<W::kRoutes&&patchRouteUsed(h,c);}
-unsigned connectionSource(Host& h,unsigned c){return onRack(c)?kRackSources[rackColumn(c)]:patchRoute(h,c).source;}
-bool bypassed(Host& h,unsigned c){return onRack(c)?!h.fxRoute(rackTarget(c),rackColumn(c))&&heldFxAt(c)>=0:s->routeBypassed[c]!=0;}
+// A connection is named as a modifier names it. LunaWave: a route slot (0..63)
+// or a rack connection (kRackConnection + target * kSources + source). SkyBow:
+// its matrix cell, which numbers the rack's connections the same way.
+unsigned connectionOf(const Row& row){return row.kind==rRoute?row.a:rackConnection(row.a,row.b);}
+bool onRack(unsigned c){return s->bow?PM::rackCell(c):c>=W::kRackConnection;}
+unsigned rackTarget(unsigned c){return (c-rackBase())/SynthFx::kSources;}
+unsigned rackColumn(unsigned c){return (c-rackBase())%SynthFx::kSources;}
+bool connectionInUse(Host& h,unsigned c){
+  if(onRack(c))return rackRouteUsed(h.rack(),rackTarget(c),rackColumn(c));
+  if(s->bow)return c<PM::kCells&&(bowDepth(h,c).depth||heldAt(c)>=0||(s->liveRoute==int(c)&&!s->liveRack));
+  return c<W::kRoutes&&patchRouteUsed(h,c);
+}
+unsigned connectionSource(Host& h,unsigned c){return onRack(c)?kRackSources[rackColumn(c)]:s->bow?unsigned(Modulation::fromPhysical(BW::cellSource(c))):patchRoute(h,c).source;}
+bool bypassed(Host& h,unsigned c){
+  if(onRack(c))return !h.fxRoute(rackTarget(c),rackColumn(c))&&heldAt(c)>=0;
+  return s->bow?!bowDepth(h,c).depth&&heldAt(c)>=0:s->routeBypassed[c]!=0;
+}
 // A rack connection's depth word, bypassed or not.
-int32_t rackWord(Host& h,unsigned c){const int32_t word=h.fxRoute(rackTarget(c),rackColumn(c));const int held=heldFxAt(c);return word||held<0?word:s->heldFx[held].word;}
-int32_t connectionDepth(Host& h,unsigned c){return onRack(c)?Modulation::wordDepth(rackWord(h,c)):patchRoute(h,c).depth;}
+int32_t rackWord(Host& h,unsigned c){const int32_t word=h.fxRoute(rackTarget(c),rackColumn(c));const int held=heldAt(c);return word||held<0?word:s->parked[held].word;}
+int32_t connectionDepth(Host& h,unsigned c){
+  if(onRack(c))return Modulation::wordDepth(rackWord(h,c));
+  if(!s->bow)return patchRoute(h,c).depth;
+  const BowDepth d=bowDepth(h,c);const int held=heldAt(c);
+  return d.depth||held<0?d.depth:Modulation::wordDepth(s->parked[held].word);
+}
+// The control a connection moves, or -1.
+int connectionControl(Host& h,unsigned c){
+  if(onRack(c))return controlForRack(SynthFx::kTargetIds[rackTarget(c)]);
+  return s->bow?controlForBow(BW::cellTarget(c)):controlForPatch(patchDestination(h,c));
+}
 // The rack runs once for every note: its modifiers read the global sources,
-// except input gain's, which each voice applies.
-bool globalOnly(unsigned c){return onRack(c)&&rackTarget(c)!=W::kRackInputTarget;}
+// except input gain's, which each voice applies. SkyBow's body is shared too.
+bool globalOnly(unsigned c){return onRack(c)?rackTarget(c)!=W::kRackInputTarget:s->bow&&c>=PM::kBody&&c<PM::kContour;}
 unsigned modifierSourceCount(unsigned c){return globalOnly(c)?SynthFx::kSources:sizeof(kPatchSources);}
 unsigned modifierSource(unsigned c,unsigned index){return globalOnly(c)?kRackSources[index]:kPatchSources[index];}
-W::Modifier modifierAt(Host& h,unsigned i){
-  const uint32_t key=h.word(W::kMatrixBase+2*i);W::Modifier m;
-  m.route=key&63;m.source=(key>>6)&15;m.curve=(key>>10)&7;m.page=(key>>13)&3;m.depth=int32_t(h.word(W::kMatrixBase+2*i+1))-32768;
-  return m;
+// A modifier, wherever its sound keeps it: LunaWave in two words, SkyBow in three of its matrix.
+struct Mod {
+  uint16_t connection=0;uint8_t source=W::SourceCount,curve=0;int32_t depth=0;
+  Mod()=default;
+  Mod(unsigned connection,unsigned source,unsigned curve,int32_t depth):connection(uint16_t(connection)),source(uint8_t(source)),curve(uint8_t(curve)),depth(depth){}
+};
+Mod modifierAt(Host& h,unsigned i){
+  if(s->bow){
+    const uint16_t* w=h.bowMatrix().modifier(i);
+    return w[0]?Mod{w[0]-1u,unsigned(Modulation::fromPhysical(w[1]&15)),unsigned(w[1]>>4),int16_t(w[2])}:Mod{};
+  }
+  const uint32_t key=h.word(W::kMatrixBase+2*i);
+  return {(key&63)|((key>>13)&3)<<6,(key>>6)&15,(key>>10)&7,int32_t(h.word(W::kMatrixBase+2*i+1))-32768};
 }
 // A modifier on a connection that is gone holds nothing, and its slot is free.
-bool modifierLive(Host& h,const W::Modifier& m){return m.source!=W::SourceCount&&connectionInUse(h,W::connection(m));}
-unsigned modifiersOn(Host& h,unsigned c){unsigned n=0;for(unsigned i=0;i<W::kModifiers;++i){const auto m=modifierAt(h,i);n+=m.source!=W::SourceCount&&W::connection(m)==c;}return n;}
-int nthModifier(Host& h,unsigned c,unsigned n){for(unsigned i=0;i<W::kModifiers;++i){const auto m=modifierAt(h,i);if(m.source!=W::SourceCount&&W::connection(m)==c&&!n--)return int(i);}return -1;}
+bool modifierLive(Host& h,const Mod& m){return m.source!=W::SourceCount&&connectionInUse(h,m.connection);}
+unsigned modifiersOn(Host& h,unsigned c){unsigned n=0;for(unsigned i=0;i<W::kModifiers;++i){const auto m=modifierAt(h,i);n+=m.source!=W::SourceCount&&m.connection==c;}return n;}
+int nthModifier(Host& h,unsigned c,unsigned n){for(unsigned i=0;i<W::kModifiers;++i){const auto m=modifierAt(h,i);if(m.source!=W::SourceCount&&m.connection==c&&!n--)return int(i);}return -1;}
 int freeModifier(Host& h){for(unsigned i=0;i<W::kModifiers;++i)if(!modifierLive(h,modifierAt(h,i)))return int(i);return -1;}
-// Two words: a modifier coming into use is named before its depth, one being
-// removed loses its depth first, so every word on the way is a valid sound.
-bool setModifier(Host& h,unsigned i,const W::Modifier& m){
-  const unsigned at=W::kMatrixBase+2*i;const uint32_t key=W::modifierKey(W::connection(m),m.source,m.curve),depth=uint32_t(m.depth+32768);
+void putModifier(PM::Patch& matrix,unsigned i,const Mod& m){
+  uint16_t* w=matrix.words+PM::kAssignments+3*i;
+  if(m.source==W::SourceCount){w[0]=w[1]=w[2]=0;return;}
+  w[0]=uint16_t(m.connection+1);w[1]=uint16_t(unsigned(std::max(0,physicalSource(m.source)))|unsigned(m.curve)<<4);w[2]=uint16_t(int16_t(m.depth));
+}
+// LunaWave, two words: a modifier coming into use is named before its depth,
+// one being removed loses its depth first, so every word on the way is a valid
+// sound. SkyBow's matrix changes as one.
+bool setModifier(Host& h,unsigned i,const Mod& m){
+  if(s->bow)return editMatrix(h,[&](PM::Patch& matrix){putModifier(matrix,i,m);});
+  const unsigned at=W::kMatrixBase+2*i;const uint32_t key=W::modifierKey(m.connection,m.source,m.curve),depth=uint32_t(m.depth+32768);
   if(m.source==W::SourceCount)return setWord(h,at+1,depth)&&setWord(h,at,key);
   return setWord(h,at,key)&&setWord(h,at+1,depth);
 }
-void clearModifiersOn(Host& h,unsigned c){for(unsigned i=0;i<W::kModifiers;++i){const auto m=modifierAt(h,i);if(m.source!=W::SourceCount&&W::connection(m)==c)setModifier(h,i,W::Modifier{});}}
+// A modifier in use given another depth, or another source or curve. quiet: a glide.
+bool setModifierDepth(Host& h,unsigned i,int32_t depth,bool quiet=false){
+  if(!s->bow)return setWord(h,W::kMatrixBase+2*i+1,uint32_t(depth+32768),quiet);
+  Mod m=modifierAt(h,i);m.depth=depth;
+  if(!quiet)return setModifier(h,i,m);
+  // A busy link tries again on the next visit, without a notice.
+  auto& b=*s->b;b.matrixWas=h.bowMatrix();b.matrixNext=b.matrixWas;putModifier(b.matrixNext,i,m);
+  if(!memcmp(&b.matrixNext,&b.matrixWas,sizeof(PM::Patch)))return true;
+  if(!h.setBowMatrix(b.matrixNext)){if(h.budgetRejected())say("DSP budget full");return false;}
+  record(kMatrix,PM::kAssignments+3*i+2,b.matrixWas.words[PM::kAssignments+3*i+2]);return true;
+}
+bool setModifierKey(Host& h,unsigned i,const Mod& m){
+  return s->bow?setModifier(h,i,m):setWord(h,W::kMatrixBase+2*i,W::modifierKey(m.connection,m.source,m.curve));
+}
+void clearModifiersOn(Host& h,unsigned c){
+  // SkyBow: a connection that goes takes its curve with it too.
+  if(s->bow){editMatrix(h,[&](PM::Patch& matrix){moveCell(matrix,c);});return;}
+  for(unsigned i=0;i<W::kModifiers;++i){const auto m=modifierAt(h,i);if(m.source!=W::SourceCount&&m.connection==c)setModifier(h,i,Mod{});}
+}
 // Bypass keeps a connection's depth and modifiers but stops it moving; a save
 // leaves it out. A route carries its own bypass; an FX connection's depth
 // waits in the session while the board holds 0.
 void toggleBypass(Host& h,unsigned c){
   gesture(252);
   if(onRack(c)){
-    const unsigned t=rackTarget(c),k=rackColumn(c);const int32_t word=h.fxRoute(t,k);const int held=heldFxAt(c);
+    const unsigned t=rackTarget(c),k=rackColumn(c);const int32_t word=h.fxRoute(t,k);const int held=heldAt(c);
     if(word){
-      if(s->heldFxCount>=kHeldFx){say("Too many bypassed");return;}
-      if(setFxRoute(h,t,k,0)){s->heldFx[s->heldFxCount++]={uint8_t(c),word};say("Bypassed");}
-    }else if(held>=0&&setFxWord(h,t,k,s->heldFx[held].word)){s->heldFx[held]=s->heldFx[--s->heldFxCount];say("On");}
+      if(s->parkedCount>=kHeld){say("Too many bypassed");return;}
+      if(setFxRoute(h,t,k,0)){s->parked[s->parkedCount++]={uint16_t(c),word};say("Bypassed");}
+    }else if(held>=0&&setFxWord(h,t,k,s->parked[held].word)){s->parked[held]=s->parked[--s->parkedCount];say("On");}
     return;
+  }
+  if(s->bow){
+    if(bowDepth(h,c).depth){if(bowHold(h,c)&&heldAt(c)>=0)say("Bypassed");}
+    else if(heldAt(c)>=0&&bowRelease(h,c))say("On");
+    lookBow(h);return;
   }
   const uint32_t key=h.word(kRouteWords+2*c);const int32_t depth=patchRoute(h,c).depth;const bool was=key>>12&1;
   if(!h.route(c,key^1u<<12,depth)){refused(h);return;}
   record(kRoute,c,key,depth);lookRoute(h,c);say(was?"On":"Bypassed");
 }
 // A route's curve: how it reads its source. Rack connections have none.
-unsigned routeCurveOf(Host& h,unsigned c){return onRack(c)?0:W::keyCurve(h.word(kRouteWords+2*c));}
+unsigned routeCurveOf(Host& h,unsigned c){return onRack(c)?0:s->bow?bowCurve(h,c):W::keyCurve(h.word(kRouteWords+2*c));}
 bool setRouteCurve(Host& h,unsigned c,unsigned curve){
   if(onRack(c)||curve>W::kMatrixCurves)return false;
+  if(s->bow)return routeCurveOf(h,c)==curve||setBowCurve(h,c,curve);
   const uint32_t key=h.word(kRouteWords+2*c);const int32_t depth=patchRoute(h,c).depth;
   if(W::keyCurve(key)==curve)return true;
   if(!h.route(c,W::withKeyCurve(key,curve),depth))return refused(h);
@@ -643,8 +883,9 @@ bool setRouteCurve(Host& h,unsigned c,unsigned curve){
 // rise from nothing as they come, or swing about their middle.
 bool hasRange(Host& h,unsigned c){return Modulation::ranged(connectionSource(h,c));}
 unsigned rangeCount(Host& h,unsigned c){return Modulation::lfoBank(connectionSource(h,c))>=0?3:2;}
+unsigned bowRangeOf(Host& h,unsigned c){const BowDepth d=bowDepth(h,c);const int held=heldAt(c);return d.depth||held<0?d.range:Modulation::wordRange(s->parked[held].word);}
 unsigned connectionRange(Host& h,unsigned c){
-  const unsigned range=onRack(c)?Modulation::wordRange(rackWord(h,c)):s->routeRange[c];
+  const unsigned range=onRack(c)?Modulation::wordRange(rackWord(h,c)):s->bow?bowRangeOf(h,c):s->routeRange[c];
   return rangeCount(h,c)==2&&range==Modulation::Unipolar?unsigned(Modulation::SourceRange):range;
 }
 const char* rangeName(Host& h,unsigned c){
@@ -656,8 +897,13 @@ bool setConnectionRange(Host& h,unsigned c,unsigned range){
   if(connectionRange(h,c)==range)return true;
   if(onRack(c)){
     const int32_t word=Modulation::depthWord(connectionDepth(h,c),range);
-    if(!h.fxRoute(rackTarget(c),rackColumn(c))){const int held=heldFxAt(c);if(held<0)return false;s->heldFx[held].word=word;return true;}
+    if(!h.fxRoute(rackTarget(c),rackColumn(c))){const int held=heldAt(c);if(held<0)return false;s->parked[held].word=word;return true;}
     return setFxWord(h,rackTarget(c),rackColumn(c),word);
+  }
+  if(s->bow){
+    const BowDepth d=bowDepth(h,c);
+    if(!d.depth){const int held=heldAt(c);if(held<0)return false;s->parked[held].word=Modulation::depthWord(Modulation::wordDepth(s->parked[held].word),range);return true;}
+    return setBowDepth(h,c,d.depth,range);
   }
   const uint32_t key=h.word(kRouteWords+2*c);const int32_t depth=patchRoute(h,c).depth;
   if(!h.route(c,W::withKeyRange(key,range),depth))return refused(h);
@@ -666,9 +912,43 @@ bool setConnectionRange(Host& h,unsigned c,unsigned range){
 // The table and the attack sample are assets a sound refers to, not settings: no edit here changes them.
 bool asset(unsigned word){return word==W::TableLow||word==W::TableHigh||(word>=W::AttackFrames&&word<=W::AttackCrcHigh);}
 void capture(Host& h,W::Patch& out){out=W::Patch{};for(unsigned i=0;i<W::kWords;++i)W::setWord(out,i,h.word(i));}
+// SkyBow's copies are made as they are needed: false when there is no memory for one.
+bool captureBow(Host& h,std::unique_ptr<BowSnap>& out){
+  if(!out)out.reset(new(std::nothrow) BowSnap);
+  if(!out){say("Not enough memory");return false;}
+  captureBow(h,*out);return true;
+}
 void startMorph(unsigned kind,bool rack){s->morph=uint8_t(kind);s->morphAt=0;s->morphRefused=s->morphDone=s->morphWaits=0;s->morphPasses=0;s->morphRack=rack;}
 enum : uint8_t { mNone, mToOpened, mToEdited, mToTarget, mToReplaced };
 const W::Patch& morphTarget(){return s->morph==mToOpened?s->opened:s->morph==mToEdited?s->edited:s->morph==mToReplaced?s->replaced:s->target;}
+const BowSnap* bowMorphTarget(){auto& b=*s->b;return s->morph==mToOpened?&b.opened:s->morph==mToEdited?b.edited.get():s->morph==mToReplaced?b.replaced.get():b.target.get();}
+// SkyBow's sound moved to a whole copy: its matrix and Sample exciter first,
+// then its words a few a visit, as LunaWave's are.
+void serviceBowMorph(Host& h){
+  const BowSnap* target=bowMorphTarget();
+  if(!target){s->morph=mNone;return;}
+  const auto wait=[&]{h.budgetRejected();if(++s->morphWaits>300){s->morph=mNone;s->b->target.reset();say("Could not restore it");}};
+  if(s->morphAt==0&&!s->morphPasses){
+    if(memcmp(&h.bowMatrix(),&target->matrix,sizeof(PM::Patch))&&!h.setBowMatrix(target->matrix)){wait();return;}
+    if((h.bowSample()==2)!=target->sample&&(!target->sample||h.bowSample())&&!h.setBowSample(target->sample)){wait();return;}
+    s->morphWaits=0;
+  }
+  unsigned sent=0;
+  for(unsigned scanned=0;scanned<96&&sent<6&&s->morphAt<BW::kCount;++scanned){
+    const unsigned at=s->morphAt;const uint32_t want=BW::word(target->sound,at);
+    if(h.bow(at)!=want){
+      if(h.setBow(at,want)){++sent;++s->morphDone;s->morphWaits=0;s->b->rowsValid=false;}
+      // Refused for the budget: leave it for the next pass. Otherwise the link is busy: wait here.
+      else if(h.budgetRejected()||++s->morphWaits>300){++s->morphRefused;s->morphWaits=0;}
+      else return;
+    }
+    ++s->morphAt;
+  }
+  if(s->morphAt<BW::kCount)return;
+  if(s->morphRefused&&s->morphDone&&++s->morphPasses<8){s->morphAt=0;s->morphRefused=s->morphDone=0;return;}
+  if(s->morphRefused)say("Some settings did not fit");
+  s->morph=mNone;s->dirtyWord=0;s->b->target.reset();
+}
 // Bring the live sound to a whole patch a few words per visit. An edit the DSP
 // estimate refuses waits for the next pass, when cheaper settings are in; a
 // busy link is simply tried again.
@@ -678,6 +958,7 @@ void serviceMorph(Host& h){
     if(!h.setRack(s->morph==mToOpened?s->rackOpened:s->rackEdited)){h.budgetRejected();if(++s->morphWaits>300){s->morph=mNone;say("Could not restore FX");}return;}
     s->morphRack=false;s->morphWaits=0;
   }
+  if(s->bow){serviceBowMorph(h);return;}
   const W::Patch& target=morphTarget();unsigned sent=0;
   for(unsigned scanned=0;scanned<64&&sent<6&&s->morphAt<W::kEdits+W::kRoutes;++scanned){
     const unsigned at=s->morphAt;bool ok=true,tried=false;
@@ -701,33 +982,83 @@ void serviceMorph(Host& h){
   if(s->morphRefused)say("Some settings did not fit");
   s->morph=mNone;s->dirtyWord=0;
 }
+bool revert(Host& h,uint8_t group);
 void undo(Host& h){
   if(!s->changes){say("Nothing to undo");return;}
   if(s->morph){say("One moment...");return;}
   const uint8_t group=s->journal[s->changes-1].group;
+  if(!revert(h,group)){say("Busy. Undo again");return;}
+  say("Undone");s->dirtyWord=0;
+}
+// Takes back a gesture's changes, newest first. False: the link was busy, and
+// the rest of the step waits for another try.
+bool revert(Host& h,uint8_t group){
+  if(s->b)s->b->rowsValid=false;
+  // SkyBow's matrix goes back as one: every word of it this gesture changed.
+  if(s->bow){
+    auto& b=*s->b;b.matrixNext=h.bowMatrix();bool any=false;
+    for(unsigned i=s->changes;i&&s->journal[i-1].group==group;--i)if(s->journal[i-1].kind==kMatrix){b.matrixNext.words[s->journal[i-1].id]=uint16_t(s->journal[i-1].before);any=true;}
+    if(any&&memcmp(&b.matrixNext,&h.bowMatrix(),sizeof(PM::Patch))&&!h.setBowMatrix(b.matrixNext)&&!h.budgetRejected())return false;
+  }
   while(s->changes&&s->journal[s->changes-1].group==group){
     const Change& c=s->journal[s->changes-1];bool ok=true;
-    if(c.kind==kWord)ok=h.edit(c.id,c.before);
+    if(c.kind==kWord)ok=edit(h,c.id,c.before);
+    else if(c.kind==kMatrix){}
+    else if(c.kind==kSample)ok=h.setBowSample(c.before!=0);
     else if(c.kind==kRoute){ok=h.route(c.id,c.before,c.extra);lookRoute(h,c.id);}
     else if(c.kind==kFxValue)ok=h.setFx(c.id/4,c.id%4,uint16_t(c.before));
     else if(c.kind==kFxRoute)ok=h.setFxRoute(c.id/SynthFx::kSources,c.id%SynthFx::kSources,c.extra);
     else if(c.kind==kFxOrder){uint8_t order[SynthFx::kSlots];for(unsigned i=0;i<SynthFx::kSlots;++i)order[i]=uint8_t((c.before>>(4*i))&15);ok=h.setFxOrder(order);}
-    else if(c.kind==kPatch&&s->replacedValid){s->replacedValid=false;startMorph(mToReplaced,false);}
+    else if(c.kind==kPatch&&s->replacedValid&&(!s->bow||s->b->replaced)){s->replacedValid=false;startMorph(mToReplaced,false);}
     // A busy link keeps the rest of the step for another Undo.
-    if(!ok&&!h.budgetRejected()){say("Busy. Undo again");return;}
+    if(!ok&&!h.budgetRejected())return false;
     --s->changes;
   }
-  say("Undone");s->dirtyWord=0;
+  lookRoutes(h);return true;
+}
+void undoGroup(Host& h,uint8_t group){revert(h,group);}
+// The page a control lives on: the first that lists it.
+unsigned homePage(unsigned control){
+  for(unsigned p=1;p<PageCount;++p)for(unsigned i=0;i<pages[p].count;++i)if(pages[p].rows[i]==control)return p;
+  return Hex;
 }
 const char* undoName(){
   if(!s->changes)return "-";
   const unsigned what=s->groupWhat[s->journal[s->changes-1].group&31];
-  return what==254?"Surprise":what==253?"Fresh start":what==252?"Motion":what==251?"FX rack":what<cCount?(controls[what].brief[0]?controls[what].brief:controls[what].name):"Change";
+  return what==254?"Surprise":what==253?"Fresh start":what==252?"Motion":what==251?"FX rack":what<cCount?(controls[what].brief[0]?controls[what].brief:controls[what].kind==Part||controls[what].kind==Pick?pages[homePage(what)].title:controls[what].name):"Change";
 }
 // The whole patch is about to be replaced: keep it for one Undo.
-void replacing(Host& h,unsigned what){capture(h,s->replaced);s->replacedValid=true;gesture(what);record(kPatch,0,0);}
+bool replacing(Host& h,unsigned what){
+  if(s->bow){if(!captureBow(h,s->b->replaced)||!captureBow(h,s->b->target))return false;}
+  else capture(h,s->replaced);
+  s->replacedValid=true;gesture(what);record(kPatch,0,0);return true;
+}
 const uint8_t kSurprise[]={cPosition,cWarpAmount,cBrightness,cDetune,cWidth,cSpread,cCutoff,cResonance,cAmpA,cAmpD,cAmpS,cAmpR,cSubLevel,cOsc2Level,cDriveAmount,cL1Rate,cL2Rate};
+const uint8_t kBowSurprise[]={cSHardness,cSStrikerRes,cSBowSpeed,cSBowForce,cSPosition,cSStiffness,cSLoss,cSContour,cSLeft,cSRight,cSWidth,cSRing,cSRelease,
+  cSCoupling,cSPairTone,cSTouch,cSStrength,cSClearance,cSDrive};
+// SkyBow: its shown controls and its connections' depths, each nudged, and now and then another material.
+void surpriseBow(Host& h){
+  if(!replacing(h,254))return;
+  BowSnap& target=*s->b->target;const auto nudge=[&](int32_t reach){return int32_t(h.random()%uint32_t(2*reach+1))-reach;};
+  for(const uint8_t id:kBowSurprise){
+    const Control& c=controls[id];
+    if(c.id>=BW::kParameters||!bowShown(h,homePage(id),id)||(s->b->idle>>c.id&1))continue;
+    int32_t v=int32_t(target.sound.parameters[c.id])+nudge(11796); // +-18% of the range.
+    if(id==cSRing)v=std::max<int32_t>(v,26000);
+    target.sound.parameters[c.id]=uint16_t(std::clamp<int32_t>(v,0,65535));
+  }
+  if(h.random()%5<2){const Named& m=kMaterials[h.random()%8];target.sound.parameters[MusicalSpi::Stiffness]=m.x;target.sound.parameters[MusicalSpi::Loss]=m.y;}
+  for(unsigned b=0;b<2;++b){uint16_t& rate=target.sound.settings[(b?PP::kSecondMod:0u)+8];rate=uint16_t(std::clamp<int32_t>(int32_t(rate)+nudge(11796),0,65535));}
+  for(unsigned i=0;i<s->b->linkCount;++i){
+    const BowLink& l=s->b->links[i];if(l.held||!l.depth)continue;
+    int32_t depth=std::clamp<int32_t>(l.depth+nudge(19661),-65536,65536);if(!depth)depth=6554;
+    const BW::Place place=BW::place(BW::cellTarget(l.cell),BW::cellSource(l.cell));
+    BW::put(target.sound,place.word,place.setting?BW::depthSetting(depth):uint32_t(Modulation::depthWord(depth,l.range)+int32_t(BW::kBias)));
+  }
+  startMorph(mToTarget,false);say("Rolled! Undo reverts");
+}
 void surprise(Host& h){
+  if(s->bow){surpriseBow(h);return;}
   replacing(h,254);capture(h,s->target);
   for(const uint8_t id:kSurprise){
     const Control& c=controls[id];const unsigned word=wordOf(c);
@@ -742,6 +1073,15 @@ void surprise(Host& h){
   startMorph(mToTarget,false);say("Rolled! Undo reverts");
 }
 void fresh(Host& h){
+  if(s->bow){
+    if(!replacing(h,253))return;
+    freshBow(*s->b->target);
+    // The body is kept on the rack: it goes back to off with the rest. Its Undo is this gesture's too.
+    static const uint16_t body[4]={0,32768,32768,18000};
+    for(unsigned i=0;i<4;++i)setFx(h,kBodyRow*4+i,body[i],true);
+    s->b->open=0;s->parkedCount=0;
+    startMorph(mToTarget,false);say("Plain sound. Undo ok");return;
+  }
   replacing(h,253);capture(h,s->target);const W::Patch plain=W::initial();
   // The table and the attack sample stay: they are assets, not settings.
   for(unsigned i=0;i<W::kEdits;++i){
@@ -759,7 +1099,10 @@ bool rackChanged(const MusicalSpi::FxRack& rack){
 void compare(Host& h){
   if(s->morph&&s->morph!=mToOpened&&s->morph!=mToEdited){say("One moment...");return;}
   if(!s->comparing){
-    if(!s->morph){capture(h,s->edited);s->rackEdited=h.rack();}
+    if(!s->morph){
+      if(s->bow){if(!captureBow(h,s->b->edited))return;}else capture(h,s->edited);
+      s->rackEdited=h.rack();
+    }
     startMorph(mToOpened,rackChanged(s->rackEdited));s->comparing=true;
   }else{startMorph(mToEdited,rackChanged(s->rackEdited));s->comparing=false;}
   // The Compare row says what is playing. Keep the next action visible.
@@ -774,7 +1117,7 @@ uint16_t accentOf(unsigned page){return MenuDisplay::accent(pages[page].section)
 void enter(){s->edit=s->pad=false;s->leaning=false;s->working[0]=s->working[1]=false;s->armed=false;s->direction=0;s->liveRoute=-1;s->liveModifier=-1;s->trailCount=0;++s->views;}
 void push(unsigned page,unsigned arg=0){
   if(s->depth>=sizeof(s->stack)/sizeof(s->stack[0]))return;
-  s->stack[s->depth++]={uint8_t(page),0,0,uint8_t(arg)};s->moved=1;enter();
+  s->stack[s->depth++]={uint8_t(page),0,0,uint16_t(arg)};s->moved=1;enter();
   // Add motion listens for what moves from now on.
   if(page==Learn){for(float& a:s->activity)a=0;s->learnManual=s->now-1200;s->learnAuto=s->now-1000;}
 }
@@ -783,7 +1126,8 @@ void push(unsigned page,unsigned arg=0){
 void pop(Host& h,bool keep=false){
   if(s->depth<2)return;
   if(top().page==Sound)endCompare(h);
-  if(top().page==Picker&&!keep)s->job={true,true,false,s->picker.control,-1,s->now};
+  // The exciter list changed the sound as it was heard: take all of that back.
+  if(top().page==Picker&&!keep){if(s->bow)revert(h,s->picker.group);else s->job={true,true,false,s->picker.control,-1,s->now};}
   --s->depth;s->moved=-1;enter();
   if(top().page==Hex){s->hexWait=true;s->hexMoved=false;}
 }
@@ -796,10 +1140,20 @@ Row connectionRow(unsigned c){return onRack(c)?Row{rFxRoute,uint16_t(rackTarget(
 // Walk the visible connections in display order. Keep the cursor between
 // rows so scrolling a long list never rescans the prefix for each row.
 Row nextRoute(Host& h,unsigned& cursor,unsigned skip){
+  const auto& rack=h.rack();
+  if(s->bow){
+    // SkyBow: the links read for this visit, then the rack's, counted on from them.
+    const unsigned links=s->b->linkCount;
+    for(;cursor<links;++cursor)if(!skip--)return connectionRow(s->b->links[cursor++].cell);
+    for(;cursor<links+SynthFx::kTargets*SynthFx::kSources;++cursor){
+      const unsigned at=cursor-links;
+      if(rackRouteUsed(rack,at/SynthFx::kSources,at%SynthFx::kSources)&&!skip--){++cursor;return {rFxRoute,uint16_t(at/SynthFx::kSources),uint8_t(at%SynthFx::kSources),0};}
+    }
+    return {rNothing,0,0,0};
+  }
   for(unsigned end=routeSpan();cursor<end;++cursor){
     if(patchRouteUsed(h,cursor)&&!skip--)return connectionRow(cursor++);
   }
-  const auto& rack=h.rack();
   cursor=std::max(cursor,W::kRackConnection);
   while(cursor<W::kConnections){
     const unsigned id=cursor++;
@@ -807,24 +1161,49 @@ Row nextRoute(Host& h,unsigned& cursor,unsigned skip){
   }
   return {rNothing,0,0,0};
 }
+// The rows a page shows now. LunaWave's pages always show all of theirs.
+void bowRows(Host& h,unsigned page);
+unsigned pageRows(Host& h,unsigned page){
+  if(!s->bow)return pages[page].count;
+  bowRows(h,page);return s->b->rowsCount;
+}
+int pageRow(Host& h,unsigned page,unsigned index){
+  if(!s->bow)return index<pages[page].count?int(pages[page].rows[index]):-1;
+  bowRows(h,page);return index<s->b->rowsCount?int(s->b->rows[index]):-1;
+}
+// The sources a control can take, in the list's order.
+unsigned learnCount(Host&,const Control& c){
+  if(c.space==F)return SynthFx::kSources;
+  if(c.space!=B)return sizeof(kPatchSources);
+  unsigned n=0;for(const uint8_t source:kPatchSources)n+=BW::connectable(c.id,unsigned(physicalSource(source)));return n;
+}
+unsigned learnSource(const Control& c,unsigned index){
+  if(c.space==F)return kRackSources[index];
+  if(c.space!=B)return kPatchSources[index];
+  for(const uint8_t source:kPatchSources)if(BW::connectable(c.id,unsigned(physicalSource(source)))&&!index--)return source;
+  return W::SourceCount;
+}
+// How many exciters the list offers: Sample only while a recording is on the board.
+unsigned exciterCount(Host& h){return kExciters+(h.bowSample()?1u:0u);}
 unsigned rowCount(Host& h){
   const Level& l=top();
   switch(l.page){
     case Hex:return 0;
     case Fx:return SynthFx::kEffects+2;
     case Sound:return aCount;
-    case Learn:return controls[l.arg].space==F?SynthFx::kSources:sizeof(kPatchSources);
+    case Learn:return learnCount(h,controls[l.arg]);
     case Routes:return connectionCount(h);
     case Connection:return 2+!onRack(l.arg)+hasRange(h,l.arg)+modifiersOn(h,l.arg)+(linkFor(connectionSource(h,l.arg))!=cNone);
     case Modifier:return mfCount;
     case ModSource:return modifierSourceCount(l.arg);
-    case Picker:return unsigned(pickCount(h,controls[l.arg]));
+    case Picker:return controls[l.arg].id==3?exciterCount(h):unsigned(pickCount(h,controls[l.arg]));
     case ControlMotion:{
       const Control& c=controls[l.arg];unsigned n=0;
       if(c.space==P){for(unsigned i=0,end=routeSpan();i<end;++i)n+=patchDestination(h,i)==c.id&&patchRouteUsed(h,i);}
+      else if(c.space==B){for(unsigned i=0;i<s->b->linkCount;++i)n+=BW::cellTarget(s->b->links[i].cell)==c.id;}
       else{const int t=SynthFx::target(c.id);for(unsigned k=0;k<SynthFx::kSources;++k)n+=rackRouteUsed(h.rack(),unsigned(t),k);}
       return n+1;}
-    default:return pages[l.page].count;
+    default:return pageRows(h,l.page);
   }
 }
 Row rowAt(Host& h,unsigned index){
@@ -832,7 +1211,7 @@ Row rowAt(Host& h,unsigned index){
   switch(l.page){
     case Fx:if(index<SynthFx::kEffects)return {rEffect,uint8_t(effectRow(index)),0,0};return {rControl,uint8_t(index==SynthFx::kEffects?cInGain:cOutGain),0,0};
     case Sound:return {rAction,uint8_t(index),0,0};
-    case Learn:return {rSource,controls[l.arg].space==F?kRackSources[index]:kPatchSources[index],uint8_t(index),0};
+    case Learn:return {rSource,uint16_t(learnSource(controls[l.arg],index)),uint8_t(index),0};
     case ModSource:return {rSource,uint16_t(modifierSource(l.arg,index)),uint8_t(index),0};
     case Modifier:return {rModField,l.arg,uint8_t(index),0};
     case Picker:return {rOption,uint16_t(index),0,0};
@@ -849,9 +1228,10 @@ Row rowAt(Host& h,unsigned index){
     case ControlMotion:{
       const Control& c=controls[l.arg];
       if(c.space==P){for(unsigned i=0,end=routeSpan();i<end;++i)if(patchDestination(h,i)==c.id&&patchRouteUsed(h,i)&&!index--)return {rRoute,uint16_t(i),0,0};}
+      else if(c.space==B){for(unsigned i=0;i<s->b->linkCount;++i)if(BW::cellTarget(s->b->links[i].cell)==c.id&&!index--)return {rRoute,s->b->links[i].cell,0,0};}
       else{const int t=SynthFx::target(c.id);for(unsigned k=0;k<SynthFx::kSources;++k)if(rackRouteUsed(h.rack(),unsigned(t),k)&&!index--)return {rFxRoute,uint8_t(t),uint8_t(k),0};}
       return {rAdd,0,0,0};}
-    default:return index<pages[l.page].count?Row{rControl,pages[l.page].rows[index],0,0}:Row{rNothing,0,0,0};
+    default:{const int control=pageRow(h,l.page,index);return control<0?Row{rNothing,0,0,0}:Row{rControl,uint16_t(control),0,0};}
   }
 }
 // Rows on screen: five under a picture, more on list pages.
@@ -873,33 +1253,47 @@ void stopEditing(Host& h){
   // A modifier left at zero is removed.
   if(s->liveModifier>=0){
     const unsigned i=unsigned(s->liveModifier);const auto m=modifierAt(h,i);
-    if(m.source!=W::SourceCount&&!m.depth&&setModifier(h,i,W::Modifier{}))say("Modifier removed");
+    if(m.source!=W::SourceCount&&!m.depth&&setModifier(h,i,Mod{}))say("Modifier removed");
     s->liveModifier=-1;fit(h);
   }
   // A route left at zero is removed, with its modifiers.
   if(s->liveRoute>=0){
     const unsigned route=unsigned(s->liveRoute);
-    if(s->liveRack){if(!h.fxRoute(route/SynthFx::kSources,route%SynthFx::kSources)){clearModifiersOn(h,W::kRackConnection+route);say("Motion removed");}}
+    if(s->liveRack){if(!h.fxRoute(route/SynthFx::kSources,route%SynthFx::kSources)){clearModifiersOn(h,rackBase()+route);say("Motion removed");}}
+    else if(s->bow){if(!bowDepth(h,route).depth&&heldAt(route)<0){clearModifiersOn(h,route);say("Motion removed");}}
     else if(!patchRoute(h,route).depth){setRoute(h,route,W::SourceCount,0,0);say("Motion removed");}
-    s->liveRoute=-1;fit(h);
+    s->liveRoute=-1;lookRoutes(h);fit(h);
   }
 }
 // Pad controls: X then Y. Envelopes hold one corner at a time.
-void padControls(unsigned& x,unsigned& y){
+void padControls(Host& h,unsigned& x,unsigned& y){
   const PageDef& d=def();x=y=cNone;
-  if(d.pad==pXY){x=d.padX;y=d.padY;}
+  if(d.pad==pXY){x=d.padX;y=d.padY;if(s->bow)bowPad(h,top().page,x,y);}
   else if(d.pad==pMix)y=rLayers[s->bar];
   else if(d.pad==pEnv){const unsigned a=d.padX;x=a+(s->handle==0?0:s->handle==1?1:3);y=s->handle==1?a+2:a+(d.padX==cAmpA?6:7)+(s->handle?2:0);}
 }
+// The page's pad, if it has one now: a SkyBow part that is off, or a Sample exciter, has none.
+unsigned padKind(Host& h){
+  const PageDef& d=def();if(d.pad!=pXY||!s->bow)return d.pad;
+  unsigned x,y;padControls(h,x,y);return x==cNone&&y==cNone?unsigned(pNone):unsigned(pXY);
+}
 bool addMotion(Host& h,unsigned control,unsigned source,unsigned rackIndex){
   const Control& c=controls[control];gesture(252);
+  if(c.space==B){
+    const int from=physicalSource(source);if(from<0||!BW::connectable(c.id,unsigned(from)))return false;
+    const unsigned cell=BW::cell(c.id,unsigned(from));
+    // One bypassed there comes back; a new one starts at a quarter, without what waited on its cell.
+    if(heldAt(cell)>=0){if(!bowRelease(h,cell))return false;}
+    else if(!bowDepth(h,cell).depth){clearModifiersOn(h,cell);if(!setBowDepth(h,cell,16384,0))return false;}
+    s->liveRack=false;s->liveRoute=int16_t(cell);lookBow(h);return true;
+  }
   if(c.space==F){
     const int t=SynthFx::target(c.id);if(t<0)return false;
-    const unsigned connection=W::kRackConnection+unsigned(t)*SynthFx::kSources+rackIndex;
+    const unsigned connection=rackConnection(unsigned(t),rackIndex);
     if(!h.fxRoute(unsigned(t),rackIndex)){
       // One bypassed there comes back; a new one starts without the old one's modifiers.
-      const int held=heldFxAt(connection);
-      if(held>=0){toggleBypass(h,connection);if(heldFxAt(connection)>=0)return false;}
+      const int held=heldAt(connection);
+      if(held>=0){toggleBypass(h,connection);if(heldAt(connection)>=0)return false;}
       else{clearModifiersOn(h,connection);if(!setFxRoute(h,unsigned(t),rackIndex,16384))return false;}
     }
     s->liveRack=true;s->liveRoute=int16_t(unsigned(t)*SynthFx::kSources+rackIndex);return true;
@@ -944,6 +1338,13 @@ Result act(Host& h,unsigned action){
 // The list opens on the sound's own option. Resting on a row plays it; Select
 // keeps it and Back (or leaving any other way) goes back to what was there.
 void openPicker(Host& h,unsigned control){
+  // The exciter list: resting on a row changes the exciter, and Back undoes every change the list made.
+  if(controls[control].id==3){
+    if(s->morph){say("One moment...");return;}
+    auto& p=s->picker;p={};p.control=uint8_t(control);p.original=int16_t(bowExciter(h));
+    gesture(control);p.group=s->group;push(Picker,control);
+    top().sel=uint16_t(p.original);fit(h);p.row=top().sel;return;
+  }
   if(s->job.active||h.assetBusy()){say("One moment...");return;}
   auto& p=s->picker;p={};p.control=uint8_t(control);
   p.table=tableWord(h);p.crc=attackCrcWord(h);p.descriptor=uint16_t(h.word(W::AttackFrames));p.shape=uint16_t(h.word(W::TransientShape));
@@ -951,6 +1352,14 @@ void openPicker(Host& h,unsigned control){
 }
 void servicePicker(Host& h,const Input& in){
   auto& p=s->picker;Level& l=top();const Control& c=controls[p.control];
+  if(c.id==3){
+    if(l.sel!=p.row){p.row=l.sel;p.movedAt=s->now;p.attempted=-1;}
+    const int dead=2047*int(in.deadzone)/100;
+    if(!in.valid||int32_t(in.x)*in.x+int32_t(in.y)*in.y>=int32_t(dead)*dead){p.movedAt=s->now;return;}
+    if(s->now-p.movedAt<kPreviewDwellMs||int(l.sel)==int(bowExciter(h))||int(l.sel)==p.attempted)return;
+    // One refused for the DSP budget is not tried again until the stick moves.
+    p.attempted=int16_t(l.sel);setBowExciter(h,l.sel);lookBow(h);return;
+  }
   // The sound's own option, once the list can say which it is.
   if(p.original==-1){
     const int at=pickCurrent(h,c);
@@ -973,6 +1382,7 @@ Result activate(Host& h){
     case rControl:{
       const Control& c=controls[row.a];
       if(c.kind==Link){push(c.id);break;}
+      if(c.kind==Part||(c.kind==Switch&&c.space==BX)){gesture(row.a);setBowSwitch(h,c,!switchOn(h,c));lookBow(h);fit(h);break;}
       if(c.kind==Switch){gesture(row.a);setControl(h,c,c.space==P?W::optionValue(c.id,switchOn(h,c)?1:0):switchOn(h,c)?0:65535);break;}
       if(c.kind==EffectOn){toggleEffect(h,c.id);break;}
       if(c.kind==Pick){openPicker(h,row.a);break;}
@@ -987,13 +1397,13 @@ Result activate(Host& h){
     case rAddMod:if(freeModifier(h)<0)say("All 16 modifiers in use");else push(ModSource,row.a);break;
     case rModField:
       gesture(252);
-      if(row.b==mfRemove){if(setModifier(h,row.a,W::Modifier{})){say("Modifier removed");pop(h);fit(h);}break;}
+      if(row.b==mfRemove){if(setModifier(h,row.a,Mod{})){say("Modifier removed");pop(h);fit(h);}break;}
       s->edit=true;s->liveModifier=row.b==mfDepth?int8_t(row.a):int8_t(-1);s->leaning=false;s->working[0]=false;break;
     case rSource:{
       if(l.page==ModSource){
         // A new modifier: half open, and already held on its connection's page.
         const unsigned c=l.arg;const int i=freeModifier(h);if(i<0){say("All 16 modifiers in use");break;}
-        gesture(252);if(!setModifier(h,unsigned(i),W::Modifier{c,row.a,0,W::kModifierUnity/2}))break;
+        gesture(252);if(!setModifier(h,unsigned(i),Mod{c,row.a,0,W::kModifierUnity/2}))break;
         pop(h);const unsigned n=rowCount(h);
         for(unsigned k=0;k<n;++k){const Row r=rowAt(h,k);if(r.kind==rModifier&&r.a==unsigned(i)){top().sel=uint16_t(k);break;}}
         fit(h);s->edit=true;s->liveModifier=int8_t(i);s->leaning=false;s->working[0]=false;break;
@@ -1008,7 +1418,9 @@ Result activate(Host& h){
       fit(h);s->edit=true;s->leaning=false;s->working[0]=false;break;}
     case rAction:return act(h,row.a);
     // Select: what the list plays stays, and the list closes.
-    case rOption:s->job={true,false,false,s->picker.control,int16_t(row.a),s->now};pop(h,true);break;
+    case rOption:
+      if(controls[l.arg].id==3){if(row.a==bowExciter(h)||setBowExciter(h,row.a)){lookBow(h);pop(h,true);}break;}
+      s->job={true,false,false,s->picker.control,int16_t(row.a),s->now};pop(h,true);break;
     default:break;
   }
   return Result::Changed;
@@ -1056,6 +1468,8 @@ void lean(Host& h,unsigned slot,const Control& c,float d,float dt,float gain=1){
   if(centred(c)&&(before-32768.f)*(s->work[slot]-32768.f)<0){s->work[slot]=32768;s->detentUntil=s->now+250;}
   sendWorking(h,slot,c,false,false);
 }
+bool setChoice(Host& h,const Control& c,unsigned n){return c.space==BX?setBowChoice(h,c,n):setControl(h,c,choiceWord(c,n));}
+bool setRatioPart(Host& h,const Control& c,unsigned field,unsigned value){return c.space==BX?setBowRatio(h,field,value):setWord(h,c.id+field,value);}
 void editTick(Host& h,const Input& in,int dead,float dt){
   const Level& l=top();const Row row=rowAt(h,l.sel);
   // Up raises: the stick's y grows downward.
@@ -1071,7 +1485,7 @@ void editTick(Host& h,const Input& in,int dead,float dt){
   if(row.kind==rRoute||row.kind==rFxRoute){
     // Depth: -100% to +100%, one percent per tap.
     const bool rack=row.kind==rFxRoute;
-    int32_t depth=rack?fxDepth(h,row.a,row.b):patchRoute(h,row.a).depth;const int32_t was=depth;
+    int32_t depth=rack?fxDepth(h,row.a,row.b):s->bow?bowDepth(h,row.a).depth:patchRoute(h,row.a).depth;const int32_t was=depth;
     if(first)depth+=step*655;
     else if(s->now-s->leanAt>=150){
       if(s->now-s->sentAt<(rack?40u:15u)||int32_t(s->detentUntil-s->now)>0)return;
@@ -1080,21 +1494,26 @@ void editTick(Host& h,const Input& in,int dead,float dt){
     depth=std::clamp<int32_t>(depth,-65536,65536);
     // Zero removes the route: a glide pauses on it.
     if((was<0&&depth>0)||(was>0&&depth<0)){depth=0;s->detentUntil=s->now+250;}
-    if(rack)setFxRoute(h,row.a,row.b,depth);else{const auto r=patchRoute(h,row.a);setRoute(h,row.a,r.source,patchDestination(h,row.a),depth);}
+    if(rack)setFxRoute(h,row.a,row.b,depth);
+    else if(s->bow){
+      // A bypassed one keeps waiting at its new depth.
+      if(const int held=heldAt(row.a);held>=0&&!was)s->parked[held].word=Modulation::depthWord(std::clamp<int32_t>(Modulation::wordDepth(s->parked[held].word)+depth,-65536,65536),Modulation::wordRange(s->parked[held].word));
+      else setBowDepth(h,row.a,depth,bowDepth(h,row.a).range,!first);
+    }else{const auto r=patchRoute(h,row.a);setRoute(h,row.a,r.source,patchDestination(h,row.a),depth);}
     s->sentAt=s->now;return;
   }
   if(row.kind==rModifier||(row.kind==rModField&&row.b==mfDepth)){
-    // A modifier's depth: -100% to +100%, as a route's.
-    W::Modifier m=modifierAt(h,row.a);const int32_t was=m.depth;
+    // A modifier's depth: -100% to +100%, as a route's. SkyBow's matrix travels as a few words, so its glide is paced.
+    Mod m=modifierAt(h,row.a);const int32_t was=m.depth;
     if(first)m.depth+=step*328;
     else if(s->now-s->leanAt>=150){
-      if(s->now-s->sentAt<15u||int32_t(s->detentUntil-s->now)>0)return;
+      if(s->now-s->sentAt<(s->bow?60u:15u)||int32_t(s->detentUntil-s->now)>0)return;
       m.depth+=int32_t(speed(d)*std::min(1.f,.2f+float(s->now-s->leanAt-150)*.002f)*32767.f*float(s->now-s->sentAt)*.001f);
     }else return;
     m.depth=std::clamp<int32_t>(m.depth,-W::kModifierUnity,W::kModifierUnity);
     // Zero leaves the connection as it is: a glide pauses there.
     if((was<0&&m.depth>0)||(was>0&&m.depth<0)){m.depth=0;s->detentUntil=s->now+250;}
-    setWord(h,W::kMatrixBase+2*row.a+1,uint32_t(m.depth+32768),true);s->sentAt=s->now;return;
+    setModifierDepth(h,row.a,m.depth,true);s->sentAt=s->now;return;
   }
   if(row.kind==rCurve){
     // A route's curve steps one option per tap and repeats while held.
@@ -1109,29 +1528,29 @@ void editTick(Host& h,const Input& in,int dead,float dt){
   if(row.kind==rModField){
     // Source and curve step one option per tap and repeat while held.
     if(!first&&!repeat)return;s->stepAt=s->now;
-    W::Modifier m=modifierAt(h,row.a);const unsigned c=W::connection(m);
-    if(row.b==mfCurve){const int next=int(m.curve)+step;if(next<0||next>int(W::kMatrixCurves))return;m.curve=unsigned(next)&7;}
+    Mod m=modifierAt(h,row.a);const unsigned c=m.connection;
+    if(row.b==mfCurve){const int next=int(m.curve)+step;if(next<0||next>int(W::kMatrixCurves))return;m.curve=uint8_t(next&7);}
     else if(row.b==mfSource){
       const unsigned n=modifierSourceCount(c);unsigned at=0;while(at<n&&modifierSource(c,at)!=m.source)++at;
-      const int next=int(at)+step;if(next<0||next>=int(n))return;m.source=modifierSource(c,unsigned(next))&15;
+      const int next=int(at)+step;if(next<0||next>=int(n))return;m.source=uint8_t(modifierSource(c,unsigned(next))&15);
     }else return;
-    setWord(h,W::kMatrixBase+2*row.a,W::modifierKey(c,m.source,m.curve));return;
+    setModifierKey(h,row.a,m);return;
   }
   if(row.kind!=rControl)return;
   const Control& c=controls[row.a];
-  if(c.kind==Choice||c.kind==Raw){
+  if(c.kind==Choice||c.kind==Raw||c.kind==Preset){
     if(!first&&!repeat)return;s->stepAt=s->now;
-    const int next=int(choice(h,c))+step;if(next<0||next>=c.count)return;
-    setControl(h,c,choiceWord(c,unsigned(next)));return;
+    const int next=int(choice(h,c))+step;if(next<0||next>=int(choiceCount(h,c)))return;
+    setChoice(h,c,unsigned(next));return;
   }
   if(c.kind==Ratio){
     if(!first&&!repeat)return;s->stepAt=s->now;
-    const unsigned id=c.id+s->field;const int next=int(h.word(id))+step;if(next<1||next>32)return;
-    setWord(h,id,uint32_t(next));return;
+    const int next=int(ratioPart(h,c,s->field))+step;if(next<1||next>int(ratioLimit(c)))return;
+    setRatioPart(h,c,s->field,unsigned(next));return;
   }
   if(first){
-    // One percent of the range.
-    const int32_t was=int32_t(raw(h,c));int32_t next=std::clamp<int32_t>(was+step*655,0,65535);
+    // One percent of the range, or one step of a control kept in fewer.
+    const int32_t was=int32_t(raw(h,c));int32_t next=std::clamp<int32_t>(was+step*(c.space==B?bowTap(c.id):655),0,65535);
     if(centred(c)&&(was-32768)*(next-32768)<0)next=32768;
     setControl(h,c,uint32_t(next));s->working[0]=false;s->sentAt=s->now;return;
   }
@@ -1139,7 +1558,7 @@ void editTick(Host& h,const Input& in,int dead,float dt){
   lean(h,0,c,d,dt,std::min(1.f,.2f+float(s->now-s->leanAt-150)*.002f));
 }
 void padTick(Host& h,const Input& in,int dead,float dt){
-  unsigned cx,cy;padControls(cx,cy);
+  unsigned cx,cy;padControls(h,cx,cy);
   const float dx=deflection(in.x,dead),dy=-deflection(in.y,dead);
   if(dx==0&&dy==0)s->leanAt=s->now;
   const float ramp=std::min(1.f,.3f+float(s->now-s->leanAt)*.0025f);
@@ -1148,7 +1567,7 @@ void padTick(Host& h,const Input& in,int dead,float dt){
     if(fabsf(dx)<.3f)s->barArmed=true;
     else if(s->barArmed&&fabsf(dx)>.5f&&fabsf(dx)>fabsf(dy)){
       lean(h,1,controls[cy],0,dt);s->barArmed=false;
-      s->bar=uint8_t(std::clamp(int(s->bar)+(dx>0?1:-1),0,4));top().sel=s->bar;fit(h);padControls(cx,cy);
+      s->bar=uint8_t(std::clamp(int(s->bar)+(dx>0?1:-1),0,4));top().sel=s->bar;fit(h);padControls(h,cx,cy);
     }
   }else if(cx!=cNone)lean(h,0,controls[cx],dx,dt,ramp);
   if(cy!=cNone)lean(h,1,controls[cy],dy,dt,ramp);
@@ -1165,15 +1584,16 @@ Result click(Host& h){
   Level& l=top();
   if(l.page==Hex){push(Sound);return Result::Changed;}
   if(s->pad){
-    unsigned cx,cy;padControls(cx,cy);
+    unsigned cx,cy;padControls(h,cx,cy);
     if(cx!=cNone)lean(h,0,controls[cx],0,0);if(cy!=cNone)lean(h,1,controls[cy],0,0);
     if(def().pad==pEnv&&s->handle<2){++s->handle;s->trailCount=0;}else s->pad=false;
     return Result::Changed;
   }
   if(s->edit){stopEditing(h);return Result::Changed;}
   if(l.page==Fx){const Row row=rowAt(h,l.sel);if(row.kind==rEffect)toggleEffect(h,row.a);return Result::Changed;}
-  if(def().pad!=pNone){
-    gesture(def().pad==pMix?rLayers[std::min<unsigned>(l.sel,4)]:def().padX);
+  if(padKind(h)!=pNone){
+    unsigned padX,padY;padControls(h,padX,padY);
+    gesture(def().pad==pMix?rLayers[std::min<unsigned>(l.sel,4)]:padX);
     s->pad=true;s->handle=0;s->trailCount=0;s->bar=uint8_t(std::min<unsigned>(l.sel,4));s->working[0]=s->working[1]=false;s->leanAt=s->now;
     if(def().pad==pMix){l.sel=s->bar;fit(h);}
     return Result::Changed;
@@ -1203,7 +1623,7 @@ Fader fader(Host& h){
   if(top().page==Hex)return f;
   if(s->pad){
     // The Mixer has no X control (sideways picks the layer), so the fader is that layer's level.
-    unsigned cx,cy;padControls(cx,cy);
+    unsigned cx,cy;padControls(h,cx,cy);
     f.control=uint8_t(cx!=cNone?cx:cy);if(f.control!=cNone)f.kind=fdValue;
     return f;
   }
@@ -1213,8 +1633,8 @@ Fader fader(Host& h){
     case rControl:{
       const Control& c=controls[f.row.a];f.control=f.row.a;
       if(c.kind==Cont)f.kind=fdValue;
-      else if(c.kind==Choice||c.kind==Raw){f.kind=fdOptions;f.count=uint8_t(std::min<unsigned>(c.count,kFaderKeys));}
-      else if(c.kind==Switch||c.kind==EffectOn){f.kind=fdSwitch;f.count=2;}
+      else if(c.kind==Choice||c.kind==Raw||c.kind==Preset){f.kind=fdOptions;f.count=uint8_t(std::min<unsigned>(choiceCount(h,c),kFaderKeys));}
+      else if(c.kind==Switch||c.kind==EffectOn||c.kind==Part){f.kind=fdSwitch;f.count=2;}
       else if(c.kind==Ratio){f.kind=fdNumber;f.count=kFaderKeys;}
       break;}
     case rEffect:case rBypass:f.kind=fdSwitch;f.count=2;break;
@@ -1224,7 +1644,7 @@ Fader fader(Host& h){
     case rModField:
       if(f.row.b==mfDepth)f.kind=fdDepth;
       else if(f.row.b==mfCurve){f.kind=fdOptions;f.count=W::kMatrixCurves+1;}
-      else if(f.row.b==mfSource){f.kind=fdOptions;f.count=uint8_t(std::min<unsigned>(modifierSourceCount(W::connection(modifierAt(h,f.row.a))),kFaderKeys));}
+      else if(f.row.b==mfSource){f.kind=fdOptions;f.count=uint8_t(std::min<unsigned>(modifierSourceCount(modifierAt(h,f.row.a).connection),kFaderKeys));}
       break;
     default:break;
   }
@@ -1239,13 +1659,13 @@ int faderOption(Host& h,const Fader& f){
   if(f.row.kind==rRange)return int(connectionRange(h,f.row.a));
   if(f.row.kind==rModField){
     const auto m=modifierAt(h,f.row.a);if(f.row.b==mfCurve)return int(m.curve);
-    const unsigned c=W::connection(m);for(unsigned i=0;i<modifierSourceCount(c);++i)if(modifierSource(c,i)==m.source)return i<kFaderKeys?int(i):-1;
+    const unsigned c=m.connection;for(unsigned i=0;i<modifierSourceCount(c);++i)if(modifierSource(c,i)==m.source)return i<kFaderKeys?int(i):-1;
     return -1;
   }
   const Control& c=controls[f.control];
   if(c.kind==EffectOn)return effectOn(h,c.id)?1:0;
-  if(c.kind==Switch)return switchOn(h,c)?1:0;
-  if(c.kind==Ratio){const uint32_t n=h.word(c.id+(s->edit?s->field:0u));return n>=1&&n<=kFaderKeys?int(n)-1:-1;}
+  if(c.kind==Switch||c.kind==Part)return switchOn(h,c)?1:0;
+  if(c.kind==Ratio){const uint32_t n=ratioPart(h,c,s->edit?s->field:0u);return n>=1&&n<=kFaderKeys?int(n)-1:-1;}
   return int(choice(h,c));
 }
 // Where a value or a depth sits along the row, 0..1. middle: its centre means "none".
@@ -1255,7 +1675,7 @@ float faderPosition(Host& h,const Fader& f,bool& middle){
   }
   if(f.kind==fdDepth){
     middle=true;
-    const int32_t depth=f.row.kind==rFxRoute?fxDepth(h,f.row.a,f.row.b):patchRoute(h,f.row.a).depth;
+    const int32_t depth=connectionDepth(h,connectionOf(f.row));
     return float(depth+65536)*(1.f/131072.f);
   }
   const Control& c=controls[f.control];middle=centred(c);
@@ -1264,7 +1684,7 @@ float faderPosition(Host& h,const Fader& f,bool& middle){
 // Let go of whatever the stick holds: a grabbed pad keeps its last position, a held value closes.
 void letGo(Host& h){
   if(s->pad){
-    unsigned cx,cy;padControls(cx,cy);
+    unsigned cx,cy;padControls(h,cx,cy);
     if(cx!=cNone)lean(h,0,controls[cx],0,0);if(cy!=cNone)lean(h,1,controls[cy],0,0);
     s->pad=false;
   }
@@ -1308,11 +1728,11 @@ void faderPress(Host& h,unsigned at){
       if(f.row.kind==rCurve){gesture(252);setRouteCurve(h,f.row.a,at);break;}
       if(f.row.kind==rRange){gesture(252);setConnectionRange(h,f.row.a,at);break;}
       if(f.row.kind==rModField){
-        W::Modifier m=modifierAt(h,f.row.a);const unsigned c=W::connection(m);
-        if(f.row.b==mfCurve)m.curve=at&7;else m.source=modifierSource(c,at)&15;
-        gesture(252);setWord(h,W::kMatrixBase+2*f.row.a,W::modifierKey(c,m.source,m.curve));break;
+        Mod m=modifierAt(h,f.row.a);const unsigned c=m.connection;
+        if(f.row.b==mfCurve)m.curve=uint8_t(at&7);else m.source=uint8_t(modifierSource(c,at)&15);
+        gesture(252);setModifierKey(h,f.row.a,m);break;
       }
-      const Control& c=controls[f.control];gesture(f.control);setControl(h,c,choiceWord(c,at));
+      const Control& c=controls[f.control];gesture(f.control);setChoice(h,c,at);
       break;}
     case fdSwitch:{
       if(at>1)break;
@@ -1322,17 +1742,19 @@ void faderPress(Host& h,unsigned at){
       const Control& c=controls[f.control];
       if(c.kind==EffectOn){if(effectOn(h,c.id)!=on)toggleEffect(h,c.id);break;}
       if(switchOn(h,c)==on)break;
-      gesture(f.control);setControl(h,c,c.space==P?W::optionValue(c.id,on?0:1):on?65535:0);
+      gesture(f.control);
+      if(c.space==BX){setBowSwitch(h,c,on);lookBow(h);fit(h);break;}
+      setControl(h,c,c.space==P?W::optionValue(c.id,on?0:1):on?65535:0);
       break;}
     case fdNumber:{
-      const Control& c=controls[f.control];gesture(f.control);setWord(h,c.id+(s->edit?s->field:0u),at+1);
+      const Control& c=controls[f.control];gesture(f.control);setRatioPart(h,c,s->edit?s->field:0u,at+1);
       break;}
     case fdDepth:{
       if(f.row.kind==rModifier||f.row.kind==rModField){
         // A modifier at zero is removed, unless the stick holds it.
         const int32_t depth=int32_t(nearest(faderSigned(at)*float(W::kModifierUnity)));gesture(252);
-        if(!depth&&!s->edit){if(setModifier(h,f.row.a,W::Modifier{})){say("Modifier removed");fit(h);}}
-        else setWord(h,W::kMatrixBase+2*f.row.a+1,uint32_t(depth+32768));
+        if(!depth&&!s->edit){if(setModifier(h,f.row.a,Mod{})){say("Modifier removed");fit(h);}}
+        else setModifierDepth(h,f.row.a,depth);
         break;
       }
       // The centre is zero; the keys either side step evenly to -100% and +100%.
@@ -1340,7 +1762,13 @@ void faderPress(Host& h,unsigned at){
       // Zero removes a route, unless the stick holds it: then it goes when it is let go.
       const bool remove=!depth&&!s->edit;
       gesture(252);
-      if(f.row.kind==rFxRoute){if(setFxRoute(h,f.row.a,f.row.b,depth)&&remove){clearModifiersOn(h,W::kRackConnection+f.row.a*SynthFx::kSources+f.row.b);say("Motion removed");fit(h);}}
+      if(f.row.kind==rFxRoute){if(setFxRoute(h,f.row.a,f.row.b,depth)&&remove){clearModifiersOn(h,rackConnection(f.row.a,f.row.b));say("Motion removed");fit(h);}}
+      else if(s->bow){
+        // A key gives a bypassed connection a depth again.
+        if(const int held=heldAt(f.row.a);held>=0)s->parked[held]=s->parked[--s->parkedCount];
+        if(setBowDepth(h,f.row.a,depth,bowDepth(h,f.row.a).range)&&remove){clearModifiersOn(h,f.row.a);say("Motion removed");}
+        lookBow(h);fit(h);
+      }
       else if(remove){if(setRoute(h,f.row.a,W::SourceCount,0,0)){say("Motion removed");fit(h);}}
       else{const auto r=patchRoute(h,f.row.a);setRoute(h,f.row.a,r.source,patchDestination(h,f.row.a),depth);}
       break;}
@@ -1353,12 +1781,13 @@ void preview(Host& h,float dt){
   uint16_t words[W::kModSettings];
   for(unsigned b=0;b<2;++b){
     bool changed=!s->modKnown;
-    for(unsigned i=0;i<W::kModSettings;++i){words[i]=uint16_t(h.word(kMod1+b*W::kModSettings+i));changed|=words[i]!=s->modWords[b][i];}
+    for(unsigned i=0;i<W::kModSettings;++i){words[i]=uint16_t(modWord(h,b,i));changed|=words[i]!=s->modWords[b][i];}
     if(changed){memcpy(s->modWords[b],words,sizeof(words));s->config[b].resolve(words);}
   }
   static const uint8_t ampIds[7]={W::AmpAttack,W::AmpDecay,W::AmpSustain,W::AmpRelease,W::AmpAttackCurve,W::AmpDecayCurve,W::AmpReleaseCurve};
-  bool changed=!s->modKnown;
-  for(unsigned i=0;i<7;++i){words[i]=uint16_t(h.word(ampIds[i]));changed|=words[i]!=s->ampWords[i];}
+  // SkyBow has no amp envelope: its string rings by itself.
+  bool changed=!s->modKnown&&!s->bow;
+  if(!s->bow)for(unsigned i=0;i<7;++i){words[i]=uint16_t(h.word(ampIds[i]));changed|=words[i]!=s->ampWords[i];}
   if(changed){
     memcpy(s->ampWords,words,sizeof(s->ampWords));auto& a=s->ampShape;
     a.attack=Modulators::seconds(words[0]);a.decay=Modulators::seconds(words[1]);a.sustain=float(words[2])/65535.f;a.release=Modulators::seconds(words[3]);
@@ -1425,6 +1854,12 @@ const uint8_t kIcons[6][8]={
   {0x20,0x50,0x50,0x8e,0x81,0x81,0x81,0x00},  // Amp
   {0x10,0x11,0x7c,0x10,0x14,0x0e,0x04,0x00},  // FX
   {0x3c,0x42,0x81,0x99,0x99,0x81,0x42,0x3c}}; // Motion
+// SkyBow's first four parts; FX and Motion keep theirs.
+const uint8_t kBowIcons[4][8]={
+  {0x06,0x0f,0x1e,0x2c,0x40,0x80,0x00,0xff},  // Exciter
+  {0x00,0x81,0x99,0xe7,0x81,0x81,0x00,0x00},  // String
+  {0x00,0x7e,0x81,0xa5,0xa5,0x81,0x7e,0x00},  // Pickups
+  {0x80,0xc0,0xa0,0x90,0x88,0x86,0x81,0xff}}; // Ring
 // Fast log2 for the filter picture: within 0.01 over the range drawn.
 float fastLog2(float v){
   union{float f;uint32_t u;}b{v};const float e=float(int((b.u>>23)&255)-127);
@@ -1615,9 +2050,13 @@ void heroFx(Host& h,Rect r,uint16_t color,int selected,bool mini){
   }
 }
 // A curve: n 0 is linear, else the sound's drawn curve n.
+void curveWords(Host& h,unsigned n,uint16_t* w){
+  if(s->bow){memcpy(w,h.bowMatrix().curve(n-1),W::kCurveWords*sizeof(uint16_t));return;}
+  for(unsigned i=0;i<W::kCurveWords;++i)w[i]=uint16_t(h.word(W::kCurveBase+(n-1)*W::kCurveWords+i));
+}
 float curveValue(Host& h,unsigned n,float x){
   if(!n)return x;
-  uint16_t w[W::kCurveWords];for(unsigned i=0;i<W::kCurveWords;++i)w[i]=uint16_t(h.word(W::kCurveBase+(n-1)*W::kCurveWords+i));
+  uint16_t w[W::kCurveWords];curveWords(h,n,w);
   return W::validCurve(w)?W::curveAt(w,x):x;
 }
 // A small picture of a curve, enough to tell the four apart.
@@ -1625,7 +2064,7 @@ void curveThumb(Host& h,unsigned n,int x,int y,int w,int ht,uint16_t color){
   box(x,y,w,ht,kDark,Art::Frame);
   uint8_t* ys=trace(x+1,w-2,color);if(!ys)return;
   uint16_t words[W::kCurveWords];bool drawn=n>0;
-  if(drawn){for(unsigned i=0;i<W::kCurveWords;++i)words[i]=uint16_t(h.word(W::kCurveBase+(n-1)*W::kCurveWords+i));drawn=W::validCurve(words);}
+  if(drawn){curveWords(h,n,words);drawn=W::validCurve(words);}
   for(int i=0;i<w-2;++i){const float u=float(i)/float(w-3),v=drawn?W::curveAt(words,u):u;ys[i]=px(y+ht-2-int(nearest(v*float(ht-3))));}
   seal();
 }
@@ -1662,8 +2101,10 @@ void heroAttack(Host& h,Rect r,uint16_t color){
     seal();
   }
 }
+#include "sound_editor_skybow_art.h"
 void hero(Host& h,unsigned page,Rect r,uint16_t color,bool mini,bool big){
   const PageDef& d=pages[page];const Level& l=top();
+  if(d.hero>=hBowString){heroBow(h,d.hero,r,color,mini,big);return;}
   switch(d.hero){
     case hWave:heroWave(h,r,mini,big);break;
     case hFilter:heroFilter(h,r,color,mini);break;
@@ -1689,7 +2130,11 @@ void footer(const char* left,const char* middle,const char* right,bool click=tru
 }
 void routeText(Host& h,const Row& row,bool full,char* name,unsigned size,int32_t& depth){
   Text t(name,size);
-  if(row.kind==rRoute){
+  if(row.kind==rRoute&&s->bow){
+    const unsigned source=connectionSource(h,row.a);depth=connectionDepth(h,row.a);
+    if(!full){t.s(kSourceNames[source]);return;}
+    const int c=connectionControl(h,row.a);t.s(kSourceBriefs[source]).s("\x1a").s(c>=0?controlBrief(h,unsigned(c)):"");
+  }else if(row.kind==rRoute){
     const auto r=patchRoute(h,row.a);depth=r.depth;
     if(!full){t.s(kSourceNames[r.source]);return;}
     const unsigned dest=patchDestination(h,row.a);const int c=controlForPatch(dest);
@@ -1700,12 +2145,26 @@ void routeText(Host& h,const Row& row,bool full,char* name,unsigned size,int32_t
     const int c=controlForRack(SynthFx::kTargetIds[row.a]);t.s(kSourceBriefs[source]).s("\x1a").s(c>=0?controls[c].brief:"FX");
   }
 }
+// What a link to one of SkyBow's pages says of it.
+void bowLinkText(Host& h,unsigned page,Text& t){
+  char value[13];
+  switch(page){
+    case BowPitch:describe(h,controls[cSOffset],raw(h,controls[cSOffset]),value,sizeof(value));t.s(value).s(" ");break;
+    case BowPartner:if(partOn(h,ptPartner))t.n(int32_t(bowRatio(h,0))).s(":").n(int32_t(bowRatio(h,1))).s(" ");else t.s("Off ");break;
+    case BowTouch:if(partOn(h,ptTouch)){describe(h,controls[cSTouchPos],raw(h,controls[cSTouchPos]),value,sizeof(value));t.s(value).s(" ");}else t.s("Off ");break;
+    case BowContact:if(partOn(h,ptContact))t.s(bowChoiceName(h,controls[cSContactMode],bowChoice(h,controls[cSContactMode]))).s(" ");else t.s("Off ");break;
+    case BowDrive:if(partOn(h,ptDrive))t.s(kDrivePlaces[driveModel(h)<3?0:1]).s(" ");else t.s("Off ");break;
+    case BowBody:if(partOn(h,ptBody))t.s(kBodyBanks[bowChoice(h,controls[cSBodyBank])]).s(" ");else t.s("Off ");break;
+    default:break;
+  }
+}
 Row drawRows(Host& h,unsigned n){
   const Level& l=top();const Layout lay=layout();
   Row selected{rNothing,0,0,0};
   unsigned cursor=0;
   const Effects effects=l.page==Fx?Effects(h.rack()):Effects();
-  const int playing=l.page==Picker?pickCurrent(h,controls[l.arg]):-1;
+  const bool exciters=l.page==Picker&&controls[l.arg].id==3;
+  const int playing=exciters?int(bowExciter(h)):l.page==Picker?pickCurrent(h,controls[l.arg]):-1;
   if(n)scene->selected=int8_t(lay.first+l.sel-l.top);
   if(s->edit)scene->edited=scene->selected;
   for(unsigned i=l.top;i<n&&i<unsigned(l.top)+lay.rows;++i){
@@ -1714,10 +2173,11 @@ Row drawRows(Host& h,unsigned n){
     char text[24];
     switch(row.kind){
       case rControl:{
-        const Control& c=controls[row.a];line(at,c.name);
+        const Control& c=controls[row.a];const char* name=controlName(h,row.a);line(at,name);
         if(c.kind==Link){
           Text t(text,13);
-          if(c.id==Unison)t.n(int32_t(choice(h,controls[cVoices])+1)).s(" voices ");
+          if(c.id>=BowExciter)bowLinkText(h,c.id,t);
+          else if(c.id==Unison)t.n(int32_t(choice(h,controls[cVoices])+1)).s(" voices ");
           else if(c.id==Pitch)t.n(int32_t(h.word(W::CarrierRatioNum))).s(":").n(int32_t(h.word(W::CarrierRatioDen))).s(" ");
           else if(c.id==Routes)t.n(int32_t(connectionCount(h))).s(" ");
           else if(c.id==Drive)t.s(kDrives[choice(h,controls[cDriveMode])]).s(" ");
@@ -1726,14 +2186,15 @@ Row drawRows(Host& h,unsigned n){
           else if(c.id==Env1||c.id==Env2){const unsigned b=c.id==Env2;t.s("\x1a").n(int32_t(routesFrom(h,b?W::Envelope2:W::Envelope1))).s(" ");}
           t.s("\x10");val(at,text);break;
         }
-        if(c.kind==Switch||c.kind==EffectOn){
-          const bool on=c.kind==Switch?switchOn(h,c):effectOn(h,c.id);
+        if(c.kind==Pick&&c.id==3){Text(text,13).s(kExciterNames[bowExciter(h)]).s(" \x10");val(at,text);break;}
+        if(c.kind==Switch||c.kind==EffectOn||c.kind==Part){
+          const bool on=c.kind==EffectOn?effectOn(h,c.id):switchOn(h,c);
           val(at,on?"On":"Off");scene->toggleMask|=uint16_t(1u<<at);if(on)scene->toggleOn|=uint16_t(1u<<at);break;
         }
         if(c.kind==Ratio&&s->edit&&i==l.sel){
           // The number being changed stands in the edit box.
-          Text t(text,13);t.n(int32_t(h.word(c.id+s->field)));val(at,text);
-          Text o(text,24);if(s->field)o.s("Ratio  ").n(int32_t(h.word(c.id))).s(":_");else o.s("Ratio  _:").n(int32_t(h.word(c.id+1)));
+          Text t(text,13);t.n(int32_t(ratioPart(h,c,s->field)));val(at,text);
+          Text o(text,24);if(s->field)o.s("Ratio  ").n(int32_t(ratioPart(h,c,0))).s(":_");else o.s("Ratio  _:").n(int32_t(ratioPart(h,c,1)));
           line(at,text);break;
         }
         value(h,c,text,13);val(at,text);
@@ -1743,7 +2204,7 @@ Row drawRows(Host& h,unsigned n){
             // What moves it: its travel on the meter, where it is now, and a mark by its name.
             const int x0=4+int(nearest(t.low*120)),x1=4+int(nearest(t.high*120)),now=4+int(nearest(t.now*119));
             box(x0,y+9,std::max(1,x1-x0),1,kRose);box(now,y+8,2,2,kWhite);
-            label(4+int(strlen(c.name))*6+2,y+1,"~",kRose);
+            label(4+int(strlen(name))*6+2,y+1,"~",kRose);
           }
         }
         break;}
@@ -1793,7 +2254,8 @@ Row drawRows(Host& h,unsigned n){
       case rAddMod:line(at,"+ Add modifier");scene->rowColor[at]=kRose;break;
       case rOption:{
         // The sound's own option is checked; the one playing in its place is marked as heard.
-        Text t(text,sizeof(text));if(!pickName(h,controls[l.arg],int(row.a),t))t.s("Reading...");
+        Text t(text,sizeof(text));
+        if(exciters)t.s(kExciterNames[std::min<unsigned>(row.a,kSampleExciter)]);else if(!pickName(h,controls[l.arg],int(row.a),t))t.s("Reading...");
         line(at,text);
         if(int(row.a)==s->picker.original)scene->confirmed=int8_t(at);
         else if(int(row.a)==playing)scene->previewed=int8_t(at);
@@ -1827,27 +2289,27 @@ void drawHex(Host& h){
   scene->section=Section::Settings;
   for(unsigned i=0;i<6;++i)segment(kHexX[i],kHexY[i],kHexX[(i+1)%6],kHexY[(i+1)%6],0x3186);
   for(unsigned i=0;i<6;++i){
-    const unsigned page=kHexPages[i];const uint16_t color=accentOf(page);const bool on=s->sector==int(i);
+    const unsigned page=hexPage(i);const uint16_t color=accentOf(page);const bool on=s->sector==int(i);
     const char* title=pages[page].title;const int w=width(title),x=i==0||i==3?kLabelX[i]-w/2:i<3?kLabelX[i]-w:kLabelX[i];
     disc(kHexX[i],kHexY[i],on?3:2,on?color:scale(color,190));
     if(on)box(x-2,kLabelY[i]-1,w+4,10,MenuDisplay::shade(color),Art::Under);
     label(x,kLabelY[i],title,on?color:kWhite);
-    if(art->glyphs<Art::kGlyphs){auto& g=art->glyph[art->glyphs++];g.x=px(x+w/2-4);g.y=px(kLabelY[i]-10);g.color=color;memcpy(g.rows,kIcons[i],8);}
+    if(art->glyphs<Art::kGlyphs){auto& g=art->glyph[art->glyphs++];g.x=px(x+w/2-4);g.y=px(kLabelY[i]-10);g.color=color;memcpy(g.rows,s->bow&&i<4?kBowIcons[i]:kIcons[i],8);}
   }
   // The middle: the wave as it sounds, or a look at the part the stick points to.
   const Rect middle{36,53,56,20};
-  const unsigned preview=s->hexMoved&&s->sector>=0?kHexPages[s->sector]:Wave;
+  const unsigned preview=hexPage(s->hexMoved&&s->sector>=0?unsigned(s->sector):0u);
   later(picHero,preview,middle,accentOf(preview),true);
   // The quick menu's shape, so say which hexagon this is and how to leave it.
   label(1,1,"Edit sound",kLilac,Art::Bold);
   disc(50,76,2,kWhite);label(55,73,"Menu",kSoft);
   if(noticing()){line(MenuDisplay::kFooter,s->notice);scene->centerMask|=uint16_t(1u<<MenuDisplay::kFooter);return;}
   label(1,120,"Hold: home",kSoft);
-  char name[sizeof(Art::Label::text)];Text(name,sizeof(name)).s(*h.name()?h.name():"LunaWave");
+  char name[sizeof(Art::Label::text)];Text(name,sizeof(name)).s(*h.name()?h.name():engineName());
   labelRight(s->dirty?121:127,120,name,kLilac);if(s->dirty)disc(125,123,1,MenuDisplay::accent(Section::Presets));
 }
 void drawPad(Host& h,uint16_t color){
-  const PageDef& d=def();unsigned cx,cy;padControls(cx,cy);char text[24];
+  const PageDef& d=def();unsigned cx,cy;padControls(h,cx,cy);char text[24];
   const bool last=d.pad!=pEnv||s->handle==2;
   if(d.pad==pMix){
     const Control& c=controls[cy];Text(text,sizeof(text)).s("\x18\x19 ").s(c.name);line(1,text);scene->rowColor[1]=color;value(h,c,text,13);val(1,text);
@@ -1855,11 +2317,14 @@ void drawPad(Host& h,uint16_t color){
     footer("","Done","\x1b\x1a Layer");return;
   }
   static const char* const corner[3]={"Attack","Decay","Release"};
-  if(cy!=cNone){const Control& c=controls[cy];Text(text,sizeof(text)).s("\x18\x19 ").s(c.name);line(1,text);scene->rowColor[1]=color;value(h,c,text,13);val(1,text);}
-  if(cx!=cNone){const Control& c=controls[cx];Text(text,sizeof(text)).s("\x1b\x1a ").s(d.pad==pEnv?corner[s->handle]:c.name);line(10,text);scene->rowColor[10]=color;value(h,c,text,13);val(10,text);}
+  if(cy!=cNone){const Control& c=controls[cy];Text(text,sizeof(text)).s("\x18\x19 ").s(controlName(h,cy));line(1,text);scene->rowColor[1]=color;value(h,c,text,13);val(1,text);}
+  if(cx!=cNone){const Control& c=controls[cx];Text(text,sizeof(text)).s("\x1b\x1a ").s(d.pad==pEnv?corner[s->handle]:controlName(h,cx));line(10,text);scene->rowColor[10]=color;value(h,c,text,13);val(10,text);}
   const Rect r{2,25,124,74};
   box(0,23,128,78,scale(color,90),uint8_t(Art::Frame|Art::Under));
-  if(d.hero!=hFx)later(picHero,top().page,r,d.pad==pEnv?color:scale(color,190),false,true);
+  // Named settings and corner words are read against a dimmer picture.
+  const bool marked=s->bow&&(top().page==BowString||top().page==BowExciter);
+  if(d.hero!=hFx)later(picHero,top().page,r,d.pad==pEnv?color:scale(color,marked?70:190),false,true);
+  if(marked)bowPadMarks(h,top().page,r);
   if(d.pad==pXY){
     const float x=s->working[0]?s->work[0]/65535.f:float(raw(h,controls[cx]))/65535.f,y=s->working[1]?s->work[1]/65535.f:float(raw(h,controls[cy]))/65535.f;
     const int dx=r.x+int(nearest(x*float(r.w-1))),dy=r.y+r.h-1-int(nearest(y*float(r.h-1)));
@@ -1877,6 +2342,11 @@ void drawPicker(Host& h,unsigned n){
   // It wears the colours of the page it opened from.
   const unsigned from=s->stack[s->depth-2].page;const uint16_t color=accentOf(from);
   scene->section=pages[from].section;scene->soundMarkers=true;
+  if(c.id==3){
+    line(0,"Exciter");
+    {const char* parent=pages[from].title;unsigned k=0;while(k<sizeof(scene->crumb)-1&&parent[k]){scene->crumb[k]=parent[k];++k;}scene->crumb[k]=0;}
+    later(picHero,BowExciter,{0,13,128,48},color);drawRows(h,n);footer("\x1b Back","","Select \x1a");return;
+  }
   line(0,pickerTitle(c));
   {const char* parent=pages[from].title;unsigned n=0;while(n<sizeof(scene->crumb)-1&&parent[n]){scene->crumb[n]=parent[n];++n;}scene->crumb[n]=0;}
   later(picAsset,l.page,{0,13,128,48},color,false,false,c.id);
@@ -1888,7 +2358,7 @@ void drawPage(Host& h,unsigned n){
   const Level& l=top();const PageDef& d=def();const uint16_t color=accentOf(l.page);
   if(l.page==Picker){drawPicker(h,n);return;}
   scene->section=d.section;
-  char heading[22];const char* title=l.page==ControlMotion?(controls[l.arg].brief[0]?controls[l.arg].brief:controls[l.arg].name):d.title;
+  char heading[22];const char* title=l.page==ControlMotion?controlBrief(h,l.arg):d.title;
   if(l.page==Connection||l.page==ModSource){int32_t depth;routeText(h,connectionRow(l.arg),true,heading,sizeof(heading),depth);title=heading;}
   else if(l.page==Modifier){Text(heading,sizeof(heading)).s("x ").s(kSourceNames[modifierAt(h,l.arg).source]);title=heading;}
   line(0,title);
@@ -1898,13 +2368,13 @@ void drawPage(Host& h,unsigned n){
   const Row row=drawRows(h,n);
   switch(l.page){
     case Sound:{
-      line(1,*h.name()?h.name():"Unsaved sound");line(2,"LunaWave");scene->rowColor[2]=kLilac;
+      line(1,*h.name()?h.name():"Unsaved sound");line(2,engineName());scene->rowColor[2]=kLilac;
       char text[13];Text(text,sizeof(text)).s("DSP ").n(int32_t(h.load())).s("%");val(2,text);
       if(s->comparing){line(3,"Hearing it as opened");scene->rowColor[3]=MenuDisplay::accent(Section::Tuning);}
       else if(s->dirty){line(3,"Edited");scene->rowColor[3]=MenuDisplay::accent(Section::Presets);}
       footer("\x1b Back","",row.a==aCompare&&s->comparing?"Edits \x1a":kActionHints[row.a]);return;}
     case Learn:{
-      const Control& c=controls[l.arg];char text[22];Text(text,sizeof(text)).s(c.brief[0]?c.brief:c.name).s(" moved by");line(1,text);
+      char text[22];Text(text,sizeof(text)).s(controlBrief(h,l.arg)).s(" moved by");line(1,text);
       line(2,"Move one, or pick:");scene->rowColor[2]=kGray;
       footer("\x1b Back","","Pick \x1a");return;}
     case Routes:
@@ -1912,7 +2382,7 @@ void drawPage(Host& h,unsigned n){
       if(s->edit)footer("\x1b Done","\x18\x19","More \x1a",false);else footer("\x1b Back",!n?"":bypassed(h,connectionOf(row))?"On":"Off",!n?"":"Depth \x1a");return;
     case Connection:{
       // The control it moves, as Control motion shows it.
-      const unsigned c=l.arg;const int control=onRack(c)?controlForRack(SynthFx::kTargetIds[rackTarget(c)]):controlForPatch(patchDestination(h,c));
+      const unsigned c=l.arg;const int control=connectionControl(h,c);
       if(control>=0)later(picControl,l.page,{0,13,128,48},accentOf(l.page),false,false,unsigned(control));
       const char* right=row.kind==rBypass?"Toggle \x1a":row.kind==rAddMod?"Add \x1a":row.kind==rControl?"Open \x1a":row.kind==rCurve||row.kind==rRange?(s->edit?"":"Edit \x1a"):s->edit?"Shape \x1a":"Depth \x1a";
       footer(s->edit?"\x1b Done":"\x1b Back",s->edit?"\x18\x19":"",right,false);return;}
@@ -1923,11 +2393,14 @@ void drawPage(Host& h,unsigned n){
       line(1,"Scaled by what?");line(2,globalOnly(l.arg)?"Rack: global sources":"Pick a source:");scene->rowColor[2]=kGray;
       footer("\x1b Back","","Pick \x1a");return;}
     case ControlMotion:{
-      unsigned home=0;
-      for(unsigned p=1;p<PageCount&&!home;++p)for(unsigned i=0;i<pages[p].count;++i)if(pages[p].rows[i]==l.arg){home=p;break;}
-      later(picControl,l.page,{0,13,128,48},accentOf(home),false,false,l.arg);
+      later(picControl,l.page,{0,13,128,48},accentOf(homePage(l.arg)),false,false,l.arg);
       if(s->edit)footer("\x1b Done","\x18\x19","More \x1a",false);else footer("\x1b Back",row.kind==rAdd?"":bypassed(h,connectionOf(row))?"On":"Off",row.kind==rAdd?"Add \x1a":"Depth \x1a");return;}
     default:break;
+  }
+  // A SkyBow part that is off says what it could add, never its stored settings.
+  if(const int part=s->bow?pagePart(l.page):-1;part>=0&&!partOn(h,unsigned(part))){
+    for(unsigned i=0;i<3;++i){line(2+i,kPartOffers[part][i]);scene->rowColor[2+i]=kGray;scene->centerMask|=uint16_t(1u<<(2+i));}
+    footer("\x1b Back","","Toggle \x1a");return;
   }
   later(picHero,l.page,{0,13,128,48},color);
   if(s->edit){
@@ -1936,16 +2409,22 @@ void drawPage(Host& h,unsigned n){
   }
   if(row.kind==rEffect)return; // The row supplied its rack-specific click hint.
   const char* right="Edit \x1a";
-  if(row.kind==rControl){const Control& c=controls[row.a];if(c.kind==Link)right="Open \x1a";else if(c.kind==Switch||c.kind==EffectOn)right="Toggle \x1a";}
-  footer("\x1b Back",d.pad!=pNone?"Pad":"",right);
+  if(row.kind==rControl){const Control& c=controls[row.a];if(c.kind==Link||c.kind==Pick)right="Open \x1a";else if(c.kind==Switch||c.kind==EffectOn||c.kind==Part)right="Toggle \x1a";}
+  footer("\x1b Back",padKind(h)!=pNone?"Pad":"",right);
 }
 }
 
 bool open(Host& host,uint32_t now){
   s.reset(new(std::nothrow) Session);if(!s)return false;
+  if(host.engine()==Engine::SkyBow){
+    s->bow=true;s->b.reset(new(std::nothrow) BowSession);if(!s->b){s.reset();return false;}
+    for(uint8_t& control:s->b->control)control=cNone;
+    for(unsigned i=cCount;i--;)if(controls[i].kind==Cont&&controls[i].space==B)s->b->control[controls[i].id]=uint8_t(i);
+    captureBow(host,s->b->opened);
+  }
   // Slots past the ones in use are never read from the sound: they start empty.
   for(unsigned i=0;i<W::kRoutes;++i){s->routeSource[i]=W::SourceCount;s->routeDestination[i]=0;s->routeDepth[i]=0;}
-  s->now=s->tickAt=now;capture(host,s->opened);s->rackOpened=host.rack();
+  s->now=s->tickAt=now;if(!s->bow)capture(host,s->opened);s->rackOpened=host.rack();
   s->stack[0]={Hex,0,0,0};s->depth=1;s->hexWait=true;s->views=1;
   return true;
 }
@@ -1954,16 +2433,33 @@ bool isOpen(){return bool(s);}
 uint8_t view(){return s?s->views:0;}
 int8_t move(){return s?s->moved:0;}
 uint8_t where(){return s?uint8_t((s->edit?MenuWhere::kEditing:0)|(s->pad?MenuWhere::kPad:0)|(s->comparing?MenuWhere::kComparing:0)):0;}
-const char* pageName(){if(!s)return "";const Level& l=top();return l.page==Hex?"Hex":l.page==ControlMotion?"Control motion":l.page==Picker?pickerTitle(controls[l.arg]):pages[l.page].title;}
+// SkyBow's hexagon and the pages that share a title with one of LunaWave's take their own names here.
+const char* pageName(){
+  if(!s)return "";
+  const Level& l=top();
+  switch(l.page){
+    case Hex:return s->bow?"SkyBow":"Hex";
+    case ControlMotion:return "Control motion";
+    case Picker:return controls[l.arg].id==3?"Exciter list":pickerTitle(controls[l.arg]);
+    case BowPitch:return "SkyBow Pitch";
+    case BowDrive:return "SkyBow Drive";
+    case BowBody:return "SkyBow Body";
+    default:return pages[l.page].title;
+  }
+}
 
 Result update(Host& h,const Input& in,uint32_t now){
   if(!s)return Result::None;
   const float dt=std::min(.1f,float(now-s->tickAt)*.001f);s->now=now;s->tickAt=now;
   // The player's sources every visit; the routes when the stick or a sync can use them.
   s->in=h.sources();
-  if(s->morph||in.click||!s->routesSeen||in.x>200||in.x<-200||in.y>200||in.y<-200){lookRoutes(h);s->routesSeen=true;}
+  if(s->morph||in.click||!s->routesSeen||in.x>200||in.x<-200||in.y>200||in.y<-200){if(s->routesSeen)lookSome(h);else lookRoutes(h);s->routesSeen=true;}
+  if(s->b)s->b->rowsValid=false;
   // An FX connection given a depth again (Undo, a key, Sync) is no longer bypassed here.
-  for(unsigned i=0;i<s->heldFxCount;)if(h.fxRoute(rackTarget(s->heldFx[i].connection),rackColumn(s->heldFx[i].connection)))s->heldFx[i]=s->heldFx[--s->heldFxCount];else ++i;
+  for(unsigned i=0;i<s->parkedCount;){
+    const unsigned c=s->parked[i].connection;
+    if(onRack(c)?h.fxRoute(rackTarget(c),rackColumn(c))!=0:bowDepth(h,c).depth!=0)s->parked[i]=s->parked[--s->parkedCount];else ++i;
+  }
   // A connection or modifier that went away (Undo, a key, Sync) closes its page.
   while(s->depth>1&&!s->edit&&(((top().page==Connection||top().page==ModSource)&&!connectionInUse(h,top().arg))||(top().page==Modifier&&!modifierLive(h,modifierAt(h,top().arg)))))pop(h);
   preview(h,dt);serviceMorph(h);
@@ -1973,13 +2469,15 @@ Result update(Host& h,const Input& in,uint32_t now){
   // Edited since it was opened? A slice of the patch per visit, a pass every quarter second or so.
   if(!s->dirtyWord){
     s->differs=false;
-    const unsigned routes=std::max<unsigned>(std::min<unsigned>(h.routes(),W::kRoutes),W::routeExtent(s->opened));
-    s->dirtyEnd=uint16_t(W::kEdits+2*routes);
+    const unsigned routes=s->bow?0u:std::max<unsigned>(std::min<unsigned>(h.routes(),W::kRoutes),W::routeExtent(s->opened));
+    s->dirtyEnd=uint16_t(s->bow?BW::kCount:W::kEdits+2*routes);
   }
-  const unsigned end=std::min<unsigned>(s->dirtyWord+16,s->dirtyEnd);
-  for(unsigned i=s->dirtyWord;i<end&&!s->differs;++i)s->differs=h.word(i)!=W::word(s->opened,i);
+  const unsigned end=std::min<unsigned>(s->dirtyWord+(s->bow?32u:16u),s->dirtyEnd);
+  for(unsigned i=s->dirtyWord;i<end&&!s->differs;++i)s->differs=s->bow?h.bow(i)!=BW::word(s->b->opened.sound,i):h.word(i)!=W::word(s->opened,i);
   s->dirtyWord=uint16_t(end);
   if(end==s->dirtyEnd){
+    // A bypassed connection is an edit too: the sound holds none while it waits.
+    if(s->bow)s->differs=s->differs||memcmp(&h.bowMatrix(),&s->b->opened.matrix,sizeof(PM::Patch))||(h.bowSample()==2)!=s->b->opened.sample;
     s->dirty=s->differs||s->comparing||rackChanged(h.rack());
     s->dirtyWord=0;
   }
@@ -1998,7 +2496,7 @@ Result update(Host& h,const Input& in,uint32_t now){
       const int8_t sector=s->hexFilter.sector();
       if(sector!=s->sector||!s->hexMoved)result=Result::Changed;
       s->sector=sector;s->hexMoved=true;
-    }else if(centred&&s->hexMoved){s->hexMoved=false;push(kHexPages[s->sector]);}
+    }else if(centred&&s->hexMoved){s->hexMoved=false;push(hexPage(unsigned(s->sector)));}
   }else if(s->pad)padTick(h,in,dead,dt);
   else{
     // Fresh flicks act once; up and down repeat while held, as in every list.
@@ -2048,7 +2546,7 @@ unsigned keyLights(Host& h,uint8_t* keys,uint16_t* colors){
   unsigned n=0;
   // The part in view is the page entered from the hexagon, however deep the player has gone since.
   const unsigned part=s->depth>1?s->stack[1].page:unsigned(Hex);
-  for(unsigned i=0;i<6;++i){keys[n]=flowerKey(i,h.boardTurn());colors[n++]=scale(accentOf(kHexPages[i]),kHexPages[i]==part?256:kKeyDim);}
+  for(unsigned i=0;i<6;++i){keys[n]=flowerKey(i,h.boardTurn());colors[n++]=scale(accentOf(hexPage(i)),hexPage(i)==part?256:kKeyDim);}
   keys[n]=kFlowerCentre;colors[n++]=scale(kWhite,top().page==Sound?kCentreOn:kCentreDim);
   const Fader f=fader(h);const bool bar=f.kind==fdValue||f.kind==fdDepth;
   const uint16_t color=accentOf(top().page);
@@ -2078,7 +2576,7 @@ Result keyPress(Host& h,unsigned key,uint32_t now){
   int part=-1;for(unsigned i=0;i<6;++i)if(key==flowerKey(i,h.boardTurn()))part=int(i);
   if(!flowerCentre&&!onFader&&part<0)return Result::None;
   s->now=now;lookRoutes(h);
-  if(flowerCentre)soundMenu(h);else if(part>=0)jump(h,kHexPages[part]);else faderPress(h,faderStep(key,h.boardTurn()));
+  if(flowerCentre)soundMenu(h);else if(part>=0)jump(h,hexPage(unsigned(part)));else faderPress(h,faderStep(key,h.boardTurn()));
   return Result::Changed;
 }
 bool pictureDue(){return s&&picture.kind!=picNone;}
@@ -2086,8 +2584,6 @@ void drawPicture(Host& h,Art& list){
   if(!s||picture.kind==picNone)return;
   const Picture p=picture;picture={};art=&list;
   const Rect r{p.x,p.y,p.w,p.h};
-  if(!p.mini&&!p.big)
-    box(r.x,r.y,r.w,r.h,kScope,Art::Under);
   if(p.kind==picHero)hero(h,p.page,r,p.color,p.mini,p.big);
   else if(p.kind==picLayers)heroLayers(h,r,p.color,p.arg,p.mini,p.big);
   else if(p.kind==picControl)heroControl(h,r,p.color,p.arg);

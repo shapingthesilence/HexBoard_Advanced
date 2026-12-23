@@ -52,6 +52,19 @@ bool setModSetting(unsigned id,uint16_t value);
 bool setModRoute(unsigned id,unsigned source,int32_t depth);
 const PhysicalMatrix::Patch& matrixState();
 bool applyMatrix(const PhysicalMatrix::Patch& patch);
+// A changed matrix on top of the one audio has: only the words that differ
+// travel, so the on-board editor's curve and modifier edits stay light on the link.
+bool editMatrix(const PhysicalMatrix::Patch& patch);
+// Physical Strings' sound a word at a time (PhysicalWords): its parameters,
+// settings and depth words, each checked and admitted as its own setter does.
+uint32_t stringsWord(unsigned id);
+bool setStringsWord(unsigned id,uint32_t value);
+// Physical Strings' DSP estimate for the sound and its rack, percent of capacity.
+unsigned stringsLoad();
+// Its Sample exciter: 0 no recording on the board, 1 one that is not playing,
+// 2 playing. Switching it keeps the recording's gain and direct level.
+unsigned stringsSample();
+bool setStringsSample(bool on);
 bool applyModulation(const uint16_t* settings,const int32_t* depths);
 bool active();
 bool advancedBegin(unsigned engine,unsigned words=0);
@@ -104,7 +117,7 @@ struct SoundChoice {
 // on the board, named by its CRC32), so it previews, restores and upgrades like
 // a preset. Chosen, it plays as an edited sound: no preset is selected.
 constexpr uint8_t kIdeaSound=4;
-constexpr unsigned kIdeaSoundBytes=6560; // At most.
+constexpr unsigned kIdeaSoundBytes=6624; // At most.
 struct IdeaSounds {
  unsigned (*size)(uint16_t idea,uint8_t& engine)=nullptr; // 0: the idea has no sound of its own.
  bool (*read)(uint16_t idea,unsigned offset,uint8_t* bytes,unsigned count)=nullptr;
