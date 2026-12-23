@@ -13,6 +13,7 @@ void serviceDiagnostics();
 // so does the note off of a key that sounded before the mute (a save started with
 // keys held leaves no note stuck). No persistence.
 void setOutputMuted(bool muted);
+bool muted();
 
 static constexpr uint8_t kManualCurvePointMin = 4;
 static constexpr uint8_t kManualCurvePointMax = 8;

@@ -60,8 +60,18 @@ void updatePurity() {
   purityNow = p < 0 ? 0 : p > 1 ? 1 : p;
 }
 
-struct Tracked { uint16_t note = 0, voice = 0; uint32_t generation = 0, glideEnd = 0; int32_t nominal = 0; float sent = 0; bool used = false; };
+// A synth voice's tone: key is its own note id; note is the engine note it
+// follows, the same one once pressed, or the arpeggiator's tone of its key
+// (an alias, kept for one release tail after its key lifts).
+struct Tracked {
+  uint16_t key = 0, note = 0, voice = 0;
+  uint32_t generation = 0, glideEnd = 0, until = 0;
+  int32_t nominal = 0;
+  float sent = 0;
+  bool used = false, alias = false, released = false;
+};
 Tracked tracked[DynamicJI::kMaxNotes];
+void (*serviceListener)(uint32_t) = nullptr;
 struct Follower { uint16_t note = 0, voice = 0; uint32_t generation = 0, glideEnd = 0; int32_t nominal = 0; float sent = 0; bool used = false; };
 Follower followers[kFollowers];
 // A colour per held note for its life; the display draws its ratio and line in it.
@@ -154,11 +164,13 @@ JI_RAM bool sendOne(uint16_t voice, uint32_t generation, int32_t nominal, float&
 
 // Retunes every voice whose tuned pitch moved. A refused send keeps the old
 // value, and the next service tries again.
+JI_RAM bool expired(const Tracked& t) { return t.alias && t.released && int32_t(clock - t.until) >= 0; }
 JI_RAM void emit(float threshold, bool routedMove = false) {
   purityEmitted = purityNow;
   refused = false;
   for (auto& t : tracked) {
     if (!t.used) continue;
+    if (expired(t)) { t.used = false; continue; }
     const float target = sounding(t.note);
     if (isnan(target)) { t.used = false; continue; }  // Tail ended.
     if (t.voice) refused |= !sendOne(t.voice, t.generation, t.nominal, t.sent, t.glideEnd, target, threshold, routedMove);
@@ -190,9 +202,24 @@ void choiceChanged(bool otherRatios) {
   applySettings(true);
 }
 
-JI_RAM Tracked* trackedFor(uint16_t note) {
-  for (auto& t : tracked) if (t.used && t.note == note) return &t;
+JI_RAM Tracked* trackedFor(uint16_t key) {
+  for (auto& t : tracked) if (t.used && t.key == key) return &t;
   return nullptr;
+}
+// A place for a voice's tone: its own, else one whose note has gone.
+JI_RAM Tracked* slotFor(uint16_t key) {
+  if (Tracked* t = trackedFor(key)) return t;
+  for (auto& t : tracked) if (!t.used || ji.find(t.note) < 0 || expired(t)) return &t;
+  return nullptr;
+}
+// The arpeggiator's held tone of this key at this pitch (cents), or -1.
+int chordTone(unsigned key, float nominal) {
+  for (unsigned tone = 0; tone < 4; ++tone) {
+    const uint16_t id = uint16_t(kChordFlag | (key * 4 + tone));
+    const int i = ji.find(id);
+    if (i >= 0 && fabsf(ji.note(unsigned(i)).nominal - nominal) < 0.01f) return id;
+  }
+  return -1;
 }
 void measure(uint32_t began) { solveLast = microseconds() - began; if (solveLast > solveMax) solveMax = solveLast; }
 }  // namespace
@@ -304,14 +331,16 @@ JI_RAM int32_t press(unsigned source, unsigned tone, int32_t nominal, uint32_t n
   if (!switchOn || tone > 3) return nominal;
   clock = nowMs;
   const uint16_t note = noteId(source, tone);
-  Tracked* t = trackedFor(note);
-  if (!t) for (auto& candidate : tracked) if (!candidate.used || ji.find(candidate.note) < 0) { t = &candidate; break; }
+  Tracked* t = slotFor(note);
   if (!t) return nominal;
   const uint32_t began = microseconds();
   const float step = stepOf ? stepOf(nominal) : 100.f;
   ji.makeRoom(envelope().voices);
   if (!ji.noteOn(note, uint16_t(source), cents(nominal), step, nowMs)) return nominal;
-  *t = Tracked{note, 0, 0, 0, nominal, 0, true};
+  *t = Tracked{};
+  t->key = t->note = note;
+  t->nominal = nominal;
+  t->used = true;
   colorFor(note);
   heldAt = nowMs;
   emit(kEventThreshold);  // Notes already sounding move first.
@@ -320,6 +349,30 @@ JI_RAM int32_t press(unsigned source, unsigned tone, int32_t nominal, uint32_t n
   ++changes;
   return shifted(nominal, t->sent);
 }
+int noteFor(unsigned source, unsigned tone, int32_t nominal) {
+  if (!switchOn || tone > 3) return -1;
+  const float c = cents(nominal);
+  const int own = ji.find(noteId(source, tone));
+  if (own >= 0 && ji.note(unsigned(own)).held && fabsf(ji.note(unsigned(own)).nominal - c) < 0.01f) return noteId(source, tone);
+  return source < 0x2000 ? chordTone(source, c) : -1;
+}
+float offset(int note) { return note < 0 ? NAN : sounding(uint16_t(note)); }
+int32_t tuned(unsigned source, unsigned tone, int32_t nominal) {
+  const int note = noteFor(source, tone, nominal);
+  if (note < 0) return nominal;
+  const uint16_t key = noteId(source, tone);
+  Tracked* t = slotFor(key);
+  if (!t) return nominal;
+  if (!t->used || t->note != uint16_t(note) || t->released) {
+    // The arpeggiator's tone: this voice follows it like a pressed note.
+    *t = Tracked{};
+    t->key = key; t->note = uint16_t(note);
+    t->nominal = nominal; t->sent = sounding(uint16_t(note));
+    t->used = true; t->alias = note != key;
+  }
+  return shifted(nominal, t->sent);
+}
+void onService(void (*listener)(uint32_t)) { serviceListener = listener; }
 JI_RAM void bind(unsigned source, unsigned tone, uint16_t voice, uint32_t generation) {
   if (Tracked* t = trackedFor(noteId(source, tone))) { t->voice = voice; t->generation = generation; }
 }
@@ -330,6 +383,8 @@ void release(unsigned source, uint32_t nowMs) {
   for (unsigned tone = 0; tone < 4; ++tone) {
     const uint16_t note = noteId(source, tone);
     if (pedalHeld) ji.sustain(note); else ji.noteOff(note, nowMs, tail);
+    // A voice on the arpeggiator's tone follows it for one release tail.
+    if (Tracked* t = trackedFor(note)) if (t->alias && !t->released) { t->released = true; t->until = nowMs + tail; }
   }
   if (ji.revision() != before) emit(kEventThreshold);  // The last of the chord before went up.
   freeColors();
@@ -384,30 +439,28 @@ void holdChord(const uint16_t* keys, const int32_t* nominals, unsigned count, ui
 int32_t follow(unsigned slot, unsigned key, int32_t toneNominal, int32_t nominal, uint16_t voice, uint32_t generation) {
   if (!switchOn || slot >= kFollowers) return nominal;
   // The source tone: the key's held tone whose own pitch the voice came from.
-  uint16_t note = 0;
-  bool found = false;
-  for (unsigned tone = 0; tone < 4 && !found; ++tone) {
-    const uint16_t id = uint16_t(kChordFlag | (key * 4 + tone));
-    const int i = ji.find(id);
-    if (i >= 0 && fabsf(ji.note(unsigned(i)).nominal - cents(toneNominal)) < 0.01f) { note = id; found = true; }
-  }
-  if (!found) { followers[slot].used = false; return nominal; }
+  const int tone = chordTone(key, cents(toneNominal));
+  if (tone < 0) { followers[slot].used = false; return nominal; }
+  const uint16_t note = uint16_t(tone);
   const float offset = sounding(note);
   followers[slot] = Follower{note, voice, generation, clock, nominal, offset, true};
   return shifted(nominal, offset);
 }
 
 void service(uint32_t nowMs) {
-  if (!switchOn || nowMs - lastService < kServiceMs) return;
+  if (nowMs - lastService < kServiceMs) return;
   lastService = nowMs;
-  clock = nowMs;
-  const uint32_t before = ji.revision();
-  if (rereadDue) ji.reread(nowMs);
-  rereadDue = false;
-  ji.tick(nowMs);
-  if (purityNow != purityEmitted) { emit(kTickThreshold, true); ++changes; }
-  else if (refused || ji.revision() != before) { emit(kTickThreshold); ++changes; }
-  sample(nowMs);
+  if (switchOn) {
+    clock = nowMs;
+    const uint32_t before = ji.revision();
+    if (rereadDue) ji.reread(nowMs);
+    rereadDue = false;
+    ji.tick(nowMs);
+    if (purityNow != purityEmitted) { emit(kTickThreshold, true); ++changes; }
+    else if (refused || ji.revision() != before) { emit(kTickThreshold); ++changes; }
+    sample(nowMs);
+  }
+  if (serviceListener) serviceListener(nowMs);
 }
 void reset() {
   ji.reset();
@@ -436,6 +489,7 @@ bool view(View& out) {
     const float c = note.offset * purity() * 100.f;
     out.centi[k] = int16_t(c > 32767 ? 32767 : c < -32767 ? -32767 : c);
     out.harmonic[k] = note.harmonic;
+    out.key[k] = note.key; out.nominal[k] = note.nominal;
     out.color[k] = uint8_t(kColors);
     for (unsigned c = 0; c < kColors; ++c) if (colorUsed[c] && colorNote[c] == note.id) out.color[k] = uint8_t(c);
   }

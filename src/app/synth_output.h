@@ -50,6 +50,8 @@ unsigned modulationRouteCount(unsigned source);
 void modulationState(uint16_t* settings,int32_t* depths);
 bool setModSetting(unsigned id,uint16_t value);
 bool setModRoute(unsigned id,unsigned source,int32_t depth);
+const PhysicalMatrix::Patch& matrixState();
+bool applyMatrix(const PhysicalMatrix::Patch& patch);
 bool applyModulation(const uint16_t* settings,const int32_t* depths);
 bool active();
 bool advancedBegin(unsigned engine,unsigned words=0);
@@ -102,12 +104,15 @@ struct SoundChoice {
 // on the board, named by its CRC32), so it previews, restores and upgrades like
 // a preset. Chosen, it plays as an edited sound: no preset is selected.
 constexpr uint8_t kIdeaSound=4;
-constexpr unsigned kIdeaSoundBytes=6144; // At most.
+constexpr unsigned kIdeaSoundBytes=6560; // At most.
 struct IdeaSounds {
  unsigned (*size)(uint16_t idea,uint8_t& engine)=nullptr; // 0: the idea has no sound of its own.
  bool (*read)(uint16_t idea,unsigned offset,uint8_t* bytes,unsigned count)=nullptr;
 };
 void setIdeaSounds(const IdeaSounds& source);
+// A profile's own copy is the same thing, with an id from here up (Profiles).
+constexpr uint16_t kProfileSounds=0xfff0;
+void setProfileSounds(const IdeaSounds& source);
 // The held sound as an idea keeps it, playing or not; null for a sampler
 // instrument, during a preset job, or when it cannot be stored.
 std::unique_ptr<uint8_t[]> captureSound(unsigned& size);
@@ -187,9 +192,6 @@ bool samplePreview();
 bool applyFx(const MusicalSpi::FxRack& rack);
 // One change to the rack, sent as a three-event transaction on top of the
 // rack audio already has: the on-board editor's glides stay light on the link.
-uint16_t fxValue(unsigned row,unsigned column);
-int32_t fxRouteDepth(unsigned target,unsigned source);
-unsigned fxSlot(unsigned slot); // Effect in a rack slot, 0 past the end.
 bool editFxValue(unsigned row,unsigned column,uint16_t value);
 bool editFxRoute(unsigned target,unsigned source,int32_t depth);
 bool editFxOrder(const uint8_t* order);
@@ -235,12 +237,18 @@ void nameAssets(const AssetNames&);  // From Sync, for the held sound.
 struct StoredAssets {uint32_t tableCrc=0,attackCrc=0;uint16_t attackFrames=0;AssetNames names;};
 bool storedAssets(unsigned slot,unsigned medium,StoredAssets& out);
 bool assetChanging();
-MusicalSpi::FxRack fxState();
-void fxState(MusicalSpi::FxRack& out);  // The same, without a rack-sized temporary on the caller's stack.
+// Live core-0 view. Copy only when a snapshot must survive an edit.
+const MusicalSpi::FxRack& fxState();
 // True once after a wavetable change was refused for the DSP budget.
 bool takeBudgetRejection();
 bool applyModel(const uint16_t* values, const int32_t* routes);
 bool requestStart(MusicalSpi::Instrument sound);
+// The synth stopped without being asked to and has not started again since.
+bool faultStopped();
+// The stop is wanted after all: no automatic restart.
+void cancelRecovery();
+// Why no synth plays, for the display (at most 21 characters); "" while one plays or starts.
+const char* offText();
 // Starts a plain Wavetable sound while the synth is stopped; false otherwise.
 bool startPlainWavetable();
 bool requestSamplerStart(unsigned source,bool preview=false);
@@ -251,6 +259,7 @@ bool pending();
 MusicalSpi::Instrument selectedInstrument();
 float bendSemitones();
 void stop();
+void holdLease();  // MainStorage::beforeWrite: keeps the synth through a flash write.
 void service();
 void servicePending();
 uint32_t patchSignature();

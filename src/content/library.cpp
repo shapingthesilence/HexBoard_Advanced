@@ -1,4 +1,5 @@
 #include "library.h"
+#include "../app/main_storage.h"
 #include "../app/user_settings.h"
 #include "factory_geometry.h"
 #include <LittleFS.h>
@@ -104,12 +105,12 @@ bool loadCatalog(){
 }
 bool intent(unsigned slot){
  catalogReader.close();catalogReader={};
- uint32_t data[2]={slot,~uint32_t(slot)};File f=LittleFS.open(journalPath,"w");const bool ok=f&&f.write(reinterpret_cast<uint8_t*>(data),sizeof(data))==sizeof(data);f.close();return ok;
+ uint32_t data[2]={slot,~uint32_t(slot)};File f=MainStorage::create(journalPath);const bool ok=f&&f.write(reinterpret_cast<uint8_t*>(data),sizeof(data))==sizeof(data);f.close();return ok;
 }
 bool publishCatalog(){
- File old=LittleFS.open(catalogPath,"r"),file=LittleFS.open(catalogTemp,"w");CatalogHeader h;if(!file||file.write(reinterpret_cast<uint8_t*>(&h),sizeof(h))!=sizeof(h))return false;
+ File old=LittleFS.open(catalogPath,"r"),file=MainStorage::create(catalogTemp);CatalogHeader h;if(!file||file.write(reinterpret_cast<uint8_t*>(&h),sizeof(h))!=sizeof(h))return false;
  uint32_t sum=~0u;
- for(unsigned slot=0;slot<kBundles;++slot){CatalogEntry e{};
+ for(unsigned slot=0;slot<kBundles;++slot){CatalogEntry e{};if(slot%32==0)MainStorage::willWrite();
   if(bundles[slot].flags){e.state=bundles[slot];bool cached=false;
    if(catalogLoaded&&!catalogBit(catalogDirty,slot)&&old&&old.seek(sizeof(h)+slot*sizeof(e)+sizeof(Bundle)))cached=old.read(reinterpret_cast<uint8_t*>(&e.root),sizeof(e.root))==sizeof(e.root);
    if(!cached&&!rootAt(slot,e.root))return false;
@@ -117,7 +118,7 @@ bool publishCatalog(){
   sum=crc(reinterpret_cast<uint8_t*>(&e),sizeof(e),sum);if(file.write(reinterpret_cast<uint8_t*>(&e),sizeof(e))!=sizeof(e))return false;
  }
  h.checksum=~sum;if(!file.seek(0)||file.write(reinterpret_cast<uint8_t*>(&h),sizeof(h))!=sizeof(h))return false;file.close();old.close();
- if(!LittleFS.rename(catalogTemp,catalogPath))return false;catalogLoaded=true;memset(catalogDirty,0,sizeof(catalogDirty));LittleFS.remove(journalPath);return true;
+ if(!MainStorage::rename(catalogTemp,catalogPath))return false;catalogLoaded=true;memset(catalogDirty,0,sizeof(catalogDirty));MainStorage::remove(journalPath);return true;
 }
 bool body(Reader& r,const Record& v){return r.seek(v.offset)&&r.read(buffer,v.length)&&!memcmp(buffer,"HBS1",4)&&buffer[4]==v.type&&buffer[5]==2&&!buffer[6]&&!buffer[7]&&field(buffer,v.length,2,16)&&!memcmp(field(buffer,v.length,2,16),v.id,16);}
 bool layoutReference(Reader& r,const Record& v,uint8_t* id,bool& present){
@@ -213,9 +214,9 @@ unsigned read(const Record& v,unsigned offset,uint8_t* bytes,unsigned length){
  if(offset>v.length)return 0;Reader r;if(!r.open(v.handle/256)||!r.seek(v.offset+offset))return 0;
  length=std::min<unsigned>(length,v.length-offset);return r.read(bytes,length)?length:0;
 }
-bool beginWrite(unsigned bytes){if(!ready||bytes<12||bytes>kBundleBytes)return false;const auto started=time_us_32();upload=LittleFS.open(temporary,"w");maintenance=std::max(maintenance,uint32_t(time_us_32()-started));uploadSize=bytes;uploaded=0;return bool(upload);}
+bool beginWrite(unsigned bytes){if(!ready||bytes<12||bytes>kBundleBytes)return false;const auto started=time_us_32();upload=MainStorage::create(temporary);maintenance=std::max(maintenance,uint32_t(time_us_32()-started));uploadSize=bytes;uploaded=0;return bool(upload);}
 bool append(const uint8_t* bytes,unsigned length){
- if(!upload||length>uploadSize-uploaded)return false;const auto started=time_us_32();bool ok=upload.write(bytes,length)==length;maintenance=std::max(maintenance,uint32_t(time_us_32()-started));if(ok)uploaded+=length;return ok;
+ if(!upload||length>uploadSize-uploaded)return false;const auto started=time_us_32();MainStorage::willWrite();bool ok=upload.write(bytes,length)==length;maintenance=std::max(maintenance,uint32_t(time_us_32()-started));if(ok)uploaded+=length;return ok;
 }
 void abort(){const auto started=time_us_32();if(upload)upload.close();maintenance=std::max(maintenance,uint32_t(time_us_32()-started));upload={};uploadSize=uploaded=0;/* Orphan temp is ignored, never repaired at boot. */}
 bool commit(uint8_t* tuningId){
@@ -226,15 +227,15 @@ bool commit(uint8_t* tuningId){
   ok=slot>=0;
  }
  if(ok&&tuningId)memcpy(tuningId,indexedRoot.id,16);
- if(ok){char dest[24];path(slot,dest);ok=intent(slot)&&LittleFS.rename(temporary,dest);if(ok){b.flags=1;bundles[slot]=b;markCatalogBit(catalogDirty,slot);markCatalogBit(verified,slot);sort();ok=publishCatalog();}}
+ if(ok){char dest[24];path(slot,dest);ok=intent(slot)&&MainStorage::rename(temporary,dest);if(ok){b.flags=1;bundles[slot]=b;markCatalogBit(catalogDirty,slot);markCatalogBit(verified,slot);sort();ok=publishCatalog();}}
  restoreIndex();invalidateBrowse();maintenance=std::max(maintenance,uint32_t(time_us_32()-started));return ok;
 }
-bool erase(uint16_t handle){if(!ready||handle/256>=kBundles||handle%256||!bundles[handle/256].flags)return false;char name[24];path(handle/256,name);const auto started=time_us_32();bool ok=intent(handle/256)&&LittleFS.remove(name);maintenance=std::max(maintenance,uint32_t(time_us_32()-started));if(ok){if(selectedSlot==int(handle/256))selectedSlot=-1;bundles[handle/256]={};markCatalogBit(catalogDirty,handle/256);sort();indexedSlot=-1;ok=publishCatalog();if(!bundleCount){Reader r;Bundle b;if(r.open(0)&&loadIndex(r,b,0,true))bundles[0]=b;}}if(ok)invalidateBrowse();return ok;}
+bool erase(uint16_t handle){if(!ready||handle/256>=kBundles||handle%256||!bundles[handle/256].flags)return false;char name[24];path(handle/256,name);const auto started=time_us_32();bool ok=intent(handle/256)&&MainStorage::remove(name);maintenance=std::max(maintenance,uint32_t(time_us_32()-started));if(ok){if(selectedSlot==int(handle/256))selectedSlot=-1;bundles[handle/256]={};markCatalogBit(catalogDirty,handle/256);sort();indexedSlot=-1;ok=publishCatalog();if(!bundleCount){Reader r;Bundle b;if(r.open(0)&&loadIndex(r,b,0,true))bundles[0]=b;}}if(ok)invalidateBrowse();return ok;}
 bool saveOrder(const uint8_t* bytes,unsigned length){
  const unsigned n=orderCount(bytes,length);
  if(!ready||n>kBundles||n!=bundleCount||length!=12+n*16||~crc(bytes+12,length-12)!=u32(bytes+8))return false;
  uint8_t seen[kBundles/8]={};for(unsigned i=0;i<n;++i){const int slot=slotForId(bytes+12+i*16);if(slot<0||catalogBit(seen,slot))return false;markCatalogBit(seen,slot);}
- const auto started=time_us_32();File f=LittleFS.open("/geometry-order.tmp","w");bool ok=f&&f.write(bytes,length)==length;f.close();if(ok)ok=LittleFS.rename("/geometry-order.tmp","/geometry-order.hgo");
+ const auto started=time_us_32();File f=MainStorage::create("/geometry-order.tmp");bool ok=f&&f.write(bytes,length)==length;f.close();if(ok)ok=MainStorage::rename("/geometry-order.tmp","/geometry-order.hgo");
  if(ok){for(unsigned i=0;i<n;++i)bundles[slotForId(bytes+12+i*16)].order=i;sort();invalidateBrowse();}
  maintenance=std::max(maintenance,uint32_t(time_us_32()-started));return ok;
 }
@@ -269,7 +270,7 @@ bool selectable(const uint8_t* t,const uint8_t* l,const uint8_t* s){
 bool saveSelection(const uint8_t* t,const uint8_t* l,const uint8_t* s,unsigned key,bool lock,unsigned colorMode){
  if(!ready||!selectable(t,l,s))return false;
  Selection v;v.key=key;v.lock=lock;v.colorMode=colorMode;memcpy(v.ids,t,16);memcpy(v.ids+16,l,16);memcpy(v.ids+32,s,16);v.crc=~crc(reinterpret_cast<const uint8_t*>(&v),sizeof(v)-4);
- const auto started=time_us_32();File f=LittleFS.open("/geometry-selection.tmp","w");bool ok=f&&f.write(reinterpret_cast<uint8_t*>(&v),sizeof(v))==sizeof(v);f.close();if(ok)ok=LittleFS.rename("/geometry-selection.tmp","/geometry-selection.bin");maintenance=std::max(maintenance,uint32_t(time_us_32()-started));return ok;
+ const auto started=time_us_32();File f=MainStorage::create("/geometry-selection.tmp");bool ok=f&&f.write(reinterpret_cast<uint8_t*>(&v),sizeof(v))==sizeof(v);f.close();if(ok)ok=MainStorage::rename("/geometry-selection.tmp","/geometry-selection.bin");maintenance=std::max(maintenance,uint32_t(time_us_32()-started));return ok;
 }
 UserSettings::Geometry startupSelection(){
  Selection v;File f=LittleFS.open("/geometry-selection.bin","r");bool saved=false;

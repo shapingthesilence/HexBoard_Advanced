@@ -115,11 +115,13 @@ int main() {
     const unsigned chord[]={40,44,47};double cents[3];
     for(unsigned i=0;i<3;++i){map[chord[i]].tones[0].pitch=20+chord[i];}
     SynthOutput::publishMap(map);queue.clear();
+    // Dynamic JI hears each key before the synth plays it, and its release after (MidiOutput).
     for(unsigned i=0;i<3;++i){
+      DynamicTuning::press(chord[i],0,MusicalSpi::logHzForMidi(20+chord[i]),millis());
       HallVelocityEvent key;key.type=HallVelocityEventType::NoteOn;key.key_id=uint16_t(chord[i]);key.velocity=90;SynthOutput::handleVelocityEvent(key);
       MusicalSpi::Event on;while(queue.pop(on)&&on.kind!=MusicalSpi::On){}
       cents[i]=double(on.value)/MusicalSpi::kPitchScale*1200;
-      key.type=HallVelocityEventType::NoteOff;SynthOutput::handleVelocityEvent(key);
+      key.type=HallVelocityEventType::NoteOff;SynthOutput::handleVelocityEvent(key);DynamicTuning::release(chord[i],millis());
     }
     assert(std::fabs(cents[1]-cents[0]-386.314)<.05&&std::fabs(cents[2]-cents[0]-701.955)<.05);
     assert(DynamicTuning::engine().count()==3&&DynamicTuning::engine().note(0).held);
@@ -640,6 +642,16 @@ int main() {
    assert(SynthOutput::requestPresetSelection({1,SynthOutput::kIdeaSound})&&finish()&&isWave()&&!SynthOutput::selectedPreset());
    assert(SynthOutput::requestPresetSelection({0,SynthOutput::kIdeaSound})&&finish()&&SynthOutput::patchSignature()==strings&&sampleInfo.crc==0x99&&sampleInfo.length==64000);
    const auto& now=UserSettings::get().sound;assert(now.medium==remembered.medium&&now.slot==remembered.slot&&fake_fs_writes==writes);
+   // A profile's own copy is read by the same loader, from its own source, and
+   // starts the board while the preferences name it.
+   SynthOutput::setProfileSounds({[](uint16_t id,uint8_t& engine)->unsigned{engine=7;return id==SynthOutput::kProfileSounds+2?unsigned(kept[1].size()):0;},
+     [](uint16_t,unsigned at,uint8_t* out,unsigned n){if(at+n>kept[1].size())return false;memcpy(out,kept[1].data()+at,n);return true;}});
+   UserSettings::set(&UserSettings::Values::profileSound,3);
+   assert(SynthOutput::restorePresetReference()&&finish()&&isWave()&&!SynthOutput::selectedPreset()&&UserSettings::get().profileSound==3);
+   assert(!SynthOutput::requestPresetSelection({SynthOutput::kProfileSounds,SynthOutput::kIdeaSound}));
+   {const auto was=UserSettings::get().sound;UserSettings::rememberSound(UserSettings::Sound::Flash,9);assert(!UserSettings::get().profileSound);UserSettings::rememberSound(was.medium,was.slot,was.id,was.path[0]?was.path:nullptr);}
+   SynthOutput::setProfileSounds({});
+   assert(SynthOutput::requestPresetSelection({0,SynthOutput::kIdeaSound})&&finish()&&SynthOutput::patchSignature()==strings);
    // Damaged: refused, and the sound that was playing stays.
    kept[1].back()^=1;assert(SynthOutput::requestPresetPreview({1,SynthOutput::kIdeaSound})&&!finish());
    assert(SynthOutput::restoreAudition()&&finish());SynthOutput::releaseAudition();assert(SynthOutput::patchSignature()==strings);kept[1].back()^=1;
@@ -660,6 +672,25 @@ int main() {
    audioEngineResident=true;residentEngine=WavetableSynth::kEngine;SynthOutput::catalogWarmRecall=true; // As after a handoff on the board.
    assert(finish()&&AudioUpdate::selectedTable==0);SynthOutput::releaseAudition();
    audioEngineResident=false;residentEngine=~0u;
+   // A load that fails with the synth off starts it again, if the player had it on.
+   recovery={};kept[1].back()^=1;running=true;
+   assert(SynthOutput::requestPresetPreview({1,SynthOutput::kIdeaSound}));SynthOutput::stop();
+   assert(!finish()&&!running&&SynthOutput::faultStopped()&&recovery.stage==SynthRecovery::Stage::Ask);
+   assert(!strcmp(recovery.reason,"sound_load")&&!strcmp(SynthOutput::offText(),"Synth off: load error"));
+   // Leaving brings the player's sound back, and one or two lost replies do not stop that.
+   kept[1].back()^=1;AudioUpdate::lostChecks=2;
+   assert(SynthOutput::restoreAudition()&&finish()&&!AudioUpdate::lostChecks);
+   // Every check lost: the restore fails, and the synth is still not left off.
+   recovery={};AudioUpdate::lostChecks=3;
+   assert(SynthOutput::restoreAudition()&&!finish()&&!AudioUpdate::lostChecks&&SynthOutput::faultStopped());
+   SynthOutput::releaseAudition();
+   // The player had it off: a failed load or restore leaves it off.
+   recovery={};running=false;kept[1].back()^=1;
+   assert(SynthOutput::requestPresetPreview({1,SynthOutput::kIdeaSound})&&!finish()&&!SynthOutput::faultStopped());
+   AudioUpdate::lostChecks=3;assert(SynthOutput::restoreAudition()&&!finish()&&!SynthOutput::faultStopped());
+   // Nor does a restart already planned outlive a restore to off.
+   recovery.loadFailed(0);assert(SynthOutput::restoreAudition()&&finish()&&!SynthOutput::faultStopped());
+   SynthOutput::releaseAudition();kept[1].back()^=1;recovery={};
    SynthOutput::setIdeaSounds({});assert(!SynthOutput::requestPresetPreview({1,SynthOutput::kIdeaSound})&&!SynthOutput::auditionHeld());
    DynamicTuning::setSound({});instrument=MusicalSpi::Instrument::Physical;parameters[21]=65535;AudioUpdate::tableOnCard=0;
   }

@@ -42,9 +42,12 @@ void pauseContentPreview(bool paused);
 void cancelContentPreview();
 void endContentPreview();
 bool saveSettings();
+// Preferences, arpeggiator and content as on a new board, then saved. Keys must
+// be released. DeviceMenu::restoreDefaults() applies what the menu owns.
+bool restoreDefaults();
 // Sketchbook: the audible tuning/layout/scale and its recall. Recall loads
-// the content by ID with its key, colour mode and lock; it writes nothing itself.
-struct Setup { uint8_t tuning[16]={},layout[16]={},scale[16]={};uint16_t key=0;uint8_t color=0;bool lock=false;char tuningName[20]={}; };
+// the content by ID with its key, colour mode, lock and transposition; it writes nothing itself.
+struct Setup { uint8_t tuning[16]={},layout[16]={},scale[16]={};uint16_t key=0;uint8_t color=0;bool lock=false;int16_t transpose=0;char tuningName[20]={}; };
 bool activeSetup(Setup& out);
 bool recallSetup(const Setup& setup);
 // Previews a whole setup over the selection, which endContentPreview() brings
@@ -52,10 +55,18 @@ bool recallSetup(const Setup& setup);
 int previewSetup(const Setup& setup);
 bool contentApplying();      // Content is being read or resolved.
 const char* contentKeyLabel();
+// The note display: a degree's name in the tuning that is playing, and whether
+// that tuning has twelve equal steps, where chords have their usual names.
+void contentDegreeLabel(unsigned degree,char* out,unsigned size);
+bool contentTwelveEqual();
 unsigned contentKeyDegree();
 bool contentScaleLock();
 bool toggleContentScaleLock();
 bool adjustContentScale(int delta,bool lockRow);
+int contentTranspose();                 // Tuning steps.
+int contentMaxTranspose();              // How far it goes either way in this tuning.
+bool adjustContentTranspose(int delta); // Tuning steps; stops at the ends of its range.
+unsigned contentDivisions();            // Tuning steps to the octave, or whatever the tuning repeats at.
 unsigned contentColorMode();
 const char* contentColorModeName();
 bool adjustContentColorMode(int delta);

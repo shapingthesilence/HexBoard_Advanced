@@ -32,7 +32,8 @@ bool catalogBootRestore=false;
 enum class Recall : uint8_t { Select, Preview, Restore, RestoreStored, Timing };
 Recall catalogRecall=Recall::Select;
 SoundChoice selectedChoice;
-IdeaSounds ideaSounds;uint16_t catalogIdea=0; // The idea whose own sound is loading.
+IdeaSounds ideaSounds,profileSounds;uint16_t catalogIdea=0; // The idea whose own sound is loading.
+const IdeaSounds& ownSounds(uint16_t id){return id>=kProfileSounds?profileSounds:ideaSounds;}
 SoundChoice previewChoice; // What the held audition's last preview loaded.
 // What choosing that preview applies: what a selection of it would have.
 char previewName[24]={};MusicalSpi::Instrument previewEngine;uint32_t previewSignature=0;
@@ -66,10 +67,11 @@ LibraryBrowser::Page catalogNames;
 unsigned catalogCachedBase=PresetCatalog::kCapacity,catalogCachedMedium=kAnyMedium;
 struct CatalogDisk {
  static constexpr unsigned kSoundPath=40;
- File open(const char* p,const char* mode){return LittleFS.open(p,mode);}
- bool exists(const char* p){return LittleFS.exists(p);}bool remove(const char* p){return LittleFS.remove(p);}bool rename(const char* a,const char* b){return LittleFS.rename(a,b);}
+ File open(const char* p,const char* mode){return *mode=='w'?MainStorage::create(p):LittleFS.open(p,mode);}
+ bool exists(const char* p){return LittleFS.exists(p);}bool remove(const char* p){return MainStorage::remove(p);}bool rename(const char* a,const char* b){return MainStorage::rename(a,b);}
  bool ensure(unsigned id){
 #if defined(ARDUINO_ARCH_RP2040)
+  MainStorage::willWrite();
   char path[40];if(!LittleFS.exists("/preset-sounds")&&!LittleFS.mkdir("/preset-sounds"))return false;
   snprintf(path,sizeof(path),"/preset-sounds/%u",id/PresetCatalog::kPerEngine);if(!LittleFS.exists(path)&&!LittleFS.mkdir(path))return false;
   snprintf(path,sizeof(path),"/preset-sounds/%u/%u",id/PresetCatalog::kPerEngine,PresetCatalog::folder(id));if(!LittleFS.exists(path)&&!LittleFS.mkdir(path))return false;
@@ -128,8 +130,8 @@ int favoriteIndex(unsigned medium,unsigned slot,const PresetCatalog::Identity& i
 }
 bool saveFavorites(){
  favorites.magic=kFavoritesMagic;favorites.crc=favoritesCrc(favorites);if(!LittleFS.begin()){favoritesLoaded=false;return false;}
- LittleFS.remove(favoritesTmp);File f=LittleFS.open(favoritesTmp,"w");const bool ok=f&&f.write(reinterpret_cast<const uint8_t*>(&favorites),sizeof(favorites))==sizeof(favorites);f.close();
- if(!ok||!LittleFS.rename(favoritesTmp,favoritesPath)){LittleFS.remove(favoritesTmp);favoritesLoaded=false;return false;}return true;
+ MainStorage::remove(favoritesTmp);File f=MainStorage::create(favoritesTmp);const bool ok=f&&f.write(reinterpret_cast<const uint8_t*>(&favorites),sizeof(favorites))==sizeof(favorites);f.close();
+ if(!ok||!MainStorage::rename(favoritesTmp,favoritesPath)){MainStorage::remove(favoritesTmp);favoritesLoaded=false;return false;}return true;
 }
 bool favoriteRoom(unsigned medium,unsigned slot,const PresetLabel& label,const PresetCatalog::Identity& id){return !label.favorite||favoriteIndex(medium,slot,id)>=0||favorites.count<kPresetFavorites;}
 // After a sound is published or deleted, keep its entry in step with its label.
@@ -195,6 +197,9 @@ uint8_t checkCatalogAssets(AudioUpdateProtocol::TableCheck mode){
 }
 PresetCatalog::SoundHeader catalogHeader;
 File catalogFile;
+bool catalogExpected=false; // The player had the synth on when this job began.
+constexpr unsigned kRestoreRetries=2;
+unsigned catalogRetries=0;   // Of a restore whose table or attack did not check out.
 bool catalogResume=false,catalogSuccess=true,catalogLocalSample=false,catalogReplace=true;
 bool catalogWarmRecall=false,catalogEnginePrepared=false,catalogPcmReuse=false;
 // Where a job stands. Each step runs in bounded slices of servicePresetJob().
@@ -228,7 +233,7 @@ bool slotOccupied(unsigned slot){return catalogDirectory.folders[PresetCatalog::
 bool deleteCatalogSlot(unsigned medium,unsigned slot){
  if(medium==kCardMedium){unsigned n=0;uint32_t result=0;return remoteAt(slot,AudioUpdateProtocol::PresetDelete,0,nullptr,n,result);}
  char path[40],tmp[40],bak[40];catalogDisk.sound(slot,path,tmp,bak);
- return PresetCatalog::begin(catalogDisk,slot)&&(!LittleFS.exists(path)||LittleFS.remove(path))&&PresetCatalog::publish(catalogDisk,slot,catalogDirectory);
+ return PresetCatalog::begin(catalogDisk,slot)&&(!LittleFS.exists(path)||MainStorage::remove(path))&&PresetCatalog::publish(catalogDisk,slot,catalogDirectory);
 }
 // Reads a stored sound's prefix, then what more(read) asks for, and closes it.
 template<class More> bool readStored(unsigned medium,unsigned slot,PresetCatalog::SoundPrefix& prefix,More more){
@@ -253,7 +258,7 @@ void catalogClose(){if(catalogState.medium==kCardMedium){unsigned n=0;uint32_t r
 bool catalogRead(unsigned offset,uint8_t* bytes,unsigned n){
  TimingSlice timer(presetTiming.read);
  if(catalogState.medium==kCardMedium){uint32_t result=0;const unsigned wanted=n;return remote(20,offset,bytes,n,result)&&n==wanted;}
- if(catalogState.medium==kIdeaSound)return ideaSounds.read(catalogIdea,offset,bytes,n);
+ if(catalogState.medium==kIdeaSound)return ownSounds(catalogIdea).read(catalogIdea,offset,bytes,n);
  return catalogFile.seek(offset)&&catalogFile.read(bytes,n)==n;
 }
 bool catalogFromIdea(){return catalogState.medium==kIdeaSound;}
@@ -329,6 +334,9 @@ void catalogFinish(bool ok){
  // Existing held MIDI keys retain their normal outgoing MIDI ownership.
  presetInputBlocked=false;presetEditDeadline=0;
  if(catalogBootRestore){catalogBootRestore=false;if(!ok){auto response=ThresholdStrike::config();const bool recalled=loadStartup(response);if(recalled)ThresholdStrike::useSoundEngine(response.engine.kind);requestStart(recalled?selectedInstrument():MusicalSpi::Instrument::Physical);}}
+ // Refused, timed out or unreadable: start what is loaded rather than leave the player with silence.
+ if(!ok&&catalogExpected&&!running&&!pending())recovery.loadFailed(millis());
+ catalogExpected=false;
 }
 void catalogResumeSound(bool ok){
  catalogClose();catalogSuccess=ok;
@@ -375,13 +383,13 @@ void openCatalogChoice(){
 // Live sound <-> record. Loads and saves use these; a staged save also holds the
 // live sound here while another sound is written, then restores it.
 void captureRecord(SoundFile::Physical& r){
- modelState(r.values,r.routes);tiltState(r.tilt);modulationState(r.settings,r.modulation);controllerState(r.controllers);
+ modelState(r.values,r.routes);tiltState(r.tilt);modulationState(r.settings,r.modulation);r.matrix=physicalMatrix;controllerState(r.controllers);
  r.effects=fx;r.mono=monoConfig;r.velocity=ThresholdStrike::soundConfig();DeviceMenu::pendingPresetVelocity(r.velocity);
  r.sample=sampleInfo;r.sample.ready=false;if(!r.sample.enabled||r.values[21]>32767)r.sample={};
 }
 void restoreRecord(const SoundFile::Physical& r,bool velocity=true){
  clearKeys();instrument=MusicalSpi::Instrument::Physical;monoConfig=r.mono;fx=r.effects;
- memcpy(parameters,r.values,sizeof(parameters));memcpy(routes,r.routes,sizeof(routes));memcpy(tiltRoutes,r.tilt,sizeof(tiltRoutes));memcpy(modSettings,r.settings,sizeof(modSettings));memcpy(modRoutes,r.modulation,sizeof(modRoutes));memcpy(controllerRoutes,r.controllers,sizeof(controllerRoutes));
+ memcpy(parameters,r.values,sizeof(parameters));memcpy(routes,r.routes,sizeof(routes));memcpy(tiltRoutes,r.tilt,sizeof(tiltRoutes));physicalMatrix=r.matrix;memcpy(modSettings,r.settings,sizeof(modSettings));memcpy(modRoutes,r.modulation,sizeof(modRoutes));memcpy(controllerRoutes,r.controllers,sizeof(controllerRoutes));
  // A model switch while keys are held must not reconfigure the Hall engine.
  // The OLED's existing deferred-response path applies it after release.
  if(velocity)DeviceMenu::deferPresetVelocity(r.velocity);
@@ -496,8 +504,8 @@ bool rememberCatalog(SoundChoice choice){
  selected.crc=~StartupPatch::checksum(&selected,offsetof(StartupSelection,crc));
  StartupSelection previous;
  if(readStartupSelection(previous)&&previous.magic==selected.magic&&previous.medium==selected.medium&&previous.slot==selected.slot&&previous.id==selected.id)return true;
- LittleFS.remove(selectionTmp);File file=LittleFS.open(selectionTmp,"w");const bool ok=file&&file.write(reinterpret_cast<uint8_t*>(&selected),sizeof(selected))==sizeof(selected);file.close();
- if(!ok||!LittleFS.rename(selectionTmp,selectionPath)){LittleFS.remove(selectionTmp);return false;}return true;
+ MainStorage::remove(selectionTmp);File file=MainStorage::create(selectionTmp);const bool ok=file&&file.write(reinterpret_cast<uint8_t*>(&selected),sizeof(selected))==sizeof(selected);file.close();
+ if(!ok||!MainStorage::rename(selectionTmp,selectionPath)){MainStorage::remove(selectionTmp);return false;}return true;
 }
 // A save can use the existing same-slot relabel journal. Only a matching
 // published identity and label can repair the index after a restart.
@@ -505,10 +513,10 @@ const char* relabelPath(unsigned medium);
 bool favoriteJournal=false;
 void commitWrite(){
  unsigned n=0;uint32_t result=0;bool ok;
- if(catalogState.medium==kCardMedium)ok=remote(23,0,nullptr,n,result);else{catalogFile.close();ok=LittleFS.rename(catalogTmp,catalogPath)&&PresetCatalog::publish(catalogDisk,catalogState.slot,catalogDirectory);}
+ if(catalogState.medium==kCardMedium)ok=remote(23,0,nullptr,n,result);else{catalogFile.close();ok=MainStorage::rename(catalogTmp,catalogPath)&&PresetCatalog::publish(catalogDisk,catalogState.slot,catalogDirectory);}
  if(ok&&favoriteJournal){
   const unsigned slot=catalogState.slot,medium=catalogState.medium;
-  if(!syncFavorite(medium,slot,slot,&catalogSavingLabel,catalogIdentity.id)||!LittleFS.remove(relabelPath(medium))){
+  if(!syncFavorite(medium,slot,slot,&catalogSavingLabel,catalogIdentity.id)||!MainStorage::remove(relabelPath(medium))){
    catalogState.error=kFavoritePending;
    catalogCachedBase=PresetCatalog::kCapacity;catalogNames={}; // Force recovery on the next browse.
   }
@@ -544,10 +552,10 @@ bool beginRelabel(unsigned medium,RelabelIntent intent){
  constexpr const char* temporary="/preset-relabel.tmp";
  if(!LittleFS.begin()||LittleFS.exists(relabelPath(medium)))return false;
  intent.crc=relabelCrc(intent);
- auto file=LittleFS.open(temporary,"w");
+ auto file=MainStorage::create(temporary);
  const bool written=file&&file.write(reinterpret_cast<const uint8_t*>(&intent),sizeof(intent))==sizeof(intent);
  file.close();
- return written&&LittleFS.rename(temporary,relabelPath(medium));
+ return written&&MainStorage::rename(temporary,relabelPath(medium));
 }
 bool prepareFavoriteJournal(){
  const uint16_t slot=catalogState.slot;const unsigned medium=catalogState.medium;
@@ -571,7 +579,7 @@ bool completeRelabel(unsigned medium,const RelabelIntent& intent,const PresetLab
   if(slotOccupied(intent.from)&&!deleteCatalogSlot(medium,intent.from))return false;
   if(selectedChoice.matches({intent.from,uint8_t(medium),intent.id}))selectedChoice.slot=intent.to;
  }
- return LittleFS.remove(relabelPath(medium));
+ return MainStorage::remove(relabelPath(medium));
 }
 bool recoverRelabel(unsigned medium){
  if(!LittleFS.begin())return false;
@@ -592,10 +600,10 @@ bool recoverRelabel(unsigned medium){
  if(medium==kCardMedium){unsigned n=0;uint32_t result=0;if(!remoteAt(intent.from,AudioUpdateProtocol::PresetProbe,0,nullptr,n,result))return false;}
  else if(!PresetCatalog::recover(catalogDisk,catalogDirectory))return false;
  if(!readDirectory(medium,intent.to))return false;
- if(!slotOccupied(intent.to))return LittleFS.remove(path); // Copy was never published.
+ if(!slotOccupied(intent.to))return MainStorage::remove(path); // Copy was never published.
  PresetCatalog::SoundPrefix destination;
  if(!readStoredPreset(medium,intent.to,destination))return false;
- if(destination.label.crc!=intent.labelCrc||(intent.id&&destination.identity.id!=intent.id))return LittleFS.remove(path);
+ if(destination.label.crc!=intent.labelCrc||(intent.id&&destination.identity.id!=intent.id))return MainStorage::remove(path);
  return completeRelabel(medium,intent,destination.label);
 }
 void finishRelabel(bool ok){
@@ -629,7 +637,9 @@ static bool requestCatalog(unsigned action,unsigned slot,unsigned medium,const P
  }
  catalogRecall=recall;catalogReplace=replace;catalogStaged=action==kSaveStagedNew||action==kReplaceStaged;catalogState={};catalogState.phase=kPresetWorking;catalogState.action=action;catalogState.slot=slot;catalogState.medium=medium;
  catalogRequestedId=id;catalogIdentity={};catalogLookupFolder=0;
- catalogState.heapMin=0xffffffffu;catalogStarted=millis();catalogAt=0;catalogLocalSample=false;catalogPcmCrc=~0u;sampleReadyOnAudio=action!=kLoadPreset&&audioEngineResident&&sampleSync==~0u;catalogResume=running;presetWarmEngine=unsigned(instrument);presetWarmVoices=wavetableSelected()?residentVoices:heldLimit(instrument);
+ catalogState.heapMin=0xffffffffu;catalogStarted=millis();catalogAt=0;catalogLocalSample=false;catalogPcmCrc=~0u;sampleReadyOnAudio=action!=kLoadPreset&&audioEngineResident&&sampleSync==~0u;catalogResume=running;catalogRetries=0;
+ catalogExpected=recovery.expected(running,recall==Recall::Restore||recall==Recall::RestoreStored,audition.wasRunning);
+ presetWarmEngine=unsigned(instrument);presetWarmVoices=wavetableSelected()?residentVoices:heldLimit(instrument);
  presetInputBlocked=true;catalogWarmRecall=catalogEnginePrepared=false;catalogStep=CatalogStep::Open;
 #if defined(ARDUINO_ARCH_RP2040)
  if(action==kLoadPreset&&MusicalSpi::warmInstrument(instrument)&&playable()){
@@ -643,9 +653,11 @@ static bool requestCatalog(unsigned action,unsigned slot,unsigned medium,const P
  return true;
 }
 void setIdeaSounds(const IdeaSounds& source){ideaSounds=source;}
+void setProfileSounds(const IdeaSounds& source){profileSounds=source;}
 static bool requestIdeaSound(uint16_t idea,Recall recall){
  uint8_t engine=0;
- if(!ideaSounds.size||!ideaSounds.size(idea,engine)||!PresetCatalog::validEngine(engine))return false;
+ const auto& sounds=ownSounds(idea);
+ if(!sounds.size||!sounds.size(idea,engine)||!PresetCatalog::validEngine(engine))return false;
  // The slot only names the engine; the folder the menu shows keeps its rows.
  const uint32_t mask=catalogState.mask;
  if(!requestCatalog(kLoadPreset,PresetCatalog::group(engine)*PresetCatalog::kPerEngine,kIdeaSound,nullptr,true,recall))return false;
@@ -702,7 +714,7 @@ static bool beginAudition(){
  if(wavetableSelected()){
   stagedWavetable.reset(new(std::nothrow) WavetableSynth::Patch(wavetable));if(!stagedWavetable)return false;
  }
- captureRecord(stagedHeld);stagedInstrument=instrument;audition.held=true;audition.wasRunning=running;audition.sample=sampleInfo;audition.ji=DynamicTuning::sound();audition.storedJi=DynamicTuning::storedSound();
+ captureRecord(stagedHeld);stagedInstrument=instrument;audition.held=true;audition.wasRunning=running||faultStopped();audition.sample=sampleInfo;audition.ji=DynamicTuning::sound();audition.storedJi=DynamicTuning::storedSound();
  if(!DeviceMenu::pendingPresetPerformance(audition.performance))audition.performance=Performance::config();
  stagedFallback=fallbackActive()?assetFallback:AssetFallback{};
  if(instrument==MusicalSpi::Instrument::Physical&&
@@ -744,7 +756,7 @@ bool requestWavetableAssets(uint32_t table,unsigned attackDescriptor,uint32_t at
  pickedNames=assetNames();
  {AssetName a;if(tableCrc(next)!=pickedNames.tableCrc){pickedNames.tableCrc=tableCrc(next);pickedNames.table[0]=0;if(cachedAssetName(1,tableCrc(next),0,a))memcpy(pickedNames.table,a.name,sizeof(a.name));}
   if(WavetableSynth::attackCrc(next)!=pickedNames.attackCrc){pickedNames.attackCrc=WavetableSynth::attackCrc(next);pickedNames.attack[0]=0;if(cachedAssetName(2,WavetableSynth::attackCrc(next),next.parameters[AttackFrames],a))memcpy(pickedNames.attack,a.name,sizeof(a.name));}}
- captureRecord(stagedHeld);stagedInstrument=instrument;audition.held=true;audition.wasRunning=running;audition.sample=sampleInfo;audition.ji=DynamicTuning::sound();audition.storedJi=DynamicTuning::storedSound();
+ captureRecord(stagedHeld);stagedInstrument=instrument;audition.held=true;audition.wasRunning=running||faultStopped();audition.sample=sampleInfo;audition.ji=DynamicTuning::sound();audition.storedJi=DynamicTuning::storedSound();
  assetChange=true;
  if(!requestCatalog(kLoadPreset,PresetCatalog::group(kEngine)*PresetCatalog::kPerEngine,1,nullptr,true,Recall::Restore)){assetChange=false;releaseAudition();return false;}
  return true;
@@ -812,7 +824,7 @@ bool requestStagedPreset(bool replace,unsigned slot,unsigned medium,const Preset
 bool writeStagedPcm(unsigned offset,const int16_t* values,unsigned count){
  if(catalogStep!=CatalogStep::AwaitStagedPcm||!count||count>128||catalogPcmStart+offset*2!=catalogAt||catalogAt+count*2>catalogTotal)return false;
  uint8_t bytes[256];for(unsigned i=0;i<count;++i){bytes[i*2]=uint8_t(values[i]);bytes[i*2+1]=uint8_t(uint16_t(values[i])>>8);}
- unsigned n=count*2;uint32_t result=0;const bool ok=catalogState.medium==kCardMedium?remote(22,catalogAt,bytes,n,result):catalogFile.write(bytes,n)==n;
+ unsigned n=count*2;uint32_t result=0;const bool ok=catalogState.medium==kCardMedium?remote(22,catalogAt,bytes,n,result):(MainStorage::willWrite(),catalogFile.write(bytes,n)==n);
  if(!ok){catalogFinish(false);return false;}
  catalogPcmCrc=StartupPatch::checksum(bytes,count*2,catalogPcmCrc);catalogAt+=count*2;catalogState.progress=30+uint64_t(catalogAt)*60/catalogTotal;stagedUntil=millis()+30000;
  if(catalogAt==catalogTotal){if(~catalogPcmCrc!=catalogPhysical->sample.crc){catalogFinish(false);return false;}commitWrite();}
@@ -827,6 +839,8 @@ void cancelPresetJob(){
 }
 bool restorePresetReference(){
  const auto& sound=UserSettings::get().sound;
+ // The profile's own sound, if one was playing; its preset, if that cannot be read.
+ if(const uint8_t profile=UserSettings::get().profileSound;profile&&requestIdeaSound(uint16_t(kProfileSounds+profile-1),Recall::Select)){catalogBootRestore=true;return true;}
  SoundChoice choice;
  if(sound.medium==UserSettings::Sound::Flash||sound.medium==UserSettings::Sound::Card)choice={sound.slot,sound.medium,sound.id};
  else if(sound.medium==UserSettings::Sound::Unset){
@@ -870,20 +884,24 @@ void servicePresetJob(){
      const bool retain=audition.wasRunning&&catalogWarmRecall&&audioEngineResident&&residentEngine==WavetableSynth::kEngine;
 #if defined(ARDUINO_ARCH_RP2040) || defined(HEXBOARD_PRESET_TEST_SD)
      if(!AudioUpdate::checkWavetable(WavetableSynth::tableCrc(*stagedWavetable),retain?AudioUpdateProtocol::TableCheck::StageDurable:AudioUpdateProtocol::TableCheck::SelectDurable)){
+      if(catalogRetries<kRestoreRetries){++catalogRetries;return;} // The player's sound was just playing: one lost reply is no reason to drop it.
       catalogState.error=kTableUnavailable;catalogReject();return;
      }
 #endif
-     if(!SampleStorage::select(WavetableSynth::attackWords(*stagedWavetable),WavetableSynth::attackCrc(*stagedWavetable))){catalogState.error=kAttackUnavailable;catalogReject();return;}
+     if(!SampleStorage::select(WavetableSynth::attackWords(*stagedWavetable),WavetableSynth::attackCrc(*stagedWavetable))){
+      if(catalogRetries<kRestoreRetries){++catalogRetries;return;}
+      catalogState.error=kAttackUnavailable;catalogReject();return;
+     }
      wavetable=*stagedWavetable;
     }
     sampleInfo=audition.sample;sampleReceived=sampleInfo.length;sampleExpectedCrc=sampleInfo.crc;
     restoreRecord(stagedHeld,false);instrument=stagedInstrument;DynamicTuning::recall(audition.storedJi,audition.ji);
     sampleReadyOnAudio=false;
-    if(audition.wasRunning)catalogResumeSound(true);else catalogFinish(true);
+    if(audition.wasRunning)catalogResumeSound(true);else{cancelRecovery();catalogFinish(true);} // Off, as the player had it.
     return;
    }
    if(catalogFromIdea()){
-    uint8_t engine=0;catalogTotal=ideaSounds.size(catalogIdea,engine);
+    uint8_t engine=0;catalogTotal=ownSounds(catalogIdea).size(catalogIdea,engine);
     if(!catalogTotal||engine!=PresetCatalog::engine(catalogState.slot)||!allocateCatalogSound()){catalogReject();return;}
     catalogStep=CatalogStep::ReadHeader;return;
    }
@@ -930,7 +948,7 @@ void servicePresetJob(){
     catalogDisk.sound(catalogDest,catalogDestPath,catalogTmp,unused);
     if(!catalogFile||catalogTotal<sizeof(PresetLabel)||(catalogDest!=from&&LittleFS.exists(catalogDestPath))||
        !PresetCatalog::begin(catalogDisk,catalogDest)){catalogFinish(false);return;}
-    LittleFS.remove(catalogTmp);catalogOut=LittleFS.open(catalogTmp,"w");
+    MainStorage::remove(catalogTmp);catalogOut=MainStorage::create(catalogTmp);
     if(!catalogOut||catalogOut.write(reinterpret_cast<const uint8_t*>(&catalogSavingLabel),sizeof(PresetLabel))!=sizeof(PresetLabel)||
        catalogOut.write(reinterpret_cast<const uint8_t*>(&catalogIdentity),sizeof(catalogIdentity))!=sizeof(catalogIdentity)){catalogFinish(false);return;}
     catalogAt=PresetCatalog::prefixSize(old.label);catalogStep=CatalogStep::RelabelFlash;return;
@@ -941,7 +959,7 @@ void servicePresetJob(){
     if(slotOccupied(catalogState.slot)&&readStoredPreset(catalogState.medium,catalogState.slot,old))catalogIdentity=old.identity;
     StartupSelection selected;
     if(readStartupSelection(selected)&&!selected.id&&selected.medium==catalogState.medium&&selected.slot==catalogState.slot&&
-       !(catalogIdentity.id?rememberCatalog(catalogChoice()):LittleFS.remove(selectionPath))){catalogReject();return;}
+       !(catalogIdentity.id?rememberCatalog(catalogChoice()):MainStorage::remove(selectionPath))){catalogReject();return;}
     bool ok=deleteCatalogSlot(catalogState.medium,catalogState.slot);
     if(ok)ok=syncFavorite(catalogState.medium,catalogState.slot,catalogState.slot,nullptr,catalogIdentity.id);
     if(ok){
@@ -990,7 +1008,7 @@ void servicePresetJob(){
    // An unindexed destination may belong to newer firmware.
    const bool replacing=catalogReplace&&catalogState.action!=kSaveNewPreset&&catalogState.action!=kSaveStagedNew&&slotOccupied(catalogState.slot);
    if(catalogState.medium==kCardMedium){uint8_t replace=replacing;n=1;if(!remote(21,catalogTotal,&replace,n,result)){catalogReject();return;}}
-   else {if((!replacing&&LittleFS.exists(catalogPath))||!PresetCatalog::begin(catalogDisk,catalogState.slot)){catalogReject();return;}LittleFS.remove(catalogTmp);catalogFile=LittleFS.open(catalogTmp,"w");if(!catalogFile){catalogReject();return;}}
+   else {if((!replacing&&LittleFS.exists(catalogPath))||!PresetCatalog::begin(catalogDisk,catalogState.slot)){catalogReject();return;}MainStorage::remove(catalogTmp);catalogFile=MainStorage::create(catalogTmp);if(!catalogFile){catalogReject();return;}}
    catalogAt=0;catalogPcmStart=catalogPrefix+sizeof(catalogHeader)+catalogHeader.metadata;catalogStep=CatalogStep::Write;return;
   }
   if(catalogStep==CatalogStep::Write){
@@ -999,7 +1017,7 @@ void servicePresetJob(){
    const unsigned ends[]={sizeof(PresetLabel),catalogPrefix,catalogPrefix+unsigned(sizeof(catalogHeader)),catalogPcmStart,catalogTotal};
    const uint8_t* parts[]={reinterpret_cast<uint8_t*>(&catalogSavingLabel),reinterpret_cast<uint8_t*>(&catalogIdentity),reinterpret_cast<uint8_t*>(&catalogHeader),catalogBytes.get(),nullptr};
    for(unsigned i=0,left=n,at=catalogAt,out=0;i<5&&left;++i){const unsigned base=i?ends[i-1]:0;if(at>=ends[i])continue;const unsigned count=std::min(left,ends[i]-at);if(!parts[i]){const auto& sample=catalogPhysical->sample;if(!SampleStorage::read(sample.length,sample.crc,at-base,bytes+out,count)){catalogReject();return;}}else memcpy(bytes+out,parts[i]+at-base,count);left-=count;out+=count;at+=count;}
-   const unsigned sentBytes=n;uint32_t result=0;bool ok=catalogState.medium==kCardMedium?remote(22,catalogAt,bytes,n,result):catalogFile.write(bytes,n)==n;
+   const unsigned sentBytes=n;uint32_t result=0;bool ok=catalogState.medium==kCardMedium?remote(22,catalogAt,bytes,n,result):(MainStorage::willWrite(),catalogFile.write(bytes,n)==n);
    if(!ok){catalogReject();return;}catalogAt+=sentBytes;catalogState.progress=25+catalogAt*65/catalogTotal;
    if(catalogStaged&&catalogHeader.frames&&catalogAt==catalogPcmStart){catalogPcmCrc=~0u;catalogStep=CatalogStep::AwaitStagedPcm;stagedUntil=millis()+30000;return;} // Await streamed PCM.
    if(catalogAt==catalogTotal)commitWrite();return;
@@ -1131,9 +1149,9 @@ void servicePresetJob(){
   }
   if(catalogStep==CatalogStep::RelabelFlash){ // Flash relabel: copy the file behind its new label.
    uint8_t bytes[256];const unsigned n=std::min(256u,catalogTotal-catalogAt);
-   if(n){if(!catalogFile.seek(catalogAt)||catalogFile.read(bytes,n)!=n||catalogOut.write(bytes,n)!=n){catalogFinish(false);return;}catalogAt+=n;catalogState.progress=5+catalogAt*80/catalogTotal;return;}
+   if(n){MainStorage::willWrite();if(!catalogFile.seek(catalogAt)||catalogFile.read(bytes,n)!=n||catalogOut.write(bytes,n)!=n){catalogFinish(false);return;}catalogAt+=n;catalogState.progress=5+catalogAt*80/catalogTotal;return;}
    catalogFile.close();catalogOut.close();
-   finishRelabel(LittleFS.rename(catalogTmp,catalogDestPath)&&PresetCatalog::publish(catalogDisk,catalogDest,catalogDirectory));return;
+   finishRelabel(MainStorage::rename(catalogTmp,catalogDestPath)&&PresetCatalog::publish(catalogDisk,catalogDest,catalogDirectory));return;
   }
   if(catalogStep==CatalogStep::RelabelCard){ // SD relabel runs locally on audio; poll its bounded copy.
    uint8_t progress[1];unsigned n=0;uint32_t result=0;

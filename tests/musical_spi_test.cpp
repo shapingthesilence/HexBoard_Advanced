@@ -19,6 +19,12 @@ int main() {
     event.velocity=0;seal(frame);assert(!valid(frame));
     event.velocity=1;event.generation=0;seal(frame);assert(!valid(frame));
   }
+  { // A landing mark is valid on a pressure event and nowhere else.
+    MusicalSpi::Frame f;f.count=1;auto& e=f.events[0];e.kind=MusicalSpi::Pressure;e.id=3;e.generation=9;e.pressure=40000;
+    e.reserved=MusicalSpi::kLandingPressure;MusicalSpi::seal(f);assert(MusicalSpi::valid(f));
+    e.reserved=2;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));
+    e.reserved=MusicalSpi::kLandingPressure;e.kind=MusicalSpi::Retune;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));
+  }
   {
     MusicalSpi::Frame f;f.count=1;f.events[0].kind=MusicalSpi::Quiesce;
     f.events[0].id=unsigned(MusicalSpi::Instrument::Wavetable);
@@ -71,6 +77,10 @@ int main() {
      q.velocity=0;q.pressure=1;MusicalSpi::seal(shape);assert(!MusicalSpi::valid(shape));
      static_assert(MusicalSpi::kShapeFrames*MusicalSpi::kShapeSamples<=CatalogTransfer::kBytes,"A shape reply fits one catalog page");}
     // The pickers' attack picture: a built-in by shape alone, or the resident recording by CRC and descriptor.
+    {MusicalSpi::Frame f;f.count=1;auto& e=f.events[0];e.kind=MusicalSpi::MatrixWords;
+     e.id=MusicalSpi::kMatrixStart;MusicalSpi::seal(f);assert(MusicalSpi::valid(f));
+     ++e.id;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));
+     e.id=MusicalSpi::kMatrixStart+PhysicalMatrix::kWords;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));}
     {MusicalSpi::Frame shape;shape.count=1;auto& q=shape.events[0];q.kind=MusicalSpi::AttackShapeRequest;q.generation=9;
      for(unsigned id:{0u,1u,2u}){q.id=id;MusicalSpi::seal(shape);assert(MusicalSpi::valid(shape));}
      q.id=4;MusicalSpi::seal(shape);assert(!MusicalSpi::valid(shape));
@@ -167,6 +177,23 @@ int main() {
   {MusicalSpi::Frame f;f.count=1;f.events[0].kind=MusicalSpi::Metronome;f.events[0].velocity=90;MusicalSpi::seal(f);assert(MusicalSpi::valid(f));f.events[0].id=1;MusicalSpi::seal(f);assert(MusicalSpi::valid(f));f.events[0].id=2;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));}
 
   {
+    { // A note's landing pressure travels as a note does: it passes queued
+      // controls, keeps its place behind its note-on, survives a merge and
+      // does not wait for the control budget.
+      MusicalSpi::Queue q;MusicalSpi::Event e,out;
+      e.kind=MusicalSpi::Pressure;e.id=9;e.generation=4;e.pressure=100;assert(q.push(e)&&!q.transitions);
+      e={};e.kind=MusicalSpi::On;e.id=3;e.generation=5;assert(q.push(e));
+      e={};e.kind=MusicalSpi::Pressure;e.id=3;e.generation=5;assert(q.push(e)&&q.transitions==1);  // The zero behind a note-on.
+      e.pressure=40000;e.reserved=MusicalSpi::kLandingPressure;assert(q.push(e)&&q.count==3&&q.transitions==2);  // Merged into it.
+      e.pressure=42000;e.reserved=0;assert(q.push(e)&&q.count==3&&q.transitions==2);  // A later value keeps it a landing.
+      assert(q.popPriority(out)&&out.kind==MusicalSpi::On&&q.nextKind()==MusicalSpi::Pressure);
+      assert(q.popPriority(out)&&out.kind==MusicalSpi::Pressure&&out.id==3&&out.pressure==42000&&out.reserved==MusicalSpi::kLandingPressure&&!q.transitions);
+      assert(q.popPriority(out)&&out.id==9&&!q.count);
+      e={};e.kind=MusicalSpi::Pressure;e.generation=1;
+      for(unsigned i=0;i<MusicalSpi::kControlBudget;++i){e.id=uint16_t(20+i);e.pressure=1;assert(q.push(e));}
+      e.id=400;assert(!q.push(e));e.reserved=MusicalSpi::kLandingPressure;assert(q.push(e)&&q.transitions==1);
+      e={};e.kind=MusicalSpi::Off;e.id=400;e.generation=1;assert(q.push(e)&&q.transitions==1);  // Its note-off removes it.
+    }
     MusicalSpi::Queue q;MusicalSpi::Event e;e.kind=MusicalSpi::MonoConfig;e.id=2;assert(q.push(e));
     e.kind=MusicalSpi::On;e.id=1;e.generation=1;e.velocity=90;assert(q.push(e));
     e.kind=MusicalSpi::Legato;e.value=123;assert(q.push(e));e.value=456;assert(q.push(e));
@@ -279,6 +306,10 @@ int main() {
   assert(!MusicalSpi::leaseExpired(1000,1001)); // IRQ refreshed after now was read.
   assert(MusicalSpi::leaseExpired(1251,1000));
   assert(!MusicalSpi::leaseExpired(5,UINT32_MAX-5));
+  // Main warns audio of a flash write: a whole settings save fits the held lease.
+  assert(!MusicalSpi::leaseExpired(1000+kLeaseHoldMs,1000,kLeaseHoldMs)&&MusicalSpi::leaseExpired(1001+kLeaseHoldMs,1000,kLeaseHoldMs));
+  { Frame f;f.count=2;f.events[0].kind=LeaseHold;f.events[1].kind=On;f.events[1].id=1;f.events[1].generation=1;f.events[1].velocity=100;seal(f);assert(valid(f));
+    f.events[0].value=1;seal(f);assert(!valid(f));f.events[0].value=0;std::swap(f.events[0],f.events[1]);seal(f);assert(!valid(f)); }
   { // Configured sampler capacities must survive the actual musical reply frame.
     Frame f;f.count=1;auto& e=f.events[0];e.kind=SamplerProgress;e.pressure=6;e.id=6;e.value=40960;e.generation=40960;
     for(unsigned voices:{1u,2u,8u,12u,16u}){e.timestamp_us=2;e.velocity=voices;seal(f);assert(valid(f));}

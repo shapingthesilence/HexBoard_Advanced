@@ -29,6 +29,7 @@
 #include "menu_display.h"
 #include "sketchbook.h"
 #include "midi_output.h"
+#include "midi_in.h"
 #include "midi_jack_test.h"
 #include "dynamic_tuning.h"
 #include "user_settings.h"
@@ -78,6 +79,7 @@ uint32_t g_pressure_watch_frame = 0;
 // Developer override of the fixed sensor smoothing; not saved.
 uint32_t g_pressure_smoothing_us = kHallPressureSmoothingUs;
 uint16_t g_pressure_threshold16 = kHallPressureThreshold16;
+uint8_t g_pressure_landing_frames = kHallPressureLandingFrames;
 
 const char* modeName(StreamMode mode) {
   switch (mode) {
@@ -171,7 +173,7 @@ void printHelp() {
   Serial.println("  led pattern off|white|rainbow|blink|sweep|burst|random|scan");
   Serial.println("  led sample [brightness red green blue [pwm|pwm-full]] (renew led lease 10000)");
   Serial.println("  oled sample [normal|off|black|sparse|quarter|full|refresh [contrast 0-255]]");
-  Serial.println("  midi status|panic|on|off");
+  Serial.println("  midi status|in|panic|on|off");
   Serial.println("  midi jacktest send [count]|listen|status|stop  (factory test of the MIDI jacks)");
   Serial.println("  web status|stop|use tuning|layout|scale INDEX|save (explicit content setup save)");
   Serial.println("  strike status|reset  (alias)");
@@ -649,17 +651,23 @@ void dispatchVelocityCommand(char* subcommand, const char* command_name, char*& 
   // Developer tuning of the fixed sensor smoothing: live, not saved, and reset
   // to kHallPressureSmoothingUs / kHallPressureThreshold16 at restart.
   if (strcmp(subcommand, "pressure_smoothing") == 0) {
-    uint32_t time_us, threshold;
+    // An optional third value is the landing window in ms (0 = off).
+    uint32_t time_us, threshold, landing_ms = 0;
     if (!parseUnsigned(strtok_r(nullptr, " \t", &saveptr), kHallPressureSmoothingMaxUs, time_us) ||
-        !parseUnsigned(strtok_r(nullptr, " \t", &saveptr), kHallPressureThresholdMax16, threshold) ||
-        strtok_r(nullptr, " \t", &saveptr)) { out.println("error,pressure_smoothing"); return; }
+        !parseUnsigned(strtok_r(nullptr, " \t", &saveptr), kHallPressureThresholdMax16, threshold)) { out.println("error,pressure_smoothing"); return; }
+    const char* landing = strtok_r(nullptr, " \t", &saveptr);
+    if (landing && (!parseUnsigned(landing, kHallPressureLandingMaxFrames * kHallNominalFramePeriodUs / 1000u, landing_ms) ||
+        strtok_r(nullptr, " \t", &saveptr))) { out.println("error,pressure_smoothing"); return; }
+    if (landing) g_pressure_landing_frames = static_cast<uint8_t>((landing_ms * 1000u + kHallNominalFramePeriodUs / 2u) / kHallNominalFramePeriodUs);
     HallPressureSmoothing smoothing;
     smoothing.alpha_q16 = hallPressureSmoothingAlpha(time_us);
     smoothing.threshold16 = static_cast<uint16_t>(threshold);
+    smoothing.landing_frames = g_pressure_landing_frames;
     HallScannerRuntime::setPressureSmoothing(smoothing);
     g_pressure_smoothing_us = time_us; g_pressure_threshold16 = smoothing.threshold16;
     out.print("velocity,pressure_smoothing,"); out.print(time_us);
     out.print(","); out.print(threshold);
+    out.print(",landing_frames="); out.print(g_pressure_landing_frames);
     out.print(",alpha_q16="); out.println(smoothing.alpha_q16);
     return;
   }
@@ -995,6 +1003,7 @@ void dispatchMidiCommand(char* subcommand, char*& saveptr) {
     printJackTest();
     return;
   }
+  if (subcommand && strcmp(subcommand, "in") == 0) { MidiIn::printStatus(Serial); return; }
   if (!subcommand || strcmp(subcommand, "status") == 0) {
     MidiOutput::printStatus(Serial);
     const auto input=Joystick::inputStats();
@@ -1286,6 +1295,7 @@ void dispatchCharge(bool automatic,Stream& out) {
 
 void stopSynth(Stream& out) {
   SamplerLibrary::cancel();
+  SynthOutput::cancelRecovery();
   SynthOutput::stop();
   out.println("synth,state=off");
 }

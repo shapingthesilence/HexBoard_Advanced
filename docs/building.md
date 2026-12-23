@@ -40,7 +40,7 @@ processors always match.
 ## Install
 
 1. In HexBoard Sync, back up the sounds and settings you care about.
-2. On the HexBoard, choose **Settings → Firmware**. It restarts as a USB drive.
+2. On the HexBoard, choose **Setup → Firmware**. It restarts as a USB drive.
 3. Copy `HexBoard_Advanced.ino.uf2` onto the drive.
 4. Wait for the board to restart and for its display to finish updating the
    audio processor.
@@ -55,7 +55,8 @@ With the board running, you can also install from the command line on macOS:
 make upload-picotool PORT=/dev/cu.usbmodemXXXX
 ```
 
-To go back, install the official firmware file the same way.
+To go back, install the official firmware file from the
+[latest release](https://github.com/shapingthesilence/HexBoard_Advanced/releases/latest) the same way.
 
 ## If the firmware won't start
 

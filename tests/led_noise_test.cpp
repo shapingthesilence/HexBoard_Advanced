@@ -394,5 +394,19 @@ int main() {
   fake_millis+=LedPower::SourceLimit::kRiseMs;LedDiagnostics::service();
   assert(g_budget.source==1500&&LedDiagnostics::setPowerSample(0,0,0,0,true,true));
   LedDiagnostics::setPowerEnabled(false);
+  {
+    // The colour a key's light rests at, for naming the key on the screen:
+    // full strength whatever the scale dims, black for a dark key, and the
+    // sampler's colours while they show.
+    HexBoardContent::Color named[kLedCount];for(auto& c:named)c={0,255,255};
+    named[1]={1200,255,60};named[2]={2400,255,0};named[3]={0,0,255};
+    LedDiagnostics::clearSamplerColors();LedDiagnostics::setWebColors(named);
+    assert(LedDiagnostics::keyColor565(0)==0xf800&&LedDiagnostics::keyColor565(1)==0x07e0&&LedDiagnostics::keyColor565(2)==0&&LedDiagnostics::keyColor565(3)==0xffff&&LedDiagnostics::keyColor565(kLedCount)==0);
+    static uint8_t sampled[kLedCount*4]={};sampled[5*4]=10;sampled[5*4+1]=20;sampled[5*4+3]=1;sampled[6*4]=200;
+    LedDiagnostics::setSamplerColors(sampled);
+    assert(LedDiagnostics::keyColor565(5)==0x7fe0&&LedDiagnostics::keyColor565(6)==0&&LedDiagnostics::keyColor565(0)==0);
+    LedDiagnostics::clearSamplerColors();assert(LedDiagnostics::keyColor565(0)==0xf800);
+    LedDiagnostics::clearWebColors();assert(LedDiagnostics::keyColor565(0)==(10u<<11|45u<<5|31u));
+  }
   std::cout << "LED offset, temporal-noise, sampling, and power-timeout tests passed\n";
 }

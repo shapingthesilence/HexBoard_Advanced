@@ -11,7 +11,7 @@ struct Coefficients { float clearance = .18f, mass = .08f, gravity = 1, spring =
 struct State {
   float position = .18f, velocity = 0, lastString = 0, impact = 0;
   uint32_t collisions = 0, random = 1, dropCountdown = 0, impactCooldown = 0;
-  unsigned pulse = 0; bool touching = false;
+  float ringY = 0; uint8_t pulse = 0; bool touching = false;
 };
 struct Prepared {
   float dt, gravityStep, inverseMassStep, forcePerGap, forcePerDelta, impactPerGap;

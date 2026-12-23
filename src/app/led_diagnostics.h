@@ -56,6 +56,9 @@ void begin();
 // source-current limit apply uniformly to layout, sampler and pattern output.
 void setWebColors(const HexBoardContent::Color* colors, bool allowAnimation = true);
 void clearWebColors();
+// The colour a key's light rests at, as RGB565 at full strength, so the screen
+// can name a key in its own colour; 0 for a key that stays dark.
+uint16_t keyColor565(unsigned key);
 // Sampler RGB + presence per Hall key; preserves the web/layout palette.
 void setSamplerColors(const uint8_t* colors);
 void clearSamplerColors();
@@ -116,6 +119,7 @@ void setPowerLeaseMs(uint32_t ms);  // Test watchdog; zero disables the lease.
 void setBrightness(uint8_t brightness);
 void setPattern(Pattern pattern);
 void setAnimation(LedAnimation::Mode mode);
+void setIncomingLights(bool on); // MIDI In lights the keys: Glow, with Animation off.
 void setAnimationContrast(uint8_t contrast);
 Config config();
 bool webColorsActive();

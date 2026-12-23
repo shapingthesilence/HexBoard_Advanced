@@ -108,7 +108,7 @@ void testPressureAdmissionEquivalence() {
   assert(hallPressureSmoothingAlpha(kHallPressureSmoothingUs) == kHallPressureSmoothingAlphaQ16);
   assert(hallPressureSmoothingAlpha(0) == 65536 && hallPressureSmoothingAlpha(1) == 65536);
   assert(hallPressureSmoothingAlpha(10000) == 5599 && hallPressureSmoothingAlpha(100000) == 583);
-  HallScannerRuntime::setPressureSmoothing({65536, 384});
+  HallScannerRuntime::setPressureSmoothing({65536, 384, 0});
   latchVelocityControl();
   assert(g_pressure_alpha_q16 == 65536 && g_pressure_threshold16 == 384);
   for (auto mode : {HallPressureMode::Off, HallPressureMode::FullRange, HallPressureMode::Damper}) {
@@ -168,6 +168,55 @@ void testPressureAdmissionEquivalence() {
   latchVelocityControl();
 }
 
+// For its first 60 ms a hold reports the deepest point reached, without the
+// filter's delay, and its first value is the landing rather than the first
+// touch; then the filter takes over from there.
+void testPressureLanding() {
+  assert(g_pressure_landing_frames == kHallPressureLandingFrames);
+  g_velocity_config = HallVelocityConfig{};
+  g_velocity_config.pressure_mode = HallPressureMode::FullRange;
+  g_velocity_calibration.keys[0].firm_travel16 = 65535;
+  expectEmpty();
+  VelocityKeyProcessState key;
+  HallVelocityEvent event;
+  uint32_t time = 0, frame = 0;
+  auto step = [&](uint16_t travel) { time += 893; maybePublishPressure(0, key, 0, travel, time, ++frame); };
+  // Note-on before the damper, first touch, the landing, then a bounce.
+  step(0); step(0); step(1400); step(52000);
+  assert(!HallScannerRuntime::popVelocityEvent(event));
+  step(50000);  // No longer climbing: the landing goes out at once, whole.
+  assert(HallScannerRuntime::popVelocityEvent(event) && event.travel16 == 52000 && event.frame_id == 5);
+  for (unsigned n = 0; n < 20; ++n) step(30000);  // The bounce is not followed down.
+  assert(!HallScannerRuntime::popVelocityEvent(event) && hallPressureSmoothed16(key.smoothed_q16) == 52000);
+  step(56000);  // Deeper is followed at once,
+  assert(HallScannerRuntime::popVelocityEvent(event) && event.travel16 == 56000);
+  step(57000); step(58000);  // and again every third frame while the window is open.
+  assert(!HallScannerRuntime::popVelocityEvent(event));
+  step(59000);
+  assert(HallScannerRuntime::popVelocityEvent(event) && event.travel16 == 59000);
+  // After the window the filter eases down from the deepest point to the hold.
+  for (unsigned n = 0; n < kHallPressureLandingFrames; ++n) step(40000);
+  assert(!key.landing_frames);
+  uint16_t last = 59000; unsigned sent = 0;
+  while (HallScannerRuntime::popVelocityEvent(event)) { assert(event.travel16 < last && event.travel16 >= 40000); last = event.travel16; ++sent; }
+  assert(sent > 1 && last > 40000);
+  for (unsigned n = 0; n < 400; ++n) step(40000);
+  while (HallScannerRuntime::popVelocityEvent(event)) last = event.travel16;
+  assert(last - 40000 < kHallPressureThreshold16);
+
+  // A landing still climbing when the window ends is sent then.
+  clearPressureState(key);
+  for (unsigned n = 0; n <= kHallPressureLandingFrames; ++n) step(static_cast<uint16_t>(1000 + n * 400));
+  assert(HallScannerRuntime::popVelocityEvent(event) && event.travel16 == 1000 + kHallPressureLandingFrames * 400);
+  // A strike that never reaches the pressure range sends nothing.
+  clearPressureState(key);
+  g_velocity_config.pressure_mode = HallPressureMode::Damper;
+  for (unsigned n = 0; n < 200; ++n) step(0);
+  assert(!HallScannerRuntime::popVelocityEvent(event));
+  clearPressureState(key);
+  g_velocity_config = HallVelocityConfig{};
+}
+
 // The sensor filter runs every frame of a hold, starts from the first sample,
 // and leaves the curve, threshold and 8 ms gate to the smoothed value.
 void testPressureSmoothing() {
@@ -187,7 +236,7 @@ void testPressureSmoothing() {
   g_velocity_config = HallVelocityConfig{};
   g_velocity_config.pressure_mode = HallPressureMode::FullRange;
   g_velocity_calibration.keys[0].firm_travel16 = 65535;
-  HallScannerRuntime::setPressureSmoothing({6000, 0});
+  HallScannerRuntime::setPressureSmoothing({6000, 0, 0});
   latchVelocityControl();
   expectEmpty();
   assert(g_pressure_alpha_q16 == 6000 && g_pressure_threshold16 == 0);
@@ -212,11 +261,11 @@ void testPressureSmoothing() {
   while (HallScannerRuntime::popVelocityEvent(event)) sent = event.travel16;
   assert(sent == 50000 && hallPressureSmoothed16(key.smoothed_q16) == 50000 && key.pressure_input16 == 50000);
   // The threshold applies to smoothed linear pressure; equal values never repeat.
-  HallScannerRuntime::setPressureSmoothing({65536, 2000});
+  HallScannerRuntime::setPressureSmoothing({65536, 2000, 0});
   latchVelocityControl();
   time += 9000; maybePublishPressure(0, key, 0, 51000, time, 1); assert(!HallScannerRuntime::popVelocityEvent(event));
   time += 9000; maybePublishPressure(0, key, 0, 52000, time, 2); assert(HallScannerRuntime::popVelocityEvent(event) && event.travel16 == 52000);
-  HallScannerRuntime::setPressureSmoothing({65536, 0});
+  HallScannerRuntime::setPressureSmoothing({65536, 0, 0});
   latchVelocityControl();
   time += 9000; maybePublishPressure(0, key, 0, 52000, time, 3); assert(!HallScannerRuntime::popVelocityEvent(event));
   // Release clears the hold; the next starts fresh.
@@ -403,6 +452,7 @@ int main() {
   assert(pressure16FromTravel(1, 0, 48000) == 0);
 
   testPressureAdmissionEquivalence();
+  testPressureLanding();
   testPressureSmoothing();
   testCrossingArithmetic();
   testStartupTiming();

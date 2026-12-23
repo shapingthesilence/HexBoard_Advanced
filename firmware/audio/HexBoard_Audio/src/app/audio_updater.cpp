@@ -72,7 +72,7 @@ struct Incoming { MusicalSpi::Frame frame;uint32_t receivedUs=0; };
 Incoming musicIncoming[musicSlots];
 MusicalSpi::Frame musicReply;
 MusicalSpi::TimedQueue musicEvents;
-volatile uint32_t musicHead=0,musicTail=0,musicSequence=0,musicActivity=0;
+volatile uint32_t musicHead=0,musicTail=0,musicSequence=0,musicActivity=0,musicLeaseMs=MusicalSpi::kLeaseMs;
 volatile bool music=false,musicAwaitingAck=false;
 bool musicPending=false;volatile bool musicPlayable=false;
 volatile uint32_t musicWarmBlockUs=0;
@@ -189,6 +189,7 @@ void __not_in_flash_func(musicDmaIrq)(){
   if(!MusicalSpi::valid(frame)||frame.controlPeriodUs||frame.session!=musicSession||frame.sequence!=musicSequence+1||frame.fault){musicReply.fault=1;++musicMetrics.errors;}
   else {
     musicSequence=frame.sequence;incoming.receivedUs=started;++musicHead;musicActivity=millis();++musicMetrics.frames;
+    musicLeaseMs=frame.count&&frame.events[0].kind==MusicalSpi::LeaseHold?MusicalSpi::kLeaseHoldMs:MusicalSpi::kLeaseMs;
     if (musicReply.count && musicReply.events[musicReply.count-1].kind==MusicalSpi::Quiesced)
       handoff=musicReply.events[musicReply.count-1].velocity?Handoff::None:Handoff::Acknowledged;
   }
@@ -211,7 +212,7 @@ void collectMusic(){
         }
         ++musicCursor;continue;
       }
-      if (fadingForSwitch()) { ++musicCursor;continue; }
+      if (event.kind==MusicalSpi::LeaseHold || fadingForSwitch()) { ++musicCursor;continue; }
       if(event.kind==MusicalSpi::ChargeBudget){
         BatteryWake::authorize(event.value);
         if(event.id){AudioOutputTest::restoreListeningLevels(event.id);listeningWord=AudioOutputTest::listeningLevels();}
@@ -295,7 +296,7 @@ void process() {
     // setup. Publish the new DMA session only after its complete reply exists;
     // otherwise the falling-edge ISR can prefetch a partly reset SPI header.
     const uint32_t saved=save_and_disable_interrupts();
-    musicAwaitingAck=false;musicPlayable=false;musicWarmBlockUs=0;musicPending=false;musicActivity=millis();
+    musicAwaitingAck=false;musicPlayable=false;musicWarmBlockUs=0;musicPending=false;musicActivity=millis();musicLeaseMs=MusicalSpi::kLeaseMs;
     musicHead=musicTail=musicSequence=musicCursor=0;musicControlPeriodUs=5000;
     musicEvents={};musicMetrics={};dma_hw->ints1=1u<<rx;
     musicNoteProbe={};AudioOutputTest::armNoteProbe(0);
@@ -499,7 +500,7 @@ void service() {
   }
   // DMA IRQ can refresh activity between reading millis and activity. A
   // signed difference treats that newer timestamp as fresh, not wraparound.
-  if (music && MusicalSpi::leaseExpired(millis(),musicActivity)) {
+  if (music && MusicalSpi::leaseExpired(millis(),musicActivity,musicLeaseMs)) {
     gpio_put(kPinAudioIrq, false);
     leaveMusic();
     arm();

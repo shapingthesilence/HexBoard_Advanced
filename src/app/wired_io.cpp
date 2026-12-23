@@ -119,7 +119,7 @@ bool readLink(uint8_t& byte,uint32_t* receivedUs) {
   byte=captured.byte;if(receivedUs)*receivedUs=captured.time;return true;
 }
 void setLinkBaud(uint32_t baud){requestedBaud=baud;applyBaud();}
-bool readMidi(uint8_t& byte) { return midiRx.pop(byte); }
+bool __not_in_flash_func(readMidi)(uint8_t& byte) { return midiRx.pop(byte); }
 bool linkBusy() {applyBaud();return driving;}
 bool midiIdle(){return !(uart_get_hw(uart1)->fr&UART_UARTFR_BUSY_BITS);}
 unsigned midiAvailable() {return initialized?midiTx.available():0;}

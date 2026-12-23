@@ -23,7 +23,7 @@ jobs:
         with:
           repository: shapingthesilence/HexBoard
           # The development commit this firmware is tested with.
-          ref: 0590a0ab894c0b9353a2f34a9feee7026149c8f5
+          ref: a49ce309cb5c9240c6f25a98bce635792e846f1f
           path: HexBoard
           persist-credentials: false
       - uses: actions/setup-node@v4

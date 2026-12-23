@@ -8,7 +8,7 @@ constexpr unsigned kSlots=8,kRows=14,kParameters=4,kSources=7,kTargets=20;
 // ensemble (6) row 6, EQ (7) row 7 and bitcrusher (8) row 9. Row 8 holds what
 // every sound has whatever its rack contains: input gain, room size and the
 // tilt sources' polarity. Rows 10 and 11 continue the EQ and end with the
-// output gain; row 12 holds the shelves' Q, the bypass switches and Mod
+// output gain and Pressure's smoothing; row 12 holds the shelves' Q, the bypass switches and Mod
 // Spring's direction, and row 13 the rest of Mod Spring. Public source IDs
 // match Physical Strings: tilt X/Y, LFO 1, joystick modulation, expression,
 // Mod Spring and LFO 2.
@@ -53,6 +53,9 @@ constexpr float kGainUnityNormalized=float(kGainUnity)/65535.f;
 constexpr float gainOf(float normalized){return normalized==kGainUnityNormalized?1.f:4.f*normalized*normalized*normalized;}
 constexpr float inputGain(unsigned word){return gainOf(float(word)*(1.f/65535.f));}
 constexpr unsigned kOutputRow=kEqRow3,kOutputGain=2;
+// How slowly held pressure moves this sound (PressureStep::seconds): 0, which
+// every sound before it holds, is the quickest.
+constexpr unsigned kPressureRow=kEqRow3,kPressureSmoothing=3;
 // Tilt polarity: both ways around neutral, either way as a rise from zero, or
 // one side only.
 constexpr unsigned kTiltBipolar=0,kTiltEitherWay=1,kTiltPositive=2,kTiltNegative=3;

@@ -57,12 +57,12 @@ class Capture {
     starts_=tapeHead_=held_=0;
     memset(heldTones_,0,sizeof(heldTones_));
   }
-  bool on(uint32_t now,unsigned key,unsigned velocity,const uint16_t* pitches,unsigned tones){
+  bool on(uint32_t now,unsigned key,unsigned velocity,const uint16_t* pitches,unsigned tones,uint32_t gapMs=kGapMs){
     if(key>=kKeys||!tones)return false;
     if(tones>kTones)tones=kTones;
     ++heard_;
     if(heldTones_[key])off(now,key,0); // A repeated on closes the earlier note.
-    if(!held_&&(!starts_||elapsed(now,quietSince_)>=kGapMs))startPhrase(head_,now);
+    if(!held_&&(!starts_||elapsed(now,quietSince_)>=gapMs))startPhrase(head_,now);
     heldTones_[key]=uint8_t(tones);++held_;lastPressureAt_[key]=now;lastPressure_[key]=0;pressureSeen_[key]=false;
     auto& n=tape_[tapeHead_++%kTapeNotes];n=TapeNote{};n.on=now&kTimeMask;n.pitch=pitches[0];n.key=uint8_t(key);n.velocity=uint8_t(velocity&0x7f);n.open=1;
     lastEvent_=now;
@@ -410,10 +410,17 @@ constexpr uint8_t kSoundChoice=1; // flags: stored sound choice is valid
 // flags: no preset held the sound, so the idea carries its own copy after the
 // events. soundChoice then starts with the sound's patch signature.
 constexpr uint8_t kSoundPatch=2;
-constexpr unsigned kSoundBytes=6144; // Most that copy may take.
+constexpr unsigned kSoundBytes=6560; // Most that copy may take.
 constexpr uint8_t kSetupContent=1; // setupFlags: content IDs are valid
 // ji: Dynamic JI as the idea was played (formerly reserved; zero in older ideas).
 constexpr uint8_t kJiRecorded=1,kJiOn=2;
+// The signed transposition: its low seven bits in setupFlags above kSetupContent,
+// its high six in ji above kJiOn. Zero in older ideas.
+constexpr uint8_t transposeLow(int steps){return uint8_t((steps&0x7f)<<1);}
+constexpr uint8_t transposeHigh(int steps){return uint8_t(((steps>>7)&0x3f)<<2);}
+constexpr int setupTranspose(uint8_t setupFlags,uint8_t ji){const int v=(setupFlags>>1)|((ji>>2)<<7);return v>=4096?v-8192:v;}
+constexpr bool keepsTranspose(int v){return setupTranspose(uint8_t(transposeLow(v)|kSetupContent),uint8_t(transposeHigh(v)|kJiRecorded|kJiOn))==v;}
+static_assert(keepsTranspose(4095)&&keepsTranspose(-4095)&&keepsTranspose(-1)&&keepsTranspose(200)&&setupTranspose(kSetupContent,kJiRecorded|kJiOn)==0);
 struct Header {
   uint32_t magic=kMagic;uint16_t version=kVersion,headerBytes=0;
   uint16_t id=0,events=0;uint32_t durationMs=0,serial=0;

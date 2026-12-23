@@ -17,7 +17,7 @@ constexpr uint32_t kVersion=7;  // The header version these files carry.
 // The structures below are frozen as files hold them. These still match the
 // live ones; when one no longer does, copy the old one here.
 static_assert(sizeof(WavetableSynth::Patch)==940&&WavetableSynth::kParameters==158&&WavetableSynth::kRoutes==64&&WavetableSynth::kModifiers==16&&WavetableSynth::kMatrixCurves==4&&WavetableSynth::kModSettings==18,"Stored Wavetable patch");
-static_assert(sizeof(MusicalSpi::FxRack)==712&&SynthFx::kTargets==20&&SynthFx::kSources==7&&MusicalSpi::kPhysicalParameters==33&&MusicalSpi::kModSettings==158&&Arpeggio::kWords==56,"Stored rack and Physical Strings settings");
+static_assert(sizeof(MusicalSpi::FxRack)==712&&SynthFx::kTargets==20&&SynthFx::kSources==7&&MusicalSpi::kPhysicalParameters==33&&PhysicalPitch::kCoarse==158&&Arpeggio::kWords==56,"Stored rack and Physical Strings settings");
 static_assert(sizeof(SynthOutput::SampleState)==24&&sizeof(MonoSynth::Config)==4,"Stored sample and mono settings");
 // ThresholdStrike::Config as these files hold it, with the three-point pressure
 // curve it carried then. A sound recalls only its velocity engine now.
@@ -117,8 +117,8 @@ inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV18& old) {
 // route onto Pitch at the old Amount, and its response moves to the rack.
 // The routes onto Amount and Return have no counterpart and are dropped.
 constexpr unsigned kModSettingsV7=42;
-inline void upgradeModSettings(const uint16_t* old,uint16_t* next,MusicalSpi::FxRack& rack){
-  for(unsigned i=0;i<MusicalSpi::kModSettings;++i)next[i]=i<Modulators::kSettings?old[i]:MusicalSpi::defaultModSetting(i);
+template<size_t N> inline void upgradeModSettings(const uint16_t* old,uint16_t (&next)[N],MusicalSpi::FxRack& rack){
+  for(unsigned i=0;i<N;++i)next[i]=i<Modulators::kSettings?old[i]:MusicalSpi::defaultModSetting(i);
   const uint16_t amount=old[19];
   if(amount==PhysicalPitch::kNeutral)return;
   next[PhysicalPitch::kRoutes+PhysicalPitch::kSpringSource]=amount;
@@ -134,7 +134,7 @@ inline void upgradeModSettings(const uint16_t* old,uint16_t* next,MusicalSpi::Fx
 struct StartupRecord {
   uint16_t values[MusicalSpi::kPhysicalParameters];
   int32_t routes[MusicalSpi::kPhysicalParameters*3],tilt[MusicalSpi::kTiltRoutes];
-  uint16_t settings[MusicalSpi::kModSettings];
+  uint16_t settings[PhysicalPitch::kCoarse];
   int32_t modulation[MusicalSpi::kModRoutes];
   MusicalSpi::FxRack effects;
   SynthOutput::SampleState sample;
@@ -201,7 +201,7 @@ template<class Rack> struct MonoRecordV7 {ExtendedRecordV7<Rack> base;MonoSynth:
 // Those stored before LFO 2 reached the rack have the six-source rack too, and
 // those with one Physical LFO and envelope even fewer settings.
 constexpr unsigned kRangeGrowth=2*PhysicalPitch::kRangeWords;
-constexpr unsigned kSingleModGrowth=2*(MusicalSpi::kModSettings-MusicalSpi::kSingleModSettings);
+constexpr unsigned kSingleModGrowth=2*(PhysicalPitch::kCoarse-MusicalSpi::kSingleModSettings);
 constexpr unsigned kSingleModSize=sizeof(MonoStartupRecord)-kSingleModGrowth-kRackGrowth21;
 constexpr unsigned kMonoUnrangedSize=sizeof(MonoStartupRecord)-kRangeGrowth;
 constexpr unsigned kMonoRack21Size=kMonoUnrangedSize-kRackGrowth21;
@@ -236,9 +236,9 @@ template<class Rack> bool upgradeMonoFrom(MonoStartupRecord& record){
 void growSettings(MonoStartupRecord& record,unsigned stored,unsigned had){
  constexpr unsigned at=offsetof(MonoStartupRecord,base)+offsetof(ExtendedStartupRecord,base)+offsetof(EngineStartupRecord,physical)+offsetof(StartupRecord,settings);
  auto* bytes=reinterpret_cast<uint8_t*>(&record);
- memmove(bytes+at+2*MusicalSpi::kModSettings,bytes+at+2*had,stored-at-2*had);
+ memmove(bytes+at+2*PhysicalPitch::kCoarse,bytes+at+2*had,stored-at-2*had);
  auto& settings=record.base.base.physical.settings;
- for(unsigned i=had;i<MusicalSpi::kModSettings;++i)settings[i]=MusicalSpi::defaultModSetting(i);
+ for(unsigned i=had;i<PhysicalPitch::kCoarse;++i)settings[i]=MusicalSpi::defaultModSetting(i);
 }
 bool upgradeMono(MonoStartupRecord& record,unsigned stored){
  const unsigned growth=sizeof(MonoStartupRecord)-stored;
@@ -523,7 +523,8 @@ inline bool read(const uint8_t* bytes,unsigned size,SoundFile::Physical& s){
  if(!readPerformance(data,size,sizeof(MonoStartupRecord),{kSingleModSize,kMonoRack21Size,kMonoUnrangedSize},patchBytes,s.performance)||
     (patchBytes!=sizeof(MonoStartupRecord)&&!upgradeMono(work->sound,patchBytes)))return false;
  const auto& r=work->sound;const auto& p=r.base.base.physical;if(r.base.base.patch.engine!=2)return false;
- memcpy(s.values,p.values,sizeof(s.values));memcpy(s.routes,p.routes,sizeof(s.routes));memcpy(s.tilt,p.tilt,sizeof(s.tilt));memcpy(s.settings,p.settings,sizeof(s.settings));
+ memcpy(s.values,p.values,sizeof(s.values));memcpy(s.routes,p.routes,sizeof(s.routes));memcpy(s.tilt,p.tilt,sizeof(s.tilt));memcpy(s.settings,p.settings,sizeof(p.settings));
+ for(unsigned i=PhysicalPitch::kCoarse;i<MusicalSpi::kModSettings;++i)s.settings[i]=MusicalSpi::defaultModSetting(i);
  memcpy(s.modulation,p.modulation,sizeof(s.modulation));memcpy(s.controllers,r.base.controllers,sizeof(s.controllers));
  s.effects=p.effects;s.sample=p.sample;s.velocity=p.velocity.current();s.mono=r.mono;s.mono.poly=MonoSynth::PolyOff;return true;
 }

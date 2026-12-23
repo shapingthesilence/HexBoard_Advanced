@@ -7,6 +7,7 @@
 #include "board_bringup.h"
 #include "led_diagnostics.h"
 #include "midi_output.h"
+#include "midi_in.h"
 #include "synth_output.h"
 #include "sampler_library.h"
 #include "charging_policy.h"
@@ -42,6 +43,7 @@ bool startingLights = false, startingSound = false;
 uint32_t poweredAt = 0;
 BatteryPolicy::ChargeCap cap;
 BatteryPolicy::Monitor monitor;
+BatteryPolicy::DrainWatch drain;
 // The saver darkened lights the user had on; a USB return restores them.
 bool saverDimmed = false;
 Notice card = Notice::None;
@@ -103,6 +105,7 @@ void standby() {
   SamplerLibrary::cancel();
 #endif
   SynthOutput::cancelPresetJob();
+  SynthOutput::cancelRecovery();
   SynthOutput::stop();
   WebControl::restorePerformanceSettings();
   BoardBringup::resetAudio();
@@ -134,7 +137,8 @@ void serviceAutomaticCharge() {
   // to audio. No diagnostic transaction, delay or charger work in this callback.
   const auto now=millis();
   const bool capped=cap.update(BatteryStatus::cache.sample(now).percent,settings().chargeLimitPct(),now);
-  const unsigned desired=capped?0:chargeInputBudget();
+  // A battery fault stops charging until USB is unplugged.
+  const unsigned desired=capped||drain.active()?0:chargeInputBudget();
   const unsigned grant=LedPower::publishAutomatic(desired,now);
   AutomaticCharge::requestedGrant=AutomaticCharge::encode(grant);
 }
@@ -188,6 +192,22 @@ void serviceBattery(uint32_t now) {
     case BatteryPolicy::Event::None: break;
   }
 }
+// Runs in standby too: a board left charging is where this matters most.
+void serviceDrain(uint32_t now) {
+  // Wait out the brief H/H readings around attach and detach.
+  if (unattached && !onBattery(now)) return;
+  const auto battery = BatteryStatus::cache.sample(now);
+  const bool known = battery.rate != BatteryStatus::kRateUnknown;
+  const int rate = known ? BatteryStatus::rateTenthsPerHour(battery.rate) : 0;
+  const bool was = drain.active();
+  if (drain.update(!unattached, battery.percent, known, rate, battery.chargeKnown && battery.charging,
+                   AutomaticCharge::inputMa(AutomaticCharge::requestedGrant), now)) {
+    ++noticeSerial; noticeAt = now;
+    Serial.print("power,event=usb_drain_warning,battery_pct="); Serial.print(battery.percent);
+    Serial.print(",battery_rate_pct_per_hr_x10="); Serial.print(rate);
+    Serial.print(",charging="); Serial.print(battery.charging ? 1 : 0); Serial.println(",charging_stopped=1");
+  } else if (was && !drain.active()) Serial.println("power,event=usb_drain_end");
+}
 // USB pays the flash pause only in the edit window. Standby flushes any
 // remaining dirty settings before releasing the battery hold.
 void serviceSave(uint32_t now) {
@@ -204,6 +224,7 @@ void serviceSave(uint32_t now) {
 __attribute__((noinline)) void showDefaultLayout() {
   Sketchbook::setupChanged();
   MidiOutput::restoreDefaultLayout();
+  MidiIn::tuning(nullptr);
   HexBoardContent::Color colors[HexBoardHardware::kLedCount];
   for (unsigned key = 0; key < HexBoardHardware::kLedCount; ++key) {
     const auto note = HexBoardLayout::noteForKey(key);
@@ -220,6 +241,8 @@ void serviceStartup(uint32_t now) {
     if (UserSettings::get().lights) LedDiagnostics::powerOn(BatteryPolicy::kPowerOnLedMs);
     MidiOutput::setUsb(UserSettings::get().usbMidi);
     MidiOutput::setTrs(!UserSettings::get().trsMidiOff);
+    MidiOutput::configure(UserSettings::get().midi);
+    MidiIn::configure(UserSettings::get().midiIn);
     MidiOutput::setEnabled(true);
   }
   if (startingSound && !startingLights &&
@@ -233,18 +256,22 @@ void serviceStartup(uint32_t now) {
   }
 }
 }
-void begin() {
-  standbyScreenBlack = false;
-  // Keep the rail dark through the audio check and startup layout load.
-  LedDiagnostics::setPowerEnabled(false);
-  UserSettings::begin();
+void applyPreferences() {
   applySleep(millis());
   LedDiagnostics::setBrightness(UserSettings::get().brightness);
   LedDiagnostics::setAnimation(static_cast<LedAnimation::Mode>(UserSettings::get().animation));
   LedDiagnostics::setAnimationContrast(UserSettings::get().animationContrast);
   DynamicTuning::configure(UserSettings::get().dynamicJi);
   PerformanceControls::useForGlide(UserSettings::get().glidePedal);
+  PerformanceControls::configureStick(UserSettings::get().stick);
   DynamicTuning::useOwn(UserSettings::get().jiOwn,UserSettings::get().jiMine);
+}
+void begin() {
+  standbyScreenBlack = false;
+  // Keep the rail dark through the audio check and startup layout load.
+  LedDiagnostics::setPowerEnabled(false);
+  UserSettings::begin();
+  applyPreferences();
   bootStartPending = true;
   startingLights = startingSound = false;
   buttonPressed = digitalRead(HexBoardHardware::kPinPowerButton);
@@ -305,6 +332,7 @@ void service() {
       beginPowerOff(OffReason::Idle, now);
   }
   if (offReason == OffReason::None) { serviceStartup(now); serviceSave(now); }
+  serviceDrain(now); // First, so a fault withdraws this visit's charge grant.
   serviceAutomaticCharge();
 }
 void manualChargeOverride() { automaticCharging = false; AutomaticCharge::requestedGrant=0; }
@@ -330,12 +358,12 @@ void status(Stream& out) {
   out.print(",charge_limit_pct=");out.print(settings().chargeLimitPct());
   out.print(",charge_termination=");out.print(settings().chargeLimitPct()>=100?"hardware":"gauge");
   out.print(",charge_held=");out.print(cap.capped()?1:0);
-  {const auto battery=BatteryStatus::cache.sample(millis());out.print(",battery_pct=");out.print(battery.percent);
+  {const auto battery=BatteryStatus::cache.sample(millis());out.print(",battery_absent=");out.print(battery.absent?1:0);out.print(",battery_pct=");out.print(battery.percent);
    out.print(",battery_rate_pct_per_hr_x10=");if(battery.rate==BatteryStatus::kRateUnknown)out.print("unknown");else out.print(BatteryStatus::rateTenthsPerHour(battery.rate));}
   out.print(",saver_pct=");out.print(settings().saverPct());out.print(",saver_active=");out.print(monitor.saving()?1:0);
   out.print(",saver_lights_dimmed=");out.print(saverDimmed?1:0);
   out.print(",shutting_down=");out.print(offReason==OffReason::Depleted?1:0);out.print(",powering_off=");out.print(offReason!=OffReason::None?1:0);
-  out.print(",warning_pct=");out.print(BatteryPolicy::warningPct(settings().saverPct()));out.print(",warned=");out.print(monitor.warned()?1:0);
+  out.print(",warning_pct=");out.print(BatteryPolicy::warningPct(settings().saverPct()));out.print(",warned=");out.print(monitor.warned()?1:0);out.print(",usb_drain=");out.print(drain.active()?1:0);
   out.print(",settings_stored=");out.print(UserSettings::pending()?0:1);out.print(",settings_writes=");out.print(UserSettings::writes());
   out.print(",settings_max_us=");out.print(UserSettings::maxWriteUs());
   out.print(",charge_input_budget_ma=");out.print(AutomaticCharge::inputMa(AutomaticCharge::requestedGrant));
@@ -369,6 +397,7 @@ NoticeState notice() {
     return {Notice::PowerOff, noticeSerial, offAt, offLocked};
   if (unattached && button.holding() && millis() - button.heldSince() >= kPowerHoldShowMs)
     return {Notice::PowerHold, noticeSerial, button.heldSince() + kPowerHoldShowMs};
+  if (drain.active()) return {Notice::Drain, noticeSerial, noticeAt};
   const Notice kind = monitor.saving() ? Notice::Saver : card == Notice::Warning && monitor.warned() ? Notice::Warning : Notice::None;
   return {kind, noticeSerial, noticeAt};
 }

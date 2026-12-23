@@ -70,14 +70,22 @@ int main(){
 
   // The hexagon says what it is and how to leave: it has the quick menu's shape.
   {
-    bool title=false,exit=false;
-    for(unsigned i=0;i<art.labels;++i){title|=!std::strcmp(art.label[i].text,"Edit sound");exit|=!std::strcmp(art.label[i].text,"Hold: exit");}
-    assert(title&&exit);
+    bool title=false,homeHint=false,menu=false;
+    for(unsigned i=0;i<art.labels;++i){
+      const auto& l=art.label[i];
+      if(l.y<11)assert(l.x+std::strlen(l.text)*(l.flags&MenuDisplay::Art::Bold?7:6)<=MenuDisplay::kStatusX);
+      title|=!std::strcmp(l.text,"Edit sound");
+      homeHint|=!std::strcmp(l.text,"Hold: home")&&l.y==MenuDisplay::kFooterY;
+      menu|=!std::strcmp(l.text,"Menu");
+    }
+    assert(title&&homeHint&&menu);
+    assert(art.traces&&art.trace[art.traces-1].color==art.glyph[0].color);
   }
   // A held value lets go on a flick left and opens its motion on a flick
   // right when the stick travels out over several polls, as a hand moves it.
   {
     part(0);assert(page("Wave"));draw();assert(!std::strcmp(footerLeft(),"\x1b Back"));
+    assert(art.traces&&art.trace[art.traces-1].color==MenuDisplay::accent(scene.section));
     sweep(kFull,0);draw();assert(page("Wave")&&!std::strcmp(footerLeft(),"\x1b Done")); // One push holds the value and goes no deeper.
     sweep(-kFull,0);draw();assert(page("Wave")&&!std::strcmp(footerLeft(),"\x1b Back")); // Left lets go, and only that.
     sweep(kFull,0);sweep(kFull,0);assert(page("Control motion"));
@@ -95,7 +103,7 @@ int main(){
     for(unsigned i=0;i<6;++i){
       const uint8_t view=SoundEditor::view();
       part(i);assert(page(names[i])&&SoundEditor::view()!=view&&SoundEditor::move()==1);draw();
-      assert(!std::strcmp(scene.lines[0],names[i])&&!std::strcmp(scene.crumb,"Sound")&&!std::strcmp(footerLeft(),i==4?"":"\x1b Back"));
+      assert(!std::strcmp(scene.lines[0],names[i])&&!std::strcmp(scene.crumb,"Sound")&&!std::strcmp(footerLeft(),"\x1b Back"));
       left();assert(page("Hex")&&SoundEditor::move()==-1);
     }
     // The direction is low-passed: held toward Wave, a 30 ms slip toward Layers still opens Wave.
@@ -259,11 +267,30 @@ int main(){
     right();for(unsigned i=0;i<46;++i)down();assert(sound.patch.routes[1].depth==0);left();assert(sound.patch.routes[1].source==W::SourceCount&&m.source==W::SourceCount);
     home();
   }
+  // Scroll across the patch/rack boundary, including a sparse high slot.
+  {
+    reopen();
+    for(unsigned i=1;i<=10;++i)sound.patch.routes[i]={W::TiltX,W::Resonance,1000};
+    sound.patch.routes[W::kRoutes-1]={W::TiltY,W::Cutoff,2000};
+    sound.effects.routes[SynthFx::target(25)][3]=20000;
+    part(5);sound.fxReads=0;draw();assert(sound.fxReads==1);
+    assert(!std::strcmp(scene.values[10],"13 \x10"));
+    for(unsigned i=0;i<4;++i)down();right();
+    for(unsigned i=0;i<12;++i)down();
+    draw();
+    assert(scene.selected==10&&!std::strcmp(scene.lines[10],"Joy\x1a" "Ens width"));
+    assert(std::strstr(scene.lines[9],"Cutoff"));
+    home();
+  }
   // FX connections: bypass holds the depth in the session while the board gets
   // 0; their modifiers read only the global sources.
   {
     reopen();sound.effects.order[0]=SynthFx::kEnsemble;const unsigned t=unsigned(SynthFx::target(25));sound.effects.routes[t][3]=20000;
-    part(5);for(unsigned i=0;i<4;++i)down();right();assert(page("All motion"));draw();assert(!std::strcmp(scene.lines[2],"Joy\x1a" "Ens width"));
+    part(5);for(unsigned i=0;i<4;++i)down();right();assert(page("All motion"));
+    sound.fxReads=0;draw();
+    // Count once and walk visible rows once, plus depth and bypass reads.
+    assert(sound.fxReads<=6);
+    assert(!std::strcmp(scene.lines[2],"Joy\x1a" "Ens width"));
     down();click();assert(sound.effects.routes[t][3]==0);draw();assert(!std::strcmp(scene.lines[2],"Joy\x1a" "Ens width")&&!std::strcmp(scene.values[2],"+31% off"));
     click();assert(sound.effects.routes[t][3]==20000);
     right();right();assert(page("Connection"));down();right();assert(page("Scaled by"));draw();
@@ -287,11 +314,17 @@ int main(){
 
   // The FX rack: a click switches an effect, right opens it, its values can take the rack's sources.
   {
-    reopen();part(4);draw();assert(!std::strcmp(scene.lines[6],"Distortion")&&!(scene.toggleOn&(1u<<6))&&scene.rowColor[6]);
-    click();assert(sound.effects.order[0]==1&&!sound.effects.order[1]);draw();assert(scene.toggleOn&(1u<<6));
+    const auto clickHint=[](const char* hint){
+      assert(!std::strcmp(footerLeft(),"\x1b Back")&&!std::strcmp(footerRight(),"Open \x1a"));
+      for(unsigned i=0;i<art.labels;++i)if(art.label[i].y==MenuDisplay::kFooterY&&!std::strcmp(art.label[i].text,hint))return;
+      assert(false&&"Missing FX click action");
+    };
+    reopen();part(4);sound.fxReads=0;draw();assert(sound.fxReads==2);clickHint("Add");assert(!std::strcmp(scene.lines[6],"Distortion")&&!(scene.toggleOn&(1u<<6))&&scene.rowColor[6]);
+    click();assert(sound.effects.order[0]==1&&!sound.effects.order[1]);draw();clickHint("Off");assert(scene.toggleOn&(1u<<6));
     down();click();assert(sound.effects.order[1]==2);
+    sound.fxReads=0;draw();assert(sound.fxReads==2); // One view for the list, one for the picture.
     // Off keeps its place in the rack: it is bypassed.
-    up();click();assert(sound.effects.order[0]==1&&SynthFx::bypassed(sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass],1));draw();assert(!(scene.toggleOn&(1u<<6)));
+    up();click();assert(sound.effects.order[0]==1&&SynthFx::bypassed(sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass],1));draw();clickHint("On");assert(!(scene.toggleOn&(1u<<6)));
     click();assert(!SynthFx::bypassed(sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass],1));
     down();right();assert(page("Reverb"));draw();assert(!std::strcmp(scene.lines[6],"On")&&!std::strcmp(scene.lines[7],"Amount"));
     down();right();const uint16_t amount=sound.effects.values[1][0];up();assert(sound.effects.values[1][0]==amount+655);
@@ -303,6 +336,15 @@ int main(){
     // The rack's own gains are rows of the FX page.
     part(4);for(unsigned i=0;i<9;++i)down();draw();assert(!std::strcmp(scene.lines[scene.selected],"Output gain")&&!std::strcmp(scene.values[scene.selected],"0.0dB"));
     home();
+  }
+
+  // Rack-only edits, including changes from Sync, count just like patch words.
+  {
+    reopen();part(4);click();home();click();rest(150);draw();
+    assert(page("Sound")&&!std::strcmp(scene.lines[3],"Edited"));
+    down();right();rest(150);draw();assert(!sound.effects.order[0]&&!scene.lines[3][0]);
+    ++sound.effects.steps[1];rest(150);draw();assert(!std::strcmp(scene.lines[3],"Edited"));
+    --sound.effects.steps[1];rest(150);draw();assert(!scene.lines[3][0]);
   }
 
   // Undo steps back one gesture; the sound menu opens from the hexagon's centre.
@@ -330,7 +372,9 @@ int main(){
     for(unsigned i=0;i<3;++i)up();right();rest(200);assert(!std::memcmp(&sound.patch,&custom,sizeof(custom)));
     // Compare plays the sound as it was opened, and leaving the menu brings the edits back.
     left();part(2);right();down();down();left();home();const W::Patch edited=sound.patch;click();
-    right();rest(200);assert(sound.patch.parameters[W::Cutoff]==start.parameters[W::Cutoff]);draw();assert(!std::strcmp(scene.values[4],"As opened"));
+    draw();assert(!scene.crumb[0]&&!std::strcmp(scene.values[MenuDisplay::kFooter],"Original \x1a"));
+    right();draw();assert(!std::strcmp(scene.values[MenuDisplay::kFooter],"Edits \x1a"));
+    rest(200);assert(sound.patch.parameters[W::Cutoff]==start.parameters[W::Cutoff]);draw();assert(!std::strcmp(scene.values[4],"As opened"));
     left();rest(200);assert(page("Hex")&&!std::memcmp(&sound.patch,&edited,sizeof(edited)));
     // Save and Close hand back to the menu.
     click();for(unsigned i=0;i<3;++i)down();assert(right()==Result::Save);

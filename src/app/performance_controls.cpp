@@ -3,6 +3,7 @@
 #include "led_power.h"
 #include "synth_output.h"
 #include "midi_output.h"
+#include "note_sources.h"
 #include "../update/protocol.h"
 #include <Arduino.h>
 #include <algorithm>
@@ -13,7 +14,14 @@ namespace {
 PerformanceControls::State current;
 uint32_t pedalAt=0,at=0;
 bool havePedal=false,wasPlay=false,wasRunning=false;
-int16_t bend=0;
+int16_t bend=0,midiBend=0;
+StickJobs::Config stick;StickJobs::Flick flick;
+StickJobs::Job stepped=StickJobs::Unset;int stepDirection=0;
+// Where a job that follows the stick stands: left and right first, unless up and
+// down has it too and is pushed further.
+int following(StickJobs::Job job,int across,int upDown){
+ const int a=stick.across==job?across:0,b=stick.upDown==job?upDown:0;return std::abs(b)>std::abs(a)?b:a;
+}
 unsigned activityPedal=0;
 bool activityPedalValid=false;
 struct ExpressionFilter {
@@ -49,6 +57,12 @@ bool save(){
  Record old;if(MainStorage::read(path,&old,sizeof(old))&&!memcmp(&r,&old,sizeof(r))){current.stored=true;return true;}
  if(!MainStorage::publish(path,temporary,&r,sizeof(r)))return false;current.stored=true;return true;
 }
+void configureStick(const StickJobs::Config& config){
+ if(!config.valid())return;
+ if(config.across!=stick.across||config.upDown!=stick.upDown){current.armed=false;flick.reset();stepped=StickJobs::Unset;}
+ stick=config;
+}
+StickJobs::Job takeStep(int& direction){const auto job=stepped;direction=stepDirection;stepped=StickJobs::Unset;return job;}
 void acceptPedal(uint16_t tip,uint16_t ring){if(tip>4095||ring>4095)return;current.tip=tip;current.ring=ring;havePedal=true;pedalAt=millis();}
 void service(Joystick::Sample input,bool play){
  const uint32_t now=millis();if(now-at<AudioUpdateProtocol::kPerformanceInputPeriodMs)return;at=now;
@@ -85,14 +99,27 @@ void service(Joystick::Sample input,bool play){
  if(!play||!input.valid||!wasPlay)current.armed=false;
  const int x=int(input.x)-2048,y=int(input.y)-2048;
  if(play&&input.valid&&std::abs(x)<100&&std::abs(y)<100)current.armed=true;
- const int16_t nextBend=current.armed?axis(x):0;current.modulation=current.armed?axis(y):0;wasPlay=play&&input.valid;
+ // The stick reads down as positive; every job rises when it is pushed up.
+ const int across=current.armed?axis(x):0,upDown=current.armed?-axis(y):0;
+ int16_t nextBend=int16_t(following(StickJobs::Bend,across,upDown)*int(stick.bend)/StickJobs::kMaxBend);
+ current.modulation=int16_t(following(StickJobs::Modulation,across,upDown));wasPlay=play&&input.valid;
+ if(!current.armed){flick.reset();stepped=StickJobs::Unset;}
+ else if(const int way=flick.next(x,y,input.pressed)){
+  const uint8_t job=way==1||way==-1?stick.across:stick.upDown;
+  if(StickJobs::steps(job)){stepped=StickJobs::Job(job);stepDirection=way>0?1:-1;}
+ }
+ // A keyboard at MIDI In adds its own pedal, wheel and bend for the outputs it plays.
+ const auto& toSynth=NoteSources::controls[0];const auto& toMidi=NoteSources::controls[1];
+ const auto added=[](int own,int in){return int16_t(std::clamp(own+in,-32767,32767));};
+ const auto further=[](int16_t own,int16_t in){return std::abs(int(in))>std::abs(int(own))?in:own;}; // The stick goes below zero too.
+ midiBend=added(nextBend,toMidi.bend);nextBend=added(nextBend,toSynth.bend);
  const bool running=SynthOutput::active();if(nextBend!=bend||(running&&!wasRunning))SynthOutput::bend(2.f*nextBend/32767);bend=nextBend;wasRunning=running;
  // Before this visit's notes: a note struck with the pedal already down glides.
  SynthOutput::glidePedal(current.glide);
  // The pedal's type sets how audio reads the jack, so it goes even while glide has the pedal.
- SynthOutput::performanceControls(current.sustain,current.expression,current.modulation,wiring(),uint16_t(pedalStep*65535/127));
+ SynthOutput::performanceControls(current.sustain||toSynth.sustain,current.expression,further(current.modulation,toSynth.modulation),wiring(),toSynth.sustain?uint16_t(65535):uint16_t(pedalStep*65535/127));
 #if defined(ARDUINO_ARCH_RP2040)
- MidiOutput::performanceControls(current.sustain,current.expression,current.modulation,bend);
+ MidiOutput::performanceControls(current.sustain||toMidi.sustain,current.expression,further(current.modulation,toMidi.modulation),midiBend);
 #endif
 }
 }

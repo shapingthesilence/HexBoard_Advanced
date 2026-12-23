@@ -14,7 +14,11 @@
 (anonymous namespace)::block() -> code PhysicalModel::exciterDue(bool, bool)
 (anonymous namespace)::block() -> code PhysicalModel::renderTime(unsigned long)
 (anonymous namespace)::block() -> code __assert_func
-(anonymous namespace)::block() -> data unnamed flash literals (3)
+# Resonance compares and copies four 16-bit words once per block.
+# The six bank anchors are read only when the pole settings change.
+(anonymous namespace)::block() -> code memcmp
+(anonymous namespace)::block() -> code __wrap_memcpy
+(anonymous namespace)::block() -> data unnamed flash literals (4)
 (anonymous namespace)::fetch(void*, unsigned int, unsigned long, unsigned int, short*) -> code __wrap_memcpy
 (anonymous namespace)::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float) -> indirect blx (1 sites)
 (anonymous namespace)::renderCore(unsigned int) -> code memset
@@ -37,7 +41,9 @@
 (anonymous namespace)::targets(unsigned int, float) -> code __wrap_atanf
 (anonymous namespace)::targets(unsigned int, float) -> data StringImpact::hardPoints
 (anonymous namespace)::targets(unsigned int, float) -> data StringImpact::ringPoints
-(anonymous namespace)::targets(unsigned int, float) -> data unnamed flash literals (2)
+# Reset one 224-byte contact on a live change out of Tremolo/Reed/Jet/E-bow.
+(anonymous namespace)::targets(unsigned int, float) -> code memset
+(anonymous namespace)::targets(unsigned int, float) -> data unnamed flash literals (1)
 PhysicalModulation::advance(unsigned int, float, bool) -> code Modulators::curve(float, float)
 PhysicalModulation::advance(unsigned int, float, bool) -> code PhysicalModulation::any()
 PhysicalModulation::advance(unsigned int, float, bool) -> indirect tbb (3 sites)
@@ -165,24 +171,6 @@ fpow_1 -> code __wrap_log
 generic_restore_state -> code __wrap___aeabi_dadd
 generic_restore_state -> code generic_save_state
 llround -> code __wrap___aeabi_d2lz
-float (anonymous namespace)::renderCleanBow<false, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderCleanBow<false, false>(float*, unsigned int, bool, bool) -> data StringBow::friction
-float (anonymous namespace)::renderCleanBow<true, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderCleanBow<true, false>(float*, unsigned int, bool, bool) -> data StringBow::friction
-float (anonymous namespace)::renderNaturalBow<false, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderNaturalBow<true, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderSample<false, false>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
-float (anonymous namespace)::renderSample<false, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderSample<false, true>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
-float (anonymous namespace)::renderSample<false, true>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderSample<true, false>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
-float (anonymous namespace)::renderSample<true, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderSample<true, true>(float*, unsigned int, bool, bool) -> code __wrap_memcpy
-float (anonymous namespace)::renderSample<true, true>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderStrike<false, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderStrike<false, true>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderStrike<true, false>(float*, unsigned int, bool, bool) -> code memset
-float (anonymous namespace)::renderStrike<true, true>(float*, unsigned int, bool, bool) -> code memset
 sqrtf -> code __errno
 src_not_word_aligned -> code copy_less_than_4
 ufix642double -> code ufix2double
@@ -274,10 +262,20 @@ __wrap_powf -> code __wrap_atan2f
 # table is read when Drive, its character or the note changes.
 (anonymous namespace)::block() -> code PhysicalModel::anyAudible()
 (anonymous namespace)::block() -> data (anonymous namespace)::renderUpperStrings()
-(anonymous namespace)::physicalOutput(float*) -> code __wrap_memcpy
-(anonymous namespace)::targets(unsigned int, float) -> data StringDriveLevel::gains
+(anonymous namespace)::physicalOutput(float*, unsigned long&, unsigned long&) -> code __wrap_memcpy
 PhysicalModel::render(unsigned int, unsigned int, unsigned int) -> code (anonymous namespace)::updatePitchGesture(unsigned int)
 PhysicalModel::render(unsigned int, unsigned int, unsigned int) -> code memset
 SynthReverb::State::process(float*, unsigned int, float, float, float, float) [clone .constprop.0] -> code SynthReverb::retune(SynthReverb::Network*, float, float, bool, float&)
 SynthReverb::State::process(long*, long*, unsigned int, float, float, float, float, float) [clone .constprop.0] -> code SynthReverb::retune(SynthReverb::Network*, float, float, bool, float&)
 entry (anonymous namespace)::renderUpperStrings()
+
+# Fixed-size stack initialization of the modulation source snapshot.
+(anonymous namespace)::directControl(unsigned int) -> code memset
+(anonymous namespace)::levelGain(unsigned int) -> code memset
+(anonymous namespace)::pitchTarget(unsigned int) -> code memset
+(anonymous namespace)::renderCleanBow(float*, unsigned int, bool, bool) -> code memset
+(anonymous namespace)::renderCleanBow(float*, unsigned int, bool, bool) -> data StringBow::friction
+(anonymous namespace)::renderNaturalBow(float*, unsigned int, bool, bool) -> code memset
+(anonymous namespace)::renderSample(float*, unsigned int, bool, bool) -> code __wrap_memcpy
+(anonymous namespace)::renderSample(float*, unsigned int, bool, bool) -> code memset
+(anonymous namespace)::renderStrike(float*, unsigned int, bool, bool) -> code memset

@@ -166,7 +166,7 @@ int main(){
   assert(ThresholdStrike::setPressureCurve(threePoint(18000)));
   auto config=ThresholdStrike::config();config.pressure_mode=HallPressureMode::Damper;config.pressure_start_travel16=52000;config.pressure_full_end16=48000;config.pressure_damper_end16=60000;ThresholdStrike::configure(config);
   assert(ThresholdStrike::saveProfile(0));
-  {auto& stored=LittleFS.files["/hexboard-velprofile-1-v2.bin"];stored=releaseFile("velocity-profile.bin",stored);}
+  LittleFS.files["/hexboard-velprofile-1-v2.bin"]=releaseFile("velocity-profile.bin");
   g_note_on={};g_note_off={};
   assert(ThresholdStrike::loadProfile(0));
   assert(g_note_on.count==8&&g_note_off.count==8);

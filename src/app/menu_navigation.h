@@ -6,7 +6,7 @@
 namespace MenuNavigation {
 // Clockwise from the top; retain stable content/category IDs.
 constexpr uint8_t kQuickCategories[]={0,2,1,3,5,4};
-enum class Page : uint8_t { Performance, Quick, Content, Settings, Diagnostics, Lights, Midi, Expression, Arpeggiator, Calibration, JoystickCalibration, Pedal, Synth, Presets, SavePreset, ConfirmPreset, Metronome, PresetEngines, PresetFolders, ContentFolders, SamplerInstruments, SamplerFolders, PresetFavorites, PresetLibrary, PresetAll, PresetLibraryFolder, StickCheck, Power, Sketchbook, SketchIdea, SoundEdit, DynamicJi, RetuneMotion, PurityMotion, Glide };
+enum class Page : uint8_t { Performance, Quick, Content, Settings, Diagnostics, Lights, Midi, Expression, Arpeggiator, Calibration, JoystickCalibration, Pedal, Synth, Presets, SavePreset, ConfirmPreset, Metronome, PresetEngines, PresetFolders, ContentFolders, SamplerInstruments, SamplerFolders, PresetFavorites, PresetLibrary, PresetAll, PresetLibraryFolder, StickCheck, Power, Sketchbook, SketchIdea, SoundEdit, DynamicJi, RetuneMotion, PurityMotion, Glide, RestoreDefaults, Profiles, ProfileSlot, Stick, StickTry, MidiIn };
 // What a right flick does on a row: run it, flip it, or open its value to
 // change. The settings pages are a table (menu_rows.h), which supplies these;
 // tableRows is 0 for the lists and screens that are not in it.
@@ -16,6 +16,10 @@ Kind tableKind(Page page,unsigned row);
 // Sketchbook idea page rows.
 namespace IdeaRow {
 enum : uint8_t { Play, Loop, Sound, Recall, Delete, Count };
+}
+// Rows above the Scale list's items.
+namespace ScaleRow {
+enum : uint8_t { Transpose, Key, Lock, Count };
 }
 constexpr bool presetSubpage(Page p){return p==Page::PresetFavorites||p==Page::PresetAll||p==Page::PresetLibraryFolder;}
 // Keep: a double-click on Performance (Sketchbook). Click: a tap in the sound
@@ -35,26 +39,31 @@ class State {
   bool keeps=false;
   // Page change made by the last update(): +1 deeper, -1 back, 0 none or hold toggle.
   int8_t move=0;
-  // A click is shorter than kClickMs, so a hold abandoned part-way is not one.
+  // holdMs is the player's (Setup > Stick > Hold time). A click is shorter than
+  // kClickMs, and than a short hold by 50 ms, so a hold abandoned part-way is not one.
   static constexpr uint32_t kHoldMs=500,kClickMs=300,kDoubleClickMs=400;
+  uint16_t holdMs=kHoldMs;
+  uint32_t clickMs() const{return holdMs<kClickMs+50?holdMs-50:kClickMs;}
   // Quick-menu choices need half travel. At 10 ms input the spring return and
   // its overshoot cross the inner ring in a sample or two, in any direction.
   static constexpr int32_t kQuickSelectRadius=HexChoice::kRadius;
-  bool holding() const{return held_;}       // Button held since holdStart(); 500 ms toggles the menu.
+  bool holding() const{return held_;}       // Button held since holdStart(); holdMs toggles the menu.
   uint32_t holdStart() const{return pressedAt_;}
   static unsigned rowCount(Page page){
     if(const unsigned rows=tableRows(page))return rows;
     switch(page){case Page::PresetEngines:return 4;case Page::PresetFolders:case Page::Presets:case Page::SavePreset:return 32;case Page::SketchIdea:return IdeaRow::Count;default:return 1;}
   }
   static Kind kind(Page p,unsigned row,unsigned category=0){
-    // Tuning lists start with the Dynamic JI switch; Scale lists with Key and Scale Lock.
-    if(p==Page::Content||p==Page::ContentFolders)return category==2&&row==0?Kind::Switch:category==3&&row<2?(row?Kind::Switch:Kind::Value):Kind::Action;
+    // Tuning lists start with the Dynamic JI switch; Scale lists with Transpose, Key and Scale Lock.
+    if(p==Page::Content||p==Page::ContentFolders)return category==2&&row==0?Kind::Switch:category==3&&row<ScaleRow::Count?(row==ScaleRow::Lock?Kind::Switch:Kind::Value):Kind::Action;
     if(p==Page::SketchIdea)return row==IdeaRow::Loop?Kind::Switch:Kind::Action;
     return tableKind(p,row);
   }
   void wake(){editing=false;armed_=false;buttonReady_=false;held_=false;direction_=0;sector=-1;clickAt_=0;hex_.reset();}
   void requireCenter(){armed_=false;direction_=0;hex_.reset();}
   bool centred() const{return armed_;}       // Back at centre since the page was entered.
+  // How long the stick has been held one way.
+  uint32_t heldFor(uint32_t now) const{return direction_?now-directionAt_:0;}
   Action update(Input in,uint32_t now) {
     move=0;
     if(!in.valid) { armed_=false;buttonReady_=false;held_=false;direction_=0;sector=-1;return Action::None; }
@@ -62,10 +71,10 @@ class State {
     const int32_t dead=2048*deadzone/100;
     const bool centered=r<dead*dead;
     // A tap is a quick press and release; a click is a tap with the stick centred.
-    const bool tap=held_&&!in.pressed&&now-pressedAt_<kClickMs,click=tap&&centered;
+    const bool tap=held_&&!in.pressed&&now-pressedAt_<clickMs(),click=tap&&centered;
     if(!in.pressed) { buttonReady_=true;held_=false; }
     if(in.pressed&&buttonReady_&&!held_) {held_=true;pressedAt_=now;}
-    if(held_&&in.pressed&&now-pressedAt_>=kHoldMs) {
+    if(held_&&in.pressed&&now-pressedAt_>=holdMs) {
       // The same everywhere, the sound editor included: out to Performance, then the quick menu.
       move=page==Page::Performance||page==Page::Quick?0:-1;
       page=page==Page::Performance?Page::Quick:Page::Performance;
@@ -80,8 +89,9 @@ class State {
     }
     if(!armed_) {if(centered&&!in.pressed)armed_=true;return Action::None;}
     if(page==Page::SketchIdea&&click)return Action::Click;
-    // The sound editor reads the stick itself: only its clicks come from here.
-    if(page==Page::SoundEdit){direction_=0;return tap?Action::Click:Action::None;}
+    // The sound editor reads the stick itself, and trying the stick plays it:
+    // only their clicks come from here.
+    if(page==Page::SoundEdit||page==Page::StickTry){direction_=0;return tap?Action::Click:Action::None;}
     if(page==Page::Performance||(keeps&&card)){
       if(!card){direction_=0;return Action::None;}
       // A card opened mid-bend waits for the stick to centre before taking flicks.
@@ -122,7 +132,7 @@ class State {
     }
     if(dir==-2) {
       move=-1;
-      page=page==Page::RetuneMotion||page==Page::PurityMotion?Page::DynamicJi:page==Page::SketchIdea?Page::Sketchbook:page==Page::Sketchbook?(parent==Page::Performance?Page::Performance:Page::Quick):page==Page::PresetLibrary?Page::Synth:presetSubpage(page)?Page::PresetLibrary:page==Page::Synth?Page::Quick:page==Page::ConfirmPreset?Page::SavePreset:(page==Page::Presets||page==Page::SavePreset)?Page::PresetFolders:page==Page::SamplerInstruments?Page::SamplerFolders:(page==Page::PresetFolders||page==Page::SamplerFolders)?Page::PresetEngines:(page==Page::PresetEngines||page==Page::Metronome)?Page::Synth:page==Page::Content?Page::ContentFolders:(page==Page::Settings||page==Page::ContentFolders)?Page::Quick:parent;row=0;sector=-1;requireCenter();
+      page=page==Page::ProfileSlot?Page::Profiles:(page==Page::Profiles||page==Page::Stick)?Page::Settings:page==Page::MidiIn?Page::Midi:page==Page::RetuneMotion||page==Page::PurityMotion?Page::DynamicJi:page==Page::SketchIdea?Page::Sketchbook:page==Page::Sketchbook?(parent==Page::Performance?Page::Performance:Page::Quick):page==Page::PresetLibrary?Page::Synth:presetSubpage(page)?Page::PresetLibrary:page==Page::Synth?Page::Quick:page==Page::ConfirmPreset?Page::SavePreset:(page==Page::Presets||page==Page::SavePreset)?Page::PresetFolders:page==Page::SamplerInstruments?Page::SamplerFolders:(page==Page::PresetFolders||page==Page::SamplerFolders)?Page::PresetEngines:(page==Page::PresetEngines||page==Page::Metronome)?Page::Synth:page==Page::Content?Page::ContentFolders:(page==Page::Settings||page==Page::ContentFolders)?Page::Quick:parent;row=0;sector=-1;requireCenter();
     } else if(dir==2){const Kind k=kind(page,row,category);if(k==Kind::Switch)return Action::Toggle;if(k==Kind::Value){editing=true;return Action::None;}return Action::Select;}
     else {const unsigned count=(page==Page::Content||page==Page::ContentFolders||page==Page::SamplerInstruments||page==Page::SamplerFolders||page==Page::PresetFolders||page==Page::Presets||page==Page::SavePreset||presetSubpage(page)||page==Page::PresetLibrary||page==Page::Sketchbook)?contentRows:rowCount(page);if(dir>0){if(row+1<count)++row;}else if(row)--row;}
     return Action::None;

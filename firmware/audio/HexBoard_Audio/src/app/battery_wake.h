@@ -5,13 +5,15 @@
 namespace BatteryWake {
 constexpr uint32_t kCurrentSettleMs = 20;
 constexpr uint32_t kPulseMs = 500;
-constexpr uint32_t kRecoveryCooldownMs = 30000;
+// A protector does not always close on its first pulse, so they repeat. The gap
+// leaves BatteryMonitor time to tell a woken cell from charged capacitors.
+constexpr uint32_t kRecoveryCooldownMs = 15000;
 constexpr uint32_t kLeaseMs = 30000;
 bool active();
 bool automaticActive();
 bool recoveryPulsing();
 void authorize(unsigned mode);
-void automaticService(bool valid, uint16_t mv, bool gaugeMissing);
+void automaticService(bool valid, uint16_t mv, bool needsWake);
 void begin();
 void stop();
 void status(Stream& out);

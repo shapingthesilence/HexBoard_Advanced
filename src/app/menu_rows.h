@@ -7,10 +7,10 @@
 //
 // Lists of content, sounds and ideas, the sound editor and the calibration
 // screens draw themselves.
-namespace DeviceMenu { void beginFirmwareUpdate(uint32_t now); }
+namespace DeviceMenu { void beginFirmwareUpdate(uint32_t now);bool restoreDefaults(); }
 namespace {
 using MenuNavigation::Kind;using MenuNavigation::Page;
-// What a row shows beside its name: text, or a number with its unit and, when
+// What a row shows beside its name: text, or a number with its unit; and, when
 // low and high differ, where it stands on a meter.
 struct Shown { const char* text=nullptr;uint32_t number=0;const char* unit="";uint32_t at=0,low=0,high=0; };
 struct Row {
@@ -22,17 +22,25 @@ struct Row {
   void (*act)()=nullptr;              // Switch and Action: a right flick.
   void (*change)(int delta)=nullptr;  // Value: up or down while editing.
   Page opens=Page::Performance;       // Action without act: the page it opens.
+  bool (*offered)()=nullptr;          // Null: always there. A row that is not leaves no gap.
 };
 constexpr Row toggle(const char* name,bool (*on)(),void (*flip)()){return {name,Kind::Switch,"Toggle \x1a",nullptr,on,flip};}
 constexpr Row value(const char* name,Shown (*shows)(),void (*change)(int)){return {name,Kind::Value,"Edit \x1a",shows,nullptr,nullptr,change};}
+constexpr Row when(bool (*offered)(),Row row){row.offered=offered;return row;}
 constexpr Row action(const char* name,const char* verb,void (*act)(),Shown (*shows)()=nullptr){return {name,Kind::Action,verb,shows,nullptr,act};}
 constexpr Row opens(const char* name,Page page){return {name,Kind::Action,"Enter \x1a",nullptr,nullptr,nullptr,nullptr,page};}
 
 Shown number(uint32_t n,const char* unit=""){return {nullptr,n,unit};}
 Shown meter(uint32_t n,const char* unit,uint32_t low,uint32_t high){return {nullptr,n,unit,n,low,high};}
 Shown percent(uint32_t n,uint32_t low=0,uint32_t high=100){return meter(n,"%",low,high);}
-Shown tempo(){const auto v=Performance::config().values[Arpeggio::Bpm10];return {nullptr,uint32_t(v/10)," BPM",uint32_t(v),400,2400};}
 Shown formatted(const char* format,int n){static char text[24];snprintf(text,sizeof(text),format,n);return {text};}  // Drawn before the next.
+void say(const char* text){busyNotice=text;noticeUntil=millis()+1500;}
+// The tempo: the player's, or the clock's while an input sends the one to follow.
+Shown tempo(){
+  const auto source=MidiIn::clockSource();
+  if(source!=MidiIn::Ports)return formatted(source==MidiIn::Jack?"%d Jack":"%d USB",(Performance::status().bpm10+5)/10);
+  const auto v=Performance::config().values[Arpeggio::Bpm10];return {nullptr,uint32_t(v/10)," BPM",uint32_t(v),400,2400};
+}
 // One change to the player's saved settings, or to the settings a page edits.
 using Preferences = UserSettings::Values;
 template<class F> void editPower(F edit){auto v=PowerControl::settings();edit(v);PowerControl::setSettings(v);}
@@ -50,6 +58,12 @@ void changeArp(unsigned id,int delta,unsigned step,unsigned low,unsigned high){
   if(c.values[id]==was)return;
   if(Performance::configure(c))UserSettings::rememberArp(c);else refuse(millis(),true);
 }
+
+void changeTempo(int delta,unsigned step){if(MidiIn::clockSource()!=MidiIn::Ports)say("The clock sets it");else changeArp(Arpeggio::Bpm10,delta,step,400,2400);}
+template<class F> void editMidiIn(F edit){auto v=MidiIn::config();edit(v);MidiIn::configure(v);UserSettings::rememberMidiIn(v);}
+// Whose tempo the arpeggiator, metronome and synced effects keep: the player's, for every sound.
+const char* const clocks[]={"Auto","Jack","USB","Internal"};
+constexpr Row kClockRow=value("Clock",[]{return Shown{clocks[MidiIn::config().clock]};},[](int d){editMidiIn([&](auto& c){c.clock=uint8_t(adjust(c.clock,d,1,0,MidiIn::Config::Clocks-1));});});
 
 // ---- Synth ----
 // Right on Edit sound with nothing playing starts the stopped Wavetable sound,
@@ -80,17 +94,18 @@ constexpr Row kSynthRows[]={
     const bool fixed=ThresholdStrike::engineChoice().sound==VelocityEngine::Fixed,next=adjust(fixed?1u:0u,d,1,0,1)==1;
     if(next!=fixed)ThresholdStrike::useSoundEngine(next?VelocityEngine::Fixed:VelocityEngine::Threshold);}),
 };
-const char* presetJobNotice(){return presetNamesLoading(SynthOutput::presetJobState())?"Reading names...":presetNotice;}
+const char* presetJobNotice(){return presetNamesLoading(SynthOutput::presetJobState())?"Reading names...":*presetNotice?presetNotice:SynthOutput::offText();}
 
 constexpr Row kMetronomeRows[]={
   toggle("Enabled",[]{return Performance::metronome().enabled;},[]{
     auto c=Performance::metronome();c.enabled=!c.enabled;Performance::configureMetronome(c);
     if(c.enabled&&!SynthOutput::active()&&!SynthOutput::pending())SynthOutput::requestStart(SynthOutput::selectedInstrument());}),
-  value("Tempo",tempo,[](int d){changeArp(Arpeggio::Bpm10,d,10,400,2400);}),
+  value("Tempo",tempo,[](int d){changeTempo(d,10);}),
+  kClockRow,
   value("Beats / bar",[]{return meter(Performance::metronome().beats,"",1,12);},[](int d){editMetronome([&](auto& c){c.beats=adjust(c.beats,d,1,1,12);});}),
   value("Click level",[]{return percent(Performance::metronome().level,1);},[](int d){editMetronome([&](auto& c){c.level=adjust(c.level,d,5,1,100);});}),
 };
-void metronomeExtra(){if(Performance::metronome().enabled)numericValue(6,"Beat",Performance::metronomeBeat());}
+void metronomeExtra(){if(Performance::metronome().enabled)numericValue(7,"Beat",Performance::metronomeBeat());}
 
 const char* const arpModes[]={"Up","Down","Up/down","Played","Random","Chord"};
 const char* const arpSpeeds[]={"1/4","1/8","1/16","1/32","1/64","1/128"};
@@ -100,11 +115,10 @@ constexpr Row kArpeggiatorRows[]={
   value("Direction",[]{return Shown{arpModes[Performance::config().values[Arpeggio::Mode]]};},[](int d){changeArp(Arpeggio::Mode,d,1,0,5);}),
   value("Speed",[]{return Shown{arpSpeeds[Performance::config().values[Arpeggio::Division]]};},[](int d){changeArp(Arpeggio::Division,d,1,0,5);}),
   value("Note length",[]{return percent(Performance::config().values[Arpeggio::Gate],5);},[](int d){changeArp(Arpeggio::Gate,d,5,5,100);}),
-  value("Tempo",tempo,[](int d){changeArp(Arpeggio::Bpm10,d,50,400,2400);}),
-  value("Clock",[]{return Shown{Performance::config().values[Arpeggio::Clock]?"USB MIDI":"Internal"};},[](int d){changeArp(Arpeggio::Clock,d,1,0,1);}),
+  value("Tempo",tempo,[](int d){changeTempo(d,50);}),
+  kClockRow,
 };
 
-void say(const char* text){busyNotice=text;noticeUntil=millis()+1500;}
 bool savedInSync(){return SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Sampler;}  // The board saves no sampler instruments; Sync does.
 
 // ---- Glide ----
@@ -154,15 +168,22 @@ void glideExtra(){
 
 // ---- Settings ----
 constexpr Row kSettingsRows[]={
+  opens("Profiles",Page::Profiles),
   opens("Power",Page::Power),
   opens("MIDI",Page::Midi),
   opens("Expression",Page::Expression),
   opens("Pedal setup",Page::Pedal),
+  opens("Stick",Page::Stick),
   toggle("Turn screen",[]{return !UserSettings::get().upright;},[]{UserSettings::set(&Preferences::upright,!UserSettings::get().upright);}),
-  value("Stick dead zone",[]{return percent(navigation.deadzone,3,40);},[](int d){navigation.deadzone=adjust(navigation.deadzone,d,1,3,40);rememberJoystick();}),
-  action("Calibrate joystick","Start \x1a",[]{if(!DeviceMenu::calibrateJoystick())refuse(millis(),true);}),
+  // What Performance shows for the notes being played.
+  value("Note display",[]{return Shown{NoteDisplay::kModeNames[UserSettings::get().noteDisplay%NoteDisplay::kModes]};},[](int d){UserSettings::set(&Preferences::noteDisplay,uint8_t(adjust(UserSettings::get().noteDisplay,d,1,0,NoteDisplay::kModes-1)));}),
+  // How long the keys rest before the next note starts a new Sketchbook idea.
+  value("Split sketches",[]{const unsigned at=UserSettings::get().sketchGap;static char text[8];snprintf(text,sizeof(text),"%u.%u s",at/2,at%2*5);
+      return Shown{text,0,"",at,UserSettings::kMinSketchGap,UserSettings::kMaxSketchGap};},
+    [](int d){UserSettings::set(&Preferences::sketchGap,uint8_t(adjust(UserSettings::get().sketchGap,d,1,UserSettings::kMinSketchGap,UserSettings::kMaxSketchGap)));}),
   action("Calibrate keys","Start \x1a",[]{if(!DeviceMenu::calibrate())refuse(millis(),true);}),
   action("Save settings now","Save \x1a",[]{if(!WebControl::saveSettings())refuse(millis());}),
+  opens("Restore defaults",Page::RestoreDefaults),
   opens("Scanner diagnostics",Page::Diagnostics),
   // Restarts into the USB bootloader.
   action("Firmware","Update \x1a",[]{if(updateVisible||DeviceCalibration::active())refuse(millis());else DeviceMenu::beginFirmwareUpdate(millis());},[]{return Shown{kFirmwareVersion};}),
@@ -170,6 +191,87 @@ constexpr Row kSettingsRows[]={
   // serial number. HexBoard Setup files the board and its order under it.
   action("Serial no.","",[]{},[]{static char text[10];const char* id=rp2040.getChipID();snprintf(text,sizeof(text),"%.4s-%.4s",id,id+4);return Shown{text};}),
 };
+
+// ---- Stick ----
+// What the stick does on Performance, a job for each of its two directions,
+// under a picture of what the four pushes do now.
+template<class F> void editStick(F edit){auto c=UserSettings::get().stick;edit(c);UserSettings::rememberStick(c);PerformanceControls::configureStick(UserSettings::get().stick);}
+uint8_t nextJob(uint8_t job,int d){return uint8_t(adjust(job,d,1,StickJobs::Off,StickJobs::kJobs-1));}
+constexpr Row kStickRows[]={
+  value("Left/right",[]{return Shown{StickJobs::kNames[UserSettings::get().stick.across].name};},[](int d){editStick([&](auto& c){c.across=nextJob(c.across,d);});}),
+  value("Up/down",[]{return Shown{StickJobs::kNames[UserSettings::get().stick.upDown].name};},[](int d){editStick([&](auto& c){c.upDown=nextJob(c.upDown,d);});}),
+  value("Bend range",[]{const unsigned at=UserSettings::get().stick.bend;static char text[8];static const char* const parts[]={"",".25",".5",".75"};
+      snprintf(text,sizeof(text),"%u%s st",at/4,parts[at%4]);return Shown{text,0,"",at,1,StickJobs::kMaxBend};},
+    [](int d){editStick([&](auto& c){c.bend=uint8_t(adjust(c.bend,d,1,1,StickJobs::kMaxBend));});}),
+  action("Try it","Start \x1a",[]{navigation.page=Page::StickTry;navigation.requireCenter();}),
+  // How long the button is held to open the menu, or to leave it for Performance.
+  value("Hold time",[]{const unsigned at=UserSettings::get().stickHold,hundredths=at*UserSettings::kStickHoldStepMs/10;static char text[8];snprintf(text,sizeof(text),"%u.%02u s",hundredths/100,hundredths%100);
+      return Shown{text,0,"",at,UserSettings::kMinStickHold,UserSettings::kMaxStickHold};},
+    [](int d){UserSettings::set(&Preferences::stickHold,uint8_t(adjust(UserSettings::get().stickHold,d,1,UserSettings::kMinStickHold,UserSettings::kMaxStickHold)));navigation.holdMs=UserSettings::stickHoldMs();}),
+  value("Menu dead zone",[]{return percent(navigation.deadzone,3,40);},[](int d){navigation.deadzone=adjust(navigation.deadzone,d,1,3,40);rememberJoystick();}),
+  action("Calibrate joystick","Start \x1a",[]{if(!DeviceMenu::calibrateJoystick())refuse(millis(),true);}),
+};
+void stickExtra(){
+  const auto& c=UserSettings::get().stick;
+  if(c.across!=StickJobs::Modulation&&c.upDown!=StickJobs::Modulation){textLine(8,"No stick modulation");scene.rowColor[8]=0x8410;scene.centerMask|=1u<<8;}
+  clearArt();stickPushes(64,101,11,9,0,0);
+  auto& art=editorArt;art.box[art.boxes++]={64,104,3,0,0x8410,MenuDisplay::Art::Disc,0};
+}
+
+// ---- Profiles ----
+// Eight places, then what to do with the one chosen. The rows of the first are
+// named by what they hold.
+uint8_t profileSlot=0;
+enum class ProfileAsk : uint8_t { None, Save, Clear };
+ProfileAsk profileAsk=ProfileAsk::None;  // Waiting for a second flick; another row forgets it.
+Shown sure(ProfileAsk what){return Shown{profileAsk==what?"Sure? \x1a":""};}
+void openProfile(){profileSlot=uint8_t(navigation.row);navigation.page=Page::ProfileSlot;navigation.row=0;navigation.requireCenter();}
+constexpr Row kProfilePlace=action("Profile","Open \x1a",openProfile);
+constexpr Row kProfilesRows[]={kProfilePlace,kProfilePlace,kProfilePlace,kProfilePlace,kProfilePlace,kProfilePlace,kProfilePlace,kProfilePlace};
+static_assert(std::size(kProfilesRows)==Profiles::kCount&&Profiles::kCount<=MenuDisplay::kVisibleOptions,"A row for each profile, all in view");
+const char* profileLabel(unsigned row){
+  static char text[3+Profiles::kNameBytes];const auto& i=Profiles::info(row);
+  snprintf(text,sizeof(text),"%u %s",(row+1)%10,i.used?i.name:"Empty");return text;
+}
+int profileMarked(){return int(Profiles::current())-1;}
+// Nothing here changes a profile but Save here and Clear.
+bool profileFree(){if(presetAvailable(false)&&!Profiles::loading())return true;refuse(millis());return false;}
+constexpr Row kProfileSlotRows[]={
+  action("Load","Load \x1a",[]{if(!profileFree())return;const char* refused=Profiles::load(profileSlot);if(*refused)say(refused);}),
+  action("Save here","Save \x1a",[]{
+    if(!profileFree())return;
+    if(Profiles::info(profileSlot).used&&profileAsk!=ProfileAsk::Save){profileAsk=ProfileAsk::Save;return;}
+    profileAsk=ProfileAsk::None;const char* refused=Profiles::save(profileSlot);say(*refused?refused:"Profile saved");},[]{return sure(ProfileAsk::Save);}),
+  action("Clear","Clear \x1a",[]{
+    if(!profileFree())return;
+    if(!Profiles::info(profileSlot).used){say("Nothing saved here");return;}
+    if(profileAsk!=ProfileAsk::Clear){profileAsk=ProfileAsk::Clear;return;}
+    profileAsk=ProfileAsk::None;const char* refused=Profiles::clear(profileSlot);say(*refused?refused:"Profile cleared");},[]{return sure(ProfileAsk::Clear);}),
+};
+void profileSlotExtra(){
+  const auto& i=Profiles::info(profileSlot);
+  numberLine(0,"Profile ",profileSlot+1);
+  if(!i.used){textLine(5,"Save here to keep how");textLine(6,"the board plays now.");return;}
+  scene.rowColor[5]=MenuDisplay::accent(scene.section);
+  const char* const kept[]={i.name,i.sound,i.tuning,i.layout,i.scale};
+  for(unsigned k=0;k<std::size(kept);++k)textLine(5+k,kept[k]);
+}
+const char* profileNotice(){
+  if(Profiles::loading())return "Loading profile...";
+  if(const char* ended=Profiles::takeNotice();*ended)say(ended);
+  return "";
+}
+
+// Asks first, and starts on the way out.
+void leaveRestore();
+constexpr Row kRestoreRows[]={
+  action("Keep my settings","Back \x1a",[]{leaveRestore();}),
+  action("Restore defaults","Restore \x1a",[]{if(DeviceMenu::restoreDefaults())leaveRestore();else refuse(millis(),true);}),
+};
+void restoreExtra(){
+  textLine(4,"Resets Setup, lights,");textLine(5,"pedal, arpeggiator,");textLine(6,"tuning and layout.");
+  textLine(8,"Keeps calibration,");textLine(9,"sounds, sketches and");textLine(10,"profiles.");
+}
 
 // These save on their own.
 constexpr Row kPowerRows[]={
@@ -186,8 +288,8 @@ void powerExtra(){
   using MenuDisplay::kFooter;
   const auto battery=BatteryStatus::cache.sample(millis());const auto power=PowerControl::notice();
   scene.power=MenuDisplay::kPowerGauge;scene.saverLevel=uint8_t(PowerControl::settings().saverPct());
-  scene.powerFlags=uint8_t((scene.charging?MenuDisplay::kPowerCharging:0)|(PowerControl::chargeHeld()?MenuDisplay::kPowerHeld:0)|
-    (power.kind==PowerControl::Notice::Saver?MenuDisplay::kPowerSaving:0)|(PowerControl::batteryPowered()?MenuDisplay::kPowerBattery:0));
+  scene.powerFlags|=uint8_t((scene.charging?MenuDisplay::kPowerCharging:0)|(PowerControl::chargeHeld()?MenuDisplay::kPowerHeld:0)|
+    (power.kind==PowerControl::Notice::Saver?MenuDisplay::kPowerSaving:0)|(PowerControl::batteryPowered()?MenuDisplay::kPowerBattery:0)); // Beside every page's fault and no-battery marks.
   scene.chargeRate=battery.rate==BatteryStatus::kRateUnknown?int16_t(-32768):int16_t(BatteryStatus::rateTenthsPerHour(battery.rate));
   char value[13],label[22];
   // A rate is named only while the cell is being charged or drained: the
@@ -216,10 +318,41 @@ void powerExtra(){
   if(!PowerControl::settingsStored()){textLine(kFooter-1,"Settings pending");scene.rowColor[kFooter-1]=0x8410;scene.centerMask|=uint16_t(1u<<(kFooter-1));}
 }
 
+// For the synth that listens: how it is sent notes that need a pitch of their own.
+template<class F> void editMidi(F edit){auto c=MidiOutput::config();edit(c);MidiOutput::configure(c);UserSettings::rememberMidi(c);}
+const char* const mpeModes[]={"Auto","On","Off"};
+const char* const aftertouches[]={"Auto","Channel","Poly","Off"};
 constexpr Row kMidiRows[]={
   toggle("USB MIDI",MidiOutput::usb,[]{setPreferredUsbMidi(!MidiOutput::usb());}),
   toggle("TRS MIDI",MidiOutput::trs,[]{setPreferredTrsMidi(!MidiOutput::trs());}),
-  action("All notes off","Send \x1a",[]{MidiOutput::panic();}),
+  value("MPE",[]{return Shown{mpeModes[MidiOutput::config().mpe]};},[](int d){editMidi([&](auto& c){c.mpe=uint8_t(adjust(c.mpe,d,1,0,MidiOutput::Config::MpeModes-1));});}),
+  value("Bend range",[]{const unsigned at=MidiOutput::config().bendRange;auto shown=formatted("+/-%d",int(at));shown.at=at;shown.low=1;shown.high=MidiOutput::Config::kMaxBend;return shown;},
+    [](int d){editMidi([&](auto& c){c.bendRange=uint8_t(adjust(c.bendRange,d,1,1,MidiOutput::Config::kMaxBend));});}),
+  // Shown as the channels themselves: a receiver asks for them, or for how many.
+  value("Note channels",[]{const unsigned count=MidiOutput::config().channels;auto shown=count>1?formatted("2-%d",int(count+1)):Shown{"2"};shown.at=count;shown.low=1;shown.high=MidiOutput::Config::kMaxChannels;return shown;},
+    [](int d){editMidi([&](auto& c){c.channels=uint8_t(adjust(c.channels,d,1,1,MidiOutput::Config::kMaxChannels));});}),
+  value("Aftertouch",[]{return Shown{aftertouches[MidiOutput::config().aftertouch]};},[](int d){editMidi([&](auto& c){c.aftertouch=uint8_t(adjust(c.aftertouch,d,1,0,MidiOutput::Config::Aftertouches-1));});}),
+  // Inside MIDI: leaving it returns here, and leaving MIDI still returns to Setup.
+  action("MIDI In","Open \x1a",[]{navigation.page=Page::MidiIn;navigation.row=0;navigation.requireCenter();}),
+  // And the settings above again, for a synth turned on after the board.
+  action("All notes off","Send \x1a",[]{MidiOutput::panic();MidiOutput::announceSetup();}),
+};
+
+// ---- MIDI In ----
+const char* const inputUses[]={"Off","Lights","Synth","Retune out","Synth + out"};
+template<MidiIn::Port P> constexpr Row inputRow(const char* name){
+  return value(name,[]{return Shown{inputUses[MidiIn::config().input[P].use]};},[](int d){editMidiIn([&](auto& c){auto& use=c.input[P].use;use=uint8_t(adjust(use,d,1,0,MidiIn::Config::Uses-1));});});
+}
+template<MidiIn::Port P> constexpr Row inputChannelRow(const char* name){
+  return when([]{return MidiIn::config().input[P].use!=MidiIn::Config::Off;},
+    value(name,[]{const unsigned at=MidiIn::config().input[P].channel;return at?number(at):Shown{"All"};},[](int d){editMidiIn([&](auto& c){auto& at=c.input[P].channel;at=uint8_t(adjust(at,d,1,0,16));});}));
+}
+constexpr Row kMidiInRows[]={
+  inputRow<MidiIn::Jack>("Jack"),
+  inputChannelRow<MidiIn::Jack>("Jack channel"),
+  inputRow<MidiIn::Usb>("USB"),
+  inputChannelRow<MidiIn::Usb>("USB channel"),
+  value("Tuning",[]{return Shown{MidiIn::config().tuning==MidiIn::Config::EveryStep?"Every step":"Nearest"};},[](int d){editMidiIn([&](auto& c){c.tuning=d>0?MidiIn::Config::EveryStep:MidiIn::Config::Nearest;});}),
 };
 
 constexpr Row kExpressionRows[]={
@@ -322,9 +455,11 @@ struct ListPage {
   const Row* rows;uint8_t count;
   void (*extra)()=nullptr;              // Draws what is not a row.
   const char* (*notice)()=nullptr;      // Takes the footer while it has text.
+  const char* (*label)(unsigned row)=nullptr;  // Names the rows, in place of their own.
+  int (*marked)()=nullptr;              // The row in use, or -1.
 };
-template<size_t N> constexpr ListPage listPage(Page page,const char* title,int crumb,const Row (&rows)[N],void (*extra)()=nullptr,const char* (*notice)()=nullptr){
-  return {page,title,int8_t(crumb),rows,uint8_t(N),extra,notice};
+template<size_t N> constexpr ListPage listPage(Page page,const char* title,int crumb,const Row (&rows)[N],void (*extra)()=nullptr,const char* (*notice)()=nullptr,const char* (*label)(unsigned)=nullptr,int (*marked)()=nullptr){
+  return {page,title,int8_t(crumb),rows,uint8_t(N),extra,notice,label,marked};
 }
 constexpr ListPage kPages[]={
   listPage(Page::Synth,"Synth",-1,kSynthRows,nullptr,presetJobNotice),
@@ -332,8 +467,13 @@ constexpr ListPage kPages[]={
   listPage(Page::Arpeggiator,"Arpeggiator",0,kArpeggiatorRows),
   listPage(Page::Glide,"Glide",0,kGlideRows,glideExtra),
   listPage(Page::Settings,"Settings",-1,kSettingsRows),
+  listPage(Page::Stick,"Stick",5,kStickRows,stickExtra),
+  listPage(Page::Profiles,"Profiles",5,kProfilesRows,nullptr,profileNotice,profileLabel,profileMarked),
+  listPage(Page::ProfileSlot,"Profile",5,kProfileSlotRows,profileSlotExtra,profileNotice),
+  listPage(Page::RestoreDefaults,"Restore defaults?",5,kRestoreRows,restoreExtra),
   listPage(Page::Power,"Power",5,kPowerRows,powerExtra),
   listPage(Page::Midi,"MIDI",5,kMidiRows),
+  listPage(Page::MidiIn,"MIDI In",5,kMidiInRows),
   listPage(Page::Expression,"Expression",5,kExpressionRows),
   listPage(Page::Pedal,"Pedal setup",5,kPedalRows,pedalExtra,[]{return pedalNotice;}),
   listPage(Page::Lights,"Lights & Colors",-1,kLightsRows),
@@ -342,26 +482,37 @@ constexpr ListPage kPages[]={
   listPage(Page::PurityMotion,"Purity motion",2,kJiRoutes<DynamicTuning::PurityTarget>,purityExtra),
 };
 const ListPage* listPage(Page page){for(const auto& p:kPages)if(p.page==page)return &p;return nullptr;}
-const Row& currentRow(const ListPage& page){return page.rows[std::min<unsigned>(navigation.row,page.count-1)];}
+bool offered(const Row& row){return !row.offered||row.offered();}
+unsigned rowsOffered(const ListPage& page){unsigned n=0;for(unsigned i=0;i<page.count;++i)n+=offered(page.rows[i]);return n;}
+// The row at a place on the page, counting only those it offers; the last past the end.
+const Row& rowAt(const ListPage& page,unsigned place){
+  const Row* last=page.rows;
+  for(unsigned i=0;i<page.count;++i)if(offered(page.rows[i])){last=&page.rows[i];if(!place--)break;}
+  return *last;
+}
+const Row& currentRow(const ListPage& page){return rowAt(page,navigation.row);}
 
 // Rows the menu returns to by name.
 constexpr bool sameName(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
 template<size_t N> constexpr unsigned rowNamed(const Row (&rows)[N],const char* name){unsigned i=0;while(i<N&&!sameName(rows[i].name,name))++i;return i;}
-constexpr unsigned kEditSoundRow=rowNamed(kSynthRows,"Edit sound"),kCalibrateStickRow=rowNamed(kSettingsRows,"Calibrate joystick"),kCalibrateKeysRow=rowNamed(kSettingsRows,"Calibrate keys"),
-  kRetuneMotionRow=rowNamed(kDynamicJiRows,"Retune motion"),kPurityMotionRow=rowNamed(kDynamicJiRows,"Purity motion");
-static_assert(kEditSoundRow<std::size(kSynthRows)&&kCalibrateStickRow<std::size(kSettingsRows)&&kCalibrateKeysRow<std::size(kSettingsRows)&&
+constexpr unsigned kEditSoundRow=rowNamed(kSynthRows,"Edit sound"),kCalibrateStickRow=rowNamed(kStickRows,"Calibrate joystick"),kTryStickRow=rowNamed(kStickRows,"Try it"),kCalibrateKeysRow=rowNamed(kSettingsRows,"Calibrate keys"),kRestoreRow=rowNamed(kSettingsRows,"Restore defaults"),
+  kMidiInRow=rowNamed(kMidiRows,"MIDI In"),kRetuneMotionRow=rowNamed(kDynamicJiRows,"Retune motion"),kPurityMotionRow=rowNamed(kDynamicJiRows,"Purity motion");
+static_assert(kMidiInRow<std::size(kMidiRows)&&kEditSoundRow<std::size(kSynthRows)&&kCalibrateStickRow<std::size(kStickRows)&&kTryStickRow<std::size(kStickRows)&&kCalibrateKeysRow<std::size(kSettingsRows)&&kRestoreRow<std::size(kSettingsRows)&&
               kRetuneMotionRow<std::size(kDynamicJiRows)&&kPurityMotionRow<std::size(kDynamicJiRows),"A row the menu returns to was renamed");
+
+void leaveRestore(){navigation.page=Page::Settings;navigation.row=kRestoreRow;navigation.requireCenter();}
 
 void drawListPage(const ListPage& page){
   textLine(0,page.title);
   const unsigned first=firstVisibleRow();
   scene.selected=int8_t(navigation.row-first+1);scene.edited=navigation.editing?scene.selected:-1;
-  for(unsigned r=first;r<page.count&&r<first+MenuDisplay::kVisibleOptions;++r){
-    const unsigned i=r-first+1;const Row& row=page.rows[r];
+  for(unsigned r=first,rows=rowsOffered(page);r<rows&&r<first+MenuDisplay::kVisibleOptions;++r){
+    const unsigned i=r-first+1;const Row& row=rowAt(page,r);
+    if(page.marked&&page.marked()==int(r))scene.confirmed=int8_t(i);
+    if(page.label){textLine(i,page.label(r));continue;}
     if(row.on){toggleLine(i,row.name,row.on());continue;}
     const Shown shown=row.shows?row.shows():Shown{""};
-    if(shown.text){valueLine(i,row.name,shown.text);continue;}
-    numericValue(i,row.name,shown.number,shown.unit);
+    if(shown.text)valueLine(i,row.name,shown.text);else numericValue(i,row.name,shown.number,shown.unit);
     if(shown.low<shown.high)meterLine(i,shown.at,shown.low,shown.high);
   }
   if(page.extra)page.extra();
@@ -379,6 +530,6 @@ void activate(const ListPage& page){
 }
 }
 namespace MenuNavigation {
-unsigned tableRows(Page page){const auto* p=listPage(page);return p?p->count:0;}
-Kind tableKind(Page page,unsigned row){const auto* p=listPage(page);return p&&row<p->count?p->rows[row].kind:Kind::Action;}
+unsigned tableRows(Page page){const auto* p=listPage(page);return p?rowsOffered(*p):0;}
+Kind tableKind(Page page,unsigned row){const auto* p=listPage(page);return p&&row<rowsOffered(*p)?rowAt(*p,row).kind:Kind::Action;}
 }

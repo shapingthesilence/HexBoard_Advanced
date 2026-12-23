@@ -1,4 +1,5 @@
 #include "calibration.h"
+#include "../app/main_storage.h"
 #include <pico.h>
 
 #include <Arduino.h>
@@ -465,8 +466,8 @@ bool save() {
   CalibrationBlobV3 blob;
   fillBlob(blob);
 
-  LittleFS.remove(kCalibrationTempPath);
-  File file = LittleFS.open(kCalibrationTempPath, "w");
+  MainStorage::remove(kCalibrationTempPath);
+  File file = MainStorage::create(kCalibrationTempPath);
   if (!file) {
     return false;
   }
@@ -474,12 +475,12 @@ bool save() {
   const bool written = file.write(reinterpret_cast<const uint8_t*>(&blob), sizeof(blob)) == sizeof(blob);
   file.close();
   if (!written) {
-    LittleFS.remove(kCalibrationTempPath);
+    MainStorage::remove(kCalibrationTempPath);
     return false;
   }
 
-  if (!LittleFS.rename(kCalibrationTempPath, kCalibrationPath)) {
-    LittleFS.remove(kCalibrationTempPath);
+  if (!MainStorage::rename(kCalibrationTempPath, kCalibrationPath)) {
+    MainStorage::remove(kCalibrationTempPath);
     return false;
   }
 
@@ -501,8 +502,8 @@ bool eraseSaved() {
     return false;
   }
 
-  LittleFS.remove(kCalibrationTempPath);
-  const bool ok = !LittleFS.exists(kCalibrationPath) || LittleFS.remove(kCalibrationPath);
+  MainStorage::remove(kCalibrationTempPath);
+  const bool ok = !LittleFS.exists(kCalibrationPath) || MainStorage::remove(kCalibrationPath);
   if (ok && (g_source == CalibrationSource::Flash || g_source == CalibrationSource::Saved)) {
     g_source = g_calibrated ? CalibrationSource::Fresh : CalibrationSource::None;
   }

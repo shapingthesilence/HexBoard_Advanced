@@ -53,6 +53,7 @@ namespace MidiOutput {void setKeyObserver(KeyObserver o){observer=o;}}
 namespace MainScheduler {uint32_t stackFree(){return 1000;}}
 namespace PowerControl {bool storageAvailable(){return writableNow;}}
 namespace DynamicTuning {bool enabled(){return false;}uint8_t ratios(){return 5;}}
+namespace UserSettings {const Values& get(){static Values v;return v;}}
 namespace WebControl {bool activeSetup(Setup&){return false;}}
 namespace SynthOutput {
 void setIdeaSounds(const IdeaSounds& s){source=s;}
@@ -174,7 +175,7 @@ int main(){
   // Release 1.0's own file, put where this one was: its notes, names and sound.
   {
     SketchbookCore::fileName(last,path);auto& file=files.files.at(path);const auto today=file;
-    file=releaseFile("idea.hsk",file);
+    file=releaseFile("idea.hsk");
     SketchbookCore::Header old;std::unique_ptr<SketchbookCore::Event[]> events;
     assert(loadStored(last,old,events)&&old.events==2&&events[0].kind()==SketchbookCore::On&&SketchbookCore::validName(old.name)&&own(last)==patch);
     file=today;

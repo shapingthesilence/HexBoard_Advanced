@@ -40,6 +40,13 @@ class RenderMemoryAuditTest(unittest.TestCase):
         findings, errors, _ = inspect(DISASSEMBLY, SYMBOLS, ('other',), set())
         self.assertEqual((findings, errors), (set(), set()))
 
+    def test_physical_kernel_uses_resident_common_function(self):
+        text = DISASSEMBLY.replace("20021000: 4770       bx lr", "20021000: f000 f802  bl 20021008 <common>")
+        text += "Disassembly of section .hb_physical_code:\n20021008 <common>:\n20021008: 4770       bx lr\n"
+        symbols = SYMBOLS + "20021008 l     F .hb_physical_code 00000002 common\n"
+        findings, errors, _ = inspect(text, symbols, ('other',), set())
+        self.assertEqual((findings, errors), (set(), set()))
+
     def test_fail_closed(self):
         damaged = DISASSEMBLY.replace('.word 0x10000001', '.short 0').replace('R_ARM_ABS32', 'R_ARM_NEW')
         _, errors, _ = inspect(damaged, SYMBOLS, ('render', 'missing'), {'coefficients'})

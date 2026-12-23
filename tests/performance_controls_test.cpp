@@ -9,9 +9,24 @@ namespace SynthOutput {bool active(){return true;}bool bend(float value){pitch=v
 int main(){
  using namespace PerformanceControls;
  auto tick=[](unsigned x=2048,unsigned y=2048,bool valid=true,bool play=true){fake_millis+=10;service({uint16_t(x),uint16_t(y),false,valid,fake_millis},play);};
- tick(4095);assert(!state().armed&&pitch==0);tick();assert(state().armed);tick(4095,0);assert(pitch==2&&modulation==-32767);
+ tick(4095);assert(!state().armed&&pitch==0);tick();assert(state().armed);tick(4095,0);assert(pitch==2&&modulation==32767);
  tick(4095,0,true,false);assert(pitch==0&&modulation==0&&!state().armed);
- tick(4095);assert(!state().armed);tick();tick(0,4095);assert(pitch== -2&&modulation==32767);tick(0,4095,false);assert(pitch==0&&modulation==0);
+ tick(4095);assert(!state().armed);tick();tick(0,4095);assert(pitch== -2&&modulation==-32767);tick(0,4095,false);assert(pitch==0&&modulation==0);
+ // Each direction has its job: bends scale with their range, and rise with the stick on up and down.
+ {using namespace StickJobs;int way=0;const auto rest=[&]{for(unsigned i=0;i<3;++i)tick();};const auto none=[&]{return takeStep(way)==Unset;};
+  configureStick({Modulation,Bend,4});tick(4095);assert(!state().armed);rest();tick(2048,0);assert(std::abs(pitch-1)<.001f&&!modulation);tick(4095);assert(pitch==0&&modulation==32767);
+  configureStick({Bend,Bend,8});rest();tick(4095,1024);assert(pitch==2);tick(2548,0);assert(pitch==2);configureStick({9,Bend,8});rest();tick(4095);assert(pitch==2); // Refused whole.
+  // Steps: one a flick, on two readings, whichever way is clearly pushed.
+  configureStick({Step,Octave,8});rest();tick(4095);assert(none());tick(4095);assert(takeStep(way)==Step&&way==1&&none()&&!pitch&&!modulation);
+  for(unsigned i=0;i<200;++i){tick(4095);assert(none());}tick(2900);tick(4095);tick(4095);assert(none()); // Held, or not back at centre.
+  rest();tick(2048,0);tick(2048,0);assert(takeStep(way)==Octave&&way==1);rest();tick(2048,4095);tick(2048,4095);assert(takeStep(way)==Octave&&way==-1);
+  rest();tick(0);tick(0);assert(takeStep(way)==Step&&way==-1);rest();tick(3900,3900);tick(3900,3900);tick(4095);tick(4095);assert(none()); // A diagonal is neither.
+  rest();tick(100);tick();tick();assert(none());                            // One reading: a spring's overshoot.
+  // A bend that wanders toward the other direction never steps.
+  configureStick({Bend,Octave,8});rest();tick(4095);tick(4095);tick(3500,700);tick(2048,0);tick(2048,0);assert(none());rest();tick(2048,0);tick(2048,0);assert(takeStep(way)==Octave);
+  // Pressed, or outside Performance, a push is no flick.
+  rest();for(unsigned i=0;i<3;++i){fake_millis+=10;service({2048,0,true,true,fake_millis},true);}assert(none());rest();tick(2048,0,true,false);tick(2048,0,true,false);tick(2048,0);tick(2048,0);assert(none());
+  configureStick({});rest();}
  assert(!configure({Expression,false,4000,4095}));assert(configure({Sustain,false,0,4095}));acceptPedal(0,4095);tick();assert(down&&position==65535);acceptPedal(2000,4095);tick();assert(down&&position>30000&&position<36000);acceptPedal(4095,4095);tick();assert(!down&&position==0);
  assert(configure({Sustain,true,0,4095}));tick();assert(down);fake_millis+=250;tick();assert(!down&&!state().valid);
  // Used for glide, any pedal is a switch like sustain, and gives up its own job.

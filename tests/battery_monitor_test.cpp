@@ -32,8 +32,25 @@ int main(){
  fake_millis+=BatteryWake::kPulseMs;endPulse=true;BatteryMonitor::service();
  assert(!pulsing&&fake_millis-lastPoll==kPollMs-kPostPulseSettleMs);
  fake_millis+=kPostPulseSettleMs;
- publishReading(fake_millis,37*256);BatteryMonitor::service();
- assert(valid&&!missing&&(BatteryMonitor::packed()&255)==37);
+ // A silent gauge reads as no battery until one answers for ten polls with the
+ // charger off; charging waits for it.
+ const auto polls=[&](unsigned n,int mv,int step){for(unsigned i=0;i<n;++i){fake_millis+=1000;pendingVoltage=uint16_t(mv*64/5);publishReading(fake_millis,37*256);BatteryMonitor::service();mv+=step;}};
+ assert(BatteryMonitor::packed()&BatteryStatus::kAbsent);
+ polls(10,3800,0);assert(!valid&&(BatteryMonitor::packed()&BatteryStatus::kAbsent));
+ polls(1,3800,0);assert(valid&&!missing&&(BatteryMonitor::packed()&255)==37&&!(BatteryMonitor::packed()&BatteryStatus::kAbsent));
+ // An empty holder's capacitors keep the gauge alive for a while, running down.
+ pollFailed();pollFailed();polls(40,4100,-25);assert(absent);
+ polls(22,3800,0);assert(!absent);
+ // Board 94ACA9E5 with an empty holder, then C10FD288 with a battery near full.
+ {charger=true;const auto feed=[&](std::initializer_list<int> mv){for(int v:mv){fake_gpio_value[HexBoardAudioHardware::kPinChargerStatus]^=1;BatteryMonitor::service();polls(1,v,0);}};
+  feed({4045,4046,4049,4049,4051,4054,4053,4055,4056,4058,4060,4061,4064,4063,4059,4065,4063,4060,4060});assert(!absent&&valid);
+  feed({4185,3791,4199,3839,4123,3934,3949,4039});assert(absent&&!valid&&(BatteryMonitor::packed()&255)==BatteryStatus::kUnknown&&BatteryMonitor::rate()==BatteryStatus::kRateUnknown);
+  polls(30,3800,0);assert(absent); // The charger can power the gauge: its readings prove nothing.
+  charger=false;polls(11,3800,0);assert(!absent);
+  // Charging that starts and stops on a real cell steps the voltage, with STAT steady.
+  charger=true;fake_millis+=5000;for(unsigned i=0;i<8;++i)polls(2,i&1?3906:3800,0);assert(!absent);
+  charger=false;}
+ polls(1,3800,0);
  pendingVoltage=53760;publishReading(fake_millis,100*256);BatteryMonitor::service();
  assert(valid&&!missing&&(BatteryMonitor::packed()&255)==100);
  // CRATE follows a fresh reading and is withheld once it goes stale.

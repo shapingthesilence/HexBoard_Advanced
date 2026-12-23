@@ -9,7 +9,11 @@ inline std::vector<uint8_t> soundState(const ThresholdStrike::Config& velocity,c
   if(wave)for(unsigned i=0;i<WavetableSynth::kWords;++i)put(WavetableSynth::word(wavetable,i));
   else{
     for(auto v:parameters)put(v);for(const auto& row:routes)for(auto v:row)put(uint32_t(v));for(auto v:tiltRoutes)put(uint32_t(v));
-    for(auto v:modSettings)put(v);for(auto v:modRoutes)put(uint32_t(v));for(auto v:controllerRoutes)put(uint32_t(v));
+    // The release hashes stop at the original 158 settings. Check each
+    // appended word explicitly before comparing the original byte stream.
+    for(unsigned i=PhysicalPitch::kCoarse;i<MusicalSpi::kModSettings;++i)assert(modSettings[i]==MusicalSpi::defaultModSetting(i));
+    for(unsigned i=0;i<PhysicalPitch::kCoarse;++i)put(modSettings[i]);
+    for(auto v:modRoutes)put(uint32_t(v));for(auto v:controllerRoutes)put(uint32_t(v));
     const auto& s=sampleInfo;for(uint32_t v:{uint32_t(s.length),s.crc,uint32_t(s.enabled),uint32_t(s.gain),uint32_t(s.direct),uint32_t(s.loop.start),uint32_t(s.loop.end),uint32_t(s.loop.crossfade),uint32_t(s.loop.mode)})put(v);
   }
   for(auto v:fx.order)put(v);for(const auto& row:fx.values)for(auto v:row)put(v);for(const auto& row:fx.routes)for(auto v:row)put(uint32_t(v));for(auto v:fx.steps)put(v);

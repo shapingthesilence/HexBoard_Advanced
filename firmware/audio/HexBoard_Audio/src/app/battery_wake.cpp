@@ -76,7 +76,7 @@ void stop() {
   current(false);
 }
 void authorize(unsigned mode){automatic.accept(mode,millis());}
-void automaticService(bool valid, uint16_t mv, bool gaugeMissing) {
+void automaticService(bool valid, uint16_t mv, bool needsWake) {
   const uint32_t now = millis();
   const bool wakeGranted = AutomaticCharge::inputMa(automatic.budget(now)) >=
       PowerBudget::chargeReserveMa(PowerBudget::kMinChargeCellMa);
@@ -84,7 +84,7 @@ void automaticService(bool valid, uint16_t mv, bool gaugeMissing) {
     if (!wakeGranted || !enabled || now - recoveryAt >= kPulseMs) stop();
     return;
   }
-  const bool canWake = gaugeMissing && !valid && wakeGranted;
+  const bool canWake = needsWake && !valid && wakeGranted;
   if (recovery == Recovery::Settling) {
     if (!canWake) { stop(); return; }
     if (now - recoveryAt < kCurrentSettleMs) return;

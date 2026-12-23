@@ -1,6 +1,7 @@
 #include "audio_worker.h"
 #include "../src/synth/wavetable_pitch.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/rack_input_gain.h"
+#include "../firmware/audio/HexBoard_Audio/src/synth/pressure_step_shared.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -569,6 +570,28 @@ int main() {
     std::cout<<"pressure steps: block-start curvature "<<curvature(stepped,true)<<" vs elsewhere "<<curvature(stepped,false)<<"\n";
     assert(curvature(stepped,true)<1.1f*curvature(stepped,false));
     WavetableEngine::stop();patch=initial();
+  }
+  // A sound's Pressure smoothing slows pressure while a note is held; a landing
+  // still reaches the note at once. The word is zero in every earlier sound.
+  {
+    WavetableEngine::stop();patch=initial();set(Unison,0);set(Frame,0);set(Resonance,0);set(AmpAttack,0);set(AmpDecay,0);set(AmpSustain,0);
+    patch.routes[0]={Pressure,AmpSustain,65536};patch.routes[1]={};assert(WavetableEngine::begin());
+    assert(std::fabs(PressureStep::soundStep-PressureStep::coefficient(128))<1e-4f);
+    // The rack, not in this suite, sets the step from the sound's word.
+    const auto smoothing=[&](unsigned word){PressureStep::soundStep=PressureStep::coefficient(128,44100,PressureStep::seconds(word));};
+    // The level 20 blocks (58 ms) after full pressure, against the settled level.
+    const auto rise=[&](bool landing){
+      WavetableEngine::panic();render(4);WavetableEngine::event(note(MusicalSpi::On,71,330));render(20);
+      MusicalSpi::Event press;press.kind=MusicalSpi::Pressure;press.id=71;press.generation=1;press.pressure=600;
+      WavetableEngine::event(press);render(20); // The first value is always a landing.
+      press.pressure=65535;press.reserved=landing?MusicalSpi::kLandingPressure:0;
+      WavetableEngine::event(press);render(20);const float early=rms(render(8));render(1600);return early/rms(render(8));};
+    smoothing(0);const float quick=rise(false);
+    smoothing(65535);const float slow=rise(false),landed=rise(true);
+    std::cout<<"pressure smoothing: "<<quick<<" quick, "<<slow<<" slow, "<<landed<<" landed\n";
+    assert(quick>.95f&&slow<.35f&&landed>.95f);
+    assert(PressureStep::seconds(0)==PressureStep::kSeconds&&std::fabs(PressureStep::seconds(65535)-PressureStep::kSlowestSeconds)<1e-4f);
+    smoothing(0);WavetableEngine::stop();patch=initial();
   }
   // A short immutable PCM attack is independent of the wavetable and body.
   // Without key tracking it ignores register; with it, it tracks the played note

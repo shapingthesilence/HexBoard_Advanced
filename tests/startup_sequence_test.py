@@ -60,6 +60,7 @@ namespace BoardBringup {
  void requestScannerStart(){assert(checked&&!scheduler&&installs==1);scanner=true;++starts;}
 }
 namespace MidiOutput {void begin(){}void setEnabled(bool){}}
+namespace MidiIn {void begin(){}}
 namespace LedDiagnostics {
  struct Config{bool power_enabled=true;} leds;
  Config config(){return leds;}
@@ -71,9 +72,12 @@ namespace ConsoleOutput {void service(){}}
 namespace Joystick {void cancel(){}}
 namespace WebControl {void begin(){checked=true;}}
 namespace Sketchbook {bool started=false;void begin(){assert(checked);started=true;}}
+namespace Profiles {bool started=false;void begin(){assert(checked);started=true;}}
 namespace Motion {void begin(){}}
 // While a command runs in place, the fake audio board answers by moving its line at each urgent service.
 bool autoAudio=false;
+namespace MainStorage {void (*beforeWrite)()=nullptr;}
+namespace SynthOutput {void holdLease(){}}
 namespace MainScheduler {void markStack(){}void begin(){scheduler=true;}void serviceUrgent(){if(autoAudio)pins[kPinAudioIrq]=!pins[kPinAudioIrq];}}
 namespace PowerControl {
  void begin(){}
@@ -146,8 +150,8 @@ int main(){
   connected=host;pins[1]=out1;pins[2]=out2;
   scheduler=checked=scanner=false;clockMs=installs=starts=messages=0;
   lastResult="not_run";failure="none";
-  Sketchbook::started=false;
-  setup();assert(scheduler&&checked&&Sketchbook::started&&scanner&&starts==1&&clockMs==0&&messages>=2);
+  Sketchbook::started=Profiles::started=false;
+  setup();assert(MainStorage::beforeWrite==SynthOutput::holdLease&&scheduler&&checked&&Sketchbook::started&&Profiles::started&&scanner&&starts==1&&clockMs==0&&messages>=2);
   assert(installs==1&&LedDiagnostics::config().power_enabled);
   PowerControl::service();assert(starts==1&&scanner);
   AudioUpdate::automatic(Serial); // An automatic late check must never interrupt playback.

@@ -38,7 +38,9 @@ suites = {
     'menu_navigation': ['tests/menu_navigation_test.cpp'],
     'sketchbook': ['tests/sketchbook_test.cpp'],
     'sketchbook_store': ['tests/sketchbook_store_test.cpp'],
+    'synth_recovery': ['tests/synth_recovery_test.cpp'],
     'sketch_setup': ['tests/sketch_setup_test.cpp'],
+    'player_profiles': ['tests/player_profiles_test.cpp'],
     'activity': ['tests/activity_test.cpp'],
     'performance': ['tests/performance_test.cpp','src/app/synth_output.cpp','src/musical/layout.cpp','src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/app/wired_io.cpp','src/content/preview.cpp','src/content/tuning.cpp','src/app/performance.cpp'],
     'arpeggiator': ['tests/arpeggiator_test.cpp'],
@@ -59,6 +61,9 @@ suites = {
     'scheduler': ['tests/scheduler_test.cpp'],
     'link_protocol': ['tests/link_protocol_test.cpp'],
     'midi_jack': ['tests/midi_jack_test_test.cpp'],
+    'midi_input': ['tests/midi_input_test.cpp'],
+    # Notes, controls and clock from the jack and USB, through to the synth, lights and MIDI output.
+    'midi_in': ['tests/midi_in_test.cpp', 'src/app/midi_in.cpp', 'src/app/midi_output.cpp', 'src/app/performance.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/app/user_settings.cpp', 'src/app/joystick.cpp', 'src/app/performance_controls.cpp', 'src/musical/layout.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp', 'src/calibration/linearization_lut.cpp', 'tests/synth_runtime_stubs.cpp'],
     'board_link': ['tests/board_link_test.cpp'],
     'midi_transport': ['tests/midi_transport_test.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp'],
     'midi_release_reserve': ['tests/midi_release_reserve_test.cpp', 'src/musical/layout.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/app/wired_io.cpp', 'src/app/synth_output.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
@@ -82,7 +87,11 @@ suites = {
     'engines': ['tests/velocity_engine_test.cpp'],
     'scanner': ['tests/scanner_reliability_test.cpp', 'src/calibration/linearization_lut.cpp'],
     'midi': ['tests/midi_recovery_test.cpp', 'src/musical/layout.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
+    # Dynamic JI over USB MIDI and the MIDI OUT jack, with the synth stopped.
+    'midi_ji': ['tests/midi_ji_test.cpp', 'src/musical/layout.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
+    'midi_mpe': ['tests/midi_mpe_test.cpp', 'src/musical/layout.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
     'preview': ['tests/preview_test.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
+    'note_display': ['tests/note_display_test.cpp'],
     'web_control': ['src/content/library.cpp','src/app/motion.cpp', 'tests/web_control_test.cpp', 'src/app/midi_output.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/app/wired_io.cpp', 'src/musical/layout.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
     'profiles': ['tests/velocity_profile_test.cpp', 'src/calibration/linearization_lut.cpp'],
     'led_animation': ['tests/led_animation_test.cpp'],
@@ -185,6 +194,9 @@ with tempfile.TemporaryDirectory(prefix='hexboard-tests-') as temp:
             battery_binary=str(Path(temp)/'battery_monitor_test')
             subprocess.run([compiler,'-I'+str(audio_dir),*flags,'tests/battery_monitor_test.cpp','-o',battery_binary],cwd=root,check=True)
             subprocess.run([battery_binary],cwd=root,check=True)
+            presence_binary=str(Path(temp)/'battery_presence_test')
+            subprocess.run([compiler,'-Itests/audio_stubs','-I'+str(audio_dir),*flags,'tests/battery_presence_test.cpp','-o',presence_binary],cwd=root,check=True)
+            subprocess.run([presence_binary],cwd=root,check=True)
     if enabled('synth_engine'):
         synth_dir = root / 'firmware/audio/HexBoard_Audio/src/synth'
         engine_binary = str(Path(temp) / 'synth_engine_test')
@@ -195,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix='hexboard-tests-') as temp:
                         '-o', engine_binary], cwd=root, check=True)
         subprocess.run([engine_binary], cwd=root, check=True)
     for name, sources in suites.items():
-        if name in ('midi', 'web_control', 'profiles'): sources.append('src/app/synth_output.cpp')
+        if name in ('midi', 'midi_ji', 'midi_mpe', 'web_control', 'profiles'): sources.append('src/app/synth_output.cpp')
         if 'src/app/synth_output.cpp' in sources or name in ('synth_ownership','sound_file','legacy_sounds'):
             sources.append('tests/synth_runtime_stubs.cpp')
             if 'src/content/tuning.cpp' not in sources: sources.append('src/content/tuning.cpp')
@@ -203,7 +215,7 @@ with tempfile.TemporaryDirectory(prefix='hexboard-tests-') as temp:
         if 'src/app/synth_output.cpp' in sources: sources.extend(['src/app/joystick.cpp','src/app/performance_controls.cpp'])
         if 'src/app/synth_output.cpp' in sources or name in ('device_menu','power_control','sampler_library_job','synth_ownership','sound_file','legacy_sounds'):
             sources.append('src/app/user_settings.cpp')
-        if name in ('midi','web_control','midi_release_reserve'): sources.append('src/app/performance.cpp')
+        if name in ('midi','midi_ji','midi_mpe','web_control','midi_release_reserve'): sources.append('src/app/performance.cpp')
         # Dynamic JI sits on the synth note path and hears the arpeggiator's chord.
         if ('src/app/synth_output.cpp' in sources or 'src/app/performance.cpp' in sources or name in ('power_control','synth_ownership','sound_file','legacy_sounds','device_menu','sketch_setup','sampler_library_job')) and 'src/app/dynamic_tuning.cpp' not in sources:
             sources.extend(['src/app/dynamic_tuning.cpp','src/musical/dynamic_ji.cpp'])

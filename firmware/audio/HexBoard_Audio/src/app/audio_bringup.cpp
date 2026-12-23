@@ -570,6 +570,12 @@ void dispatch(char* line, Stream& out) {
       out.print(",modulation_blocks=");out.print(stats.modulationBlocks);
       out.print(",body_blocks=");out.print(stats.bodyBlocks);out.print(",body_peak=");out.print(stats.bodyPeak,6);
       out.print(",pin_hits=");out.print(stats.pinHits);out.print(",wander_blocks=");out.print(stats.wanderBlocks);
+      out.print(",lower_at_peak_us=");out.print(stats.lowerUs);
+      out.print(",upper_at_peak_us=");out.print(stats.upperUs);
+      out.print(",join_at_peak_us=");out.print(stats.joinUs);
+      out.print(",body_at_peak_us=");out.print(stats.bodyUs);
+      out.print(",rack_at_peak_us=");out.print(stats.rackUs);
+      out.print(",sample_tier_blocks=");out.print(stats.sampleTierBlocks);
       out.print(",stage_peak_us=");out.print(stats.stagePeakUs);out.print(",stage_peak_block=");out.print(stats.stagePeakBlock);out.print(",settle_at_peak_us=");out.print(stats.settleAtPeakUs);out.print(",physics_at_peak_us=");out.print(stats.physicsAtPeakUs);out.print(",mix_at_peak_us=");out.print(stats.mixAtPeakUs);
       out.print(",quality_tier=");out.print(stats.qualityTier);out.print(",shed_tails=");out.print(stats.shedTails);out.print(",steals=");out.print(stats.steals);out.print(",sample_blocks=");out.print(stats.sampleBlocks);out.print(",sample_frames=");out.print(stats.sampleFrames);out.print(",sample_crc=");out.print(stats.sampleCrc);out.print(",sample_enabled=");out.print(stats.sampleEnabled);
       out.print(",contact_collisions="); out.print(stats.contactCollisions);

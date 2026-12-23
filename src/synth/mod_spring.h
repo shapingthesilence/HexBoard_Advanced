@@ -104,7 +104,60 @@ constexpr unsigned kSecondPitch=kSecondRoutes+2*kParameters;
 // each, eight to a word. Zero is the source as it comes. The first sources'
 // depths to the parameters hold their own ranges (Modulation::depthWord).
 constexpr unsigned kRanges=kSecondPitch+2,kRangeCount=2*kParameters+kSourceCount,kRangeWords=(kRangeCount+7)/8;
-constexpr unsigned kSettings=kRanges+kRangeWords;
+// Keep the original 158 settings and every existing range index stable.
+constexpr unsigned kCoarse=kRanges+kRangeWords,kCoarseRoutes=kCoarse+1;
+constexpr unsigned kCoarseRanges=kCoarseRoutes+kSourceCount;
+// The last three words occupied padding in the previous matrix transaction.
+constexpr unsigned kTouchNode=kCoarseRanges+2, kPartner=kTouchNode+1, kPickup=kPartner+1;
+constexpr unsigned kPartnerTune=kPickup+1, kPartnerMix=kPartnerTune+1,
+    kPartnerTone=kPartnerMix+1, kSurface=kPartnerTone+1, kDetailRoutes=kSurface+1;
+// Tune, balance, tone and surface each use twelve depths and two range words.
+constexpr unsigned kDetailStride=kSourceCount+2,kDetailCount=9;
+
+// Two custom bodies of eight (frequency in eighths of Hz, level | decay<<8) pairs.
+constexpr unsigned kContour=kDetailRoutes+8*kDetailStride, kCustomBody=kContour+1,
+    kBodyModes=kCustomBody+1, kContourRoutes=kBodyModes+32, kKeyRoutes=kContourRoutes+kDetailStride;
+// Append a column without shifting existing settings or matrix addresses.
+constexpr unsigned kKeyRows=kParameters+2+kDetailCount, kKeyRanges=kKeyRoutes+kKeyRows,
+    kExtensions=kKeyRanges+(kKeyRows+7)/8;
+// Each added voice control owns its base, 13 depths and two range words.
+enum Extension : unsigned { PairAM, PairRing, PairFeed, PairPoint, Regeneration, Sweep, PairPitch, ExtensionCount };
+constexpr unsigned kExtSources=Modulation::kPhysicalSources+1,kExtStride=1+kExtSources+2;
+constexpr unsigned extension(unsigned id){return kExtensions+id*kExtStride;}
+// 0: String's Offset and Fine move both strings. 1: only the main string.
+constexpr unsigned kPartnerAlone=extension(ExtensionCount),kSettings=kPartnerAlone+1;
+inline bool extensionActive(const uint16_t* settings,unsigned row){
+  return row==Regeneration||row==Sweep||settings[kPartner]!=0;
+}
+inline bool validExtension(unsigned id,unsigned value){
+  if(id==kPartnerAlone)return value<=1;
+  const unsigned col=(id-kExtensions)%kExtStride;
+  if(col<=kExtSources)return true;
+  for(unsigned i=0;i<8;++i){
+    const unsigned source=(col-kExtSources-1)*8+i,range=value>>(2*i)&3;
+    if(range&&(source>=kExtSources||range>=Modulation::RangeCount||!Modulation::ranged(Modulation::fromPhysical(source))))return false;
+  }
+  return true;
+}
+constexpr bool keyTarget(unsigned row){return row<kParameters+6||row==kKeyRows-1;}
+inline unsigned keyRange(const uint16_t* settings,unsigned row){
+  return settings[kKeyRanges+row/8]>>(2*(row%8))&3;
+}
+// Keep the first eight rows and both stored resonance banks in place.
+constexpr unsigned detailStart(unsigned row){return row==8?kContourRoutes:kDetailRoutes+row*kDetailStride;}
+constexpr unsigned kRatioBase=256; // 1..16 numerator and denominator, zero based nibbles.
+constexpr bool ratio(unsigned mode){return mode>=kRatioBase&&mode<kRatioBase+256;}
+constexpr unsigned kSemitones=24;
+inline unsigned coarseRange(const uint16_t* settings,unsigned source){
+  return settings[kCoarseRanges+source/8]>>(2*(source%8))&3;
+}
+inline bool validCoarseRanges(unsigned word,unsigned value){
+  for(unsigned i=0;i<8;++i){
+    unsigned source=8*word+i,range=value>>(2*i)&3;
+    if(range&&(source>=kSourceCount||range>=Modulation::RangeCount||!Modulation::ranged(Modulation::fromPhysical(source))))return false;
+  }
+  return true;
+}
 constexpr unsigned secondRangeIndex(unsigned target,unsigned source){return 2*target+source;}
 constexpr unsigned pitchRangeIndex(unsigned source){return 2*kParameters+source;}
 inline unsigned storedRange(const uint16_t* settings,unsigned index){return settings[kRanges+index/8]>>(2*(index%8))&3;}

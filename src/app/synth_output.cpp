@@ -1,5 +1,7 @@
 #include "../content/browser.h"
 #include "synth_output.h"
+#include "synth_recovery.h"
+#include "activity.h"
 #include "../synth/catalog_transfer.h"
 #include "sampler_library.h"
 #include "device_menu.h"
@@ -12,6 +14,7 @@
 #include "performance.h"
 #include "user_settings.h"
 #include "dynamic_tuning.h"
+#include "note_sources.h"
 #include <memory>
 #include <new>
 #include "../synth/protocol.h"
@@ -67,7 +70,27 @@ struct ConfigurationBatch {
   ConfigurationBatch(){configurationBatch=true;}
   ~ConfigurationBatch(){configurationBatch=previous;}
 };
-bool __not_in_flash_func(emit)(const MusicalSpi::Event& e){return configurationBatch?queue.pushOrdered(e):queue.push(e);}
+// A note's landing is its first real pressure and any deeper value in the
+// scanner's landing window: marked here, where every note and pressure passes,
+// so it is sent with the note's priority. The window is timed from the note-on
+// for the last few notes started; nothing else can still be landing.
+uint8_t landingPending[MusicalSpi::kTimingNoteId/8+1];
+struct LandingNote{uint16_t id=0,deepest=0;uint32_t startedMs=0;};
+LandingNote landingNotes[16];uint8_t landingNext=0;
+bool __not_in_flash_func(emit)(const MusicalSpi::Event& in){
+  if(configurationBatch)return queue.pushOrdered(in);
+  if((in.kind!=MusicalSpi::On&&in.kind!=MusicalSpi::Off&&in.kind!=MusicalSpi::Pressure)||in.id>MusicalSpi::kTimingNoteId)return queue.push(in);
+  uint8_t& pending=landingPending[in.id>>3];const uint8_t bit=uint8_t(1u<<(in.id&7));
+  if(in.kind==MusicalSpi::On){pending|=bit;landingNotes[landingNext++&15]={in.id,0,millis()};return queue.push(in);}
+  if(in.kind==MusicalSpi::Off){pending&=uint8_t(~bit);return queue.push(in);}
+  MusicalSpi::Event e=in;e.reserved=0;
+  if(e.pressure&&(pending&bit)){e.reserved=MusicalSpi::kLandingPressure;pending&=uint8_t(~bit);}
+  for(auto& note:landingNotes)if(note.id==e.id){
+    if(millis()-note.startedMs>MusicalSpi::kLandingMs)note.id=0;
+    else if(e.pressure>note.deepest){note.deepest=e.pressure;e.reserved=MusicalSpi::kLandingPressure;}
+  }
+  return queue.push(e);
+}
 float* benchmarkSin=nullptr; // Bench-only table, allocated by the first benchmark run.
 constexpr unsigned kOwnedVoiceSlots=std::max(20u,Sampler::kHeld);
 int32_t benchmarkPitch[kOwnedVoiceSlots],benchmarkSpare[Sampler::kTails];
@@ -95,6 +118,7 @@ uint32_t sampleActivity=0;
 unsigned sampleReceived=0,sampleSync=~0u;uint32_t sampleExpectedCrc=0,previewGeneration=0,previewUntil=0;
 bool sampleConfigPending=true,sampleLoopPending=true;
 bool fxPending=false, modelPending=false, tiltPending=false, motionPending=false, rockPending=false, modPending=false;
+PhysicalMatrix::Patch physicalMatrix;
 uint16_t modSettings[MusicalSpi::kModSettings];
 int32_t modRoutes[MusicalSpi::kModRoutes]={};
 struct ModDefaults { ModDefaults(){for(unsigned i=0;i<MusicalSpi::kModSettings;++i)modSettings[i]=MusicalSpi::defaultModSetting(i);} } modDefaults;
@@ -109,7 +133,7 @@ int32_t voicePitch[8]={};
 uint32_t voiceExhausted=0;
 SynthOutput::Expression expressionState;
 SynthOutput::OutputMeter outputMeter;
-Key keys[kMainKeyCount*2+Arpeggio::kVoices+SynthOutput::kSketchVoices];
+Key keys[NoteSources::kCount+Arpeggio::kVoices+SynthOutput::kSketchVoices];
 constexpr uint32_t kUntrackedDamper=65536,kPendingDamperSample=65537;
 constexpr unsigned kDamperFramePeriodUs=4000,kDamperDeadband=2048;
 uint32_t damperLift[kMainKeyCount];
@@ -123,9 +147,10 @@ bool switchFullCapacityPending=false;
 SynthOutput::SamplerStatus samplerLoading;
 uint32_t generation = 0;
 MonoSynth::Config monoConfig;bool monoPending=true;
-MonoSynth::Held<kMainKeyCount*2+Arpeggio::kVoices+SynthOutput::kSketchVoices> monoKeys;
+MonoSynth::Held<NoteSources::kCount+Arpeggio::kVoices+SynthOutput::kSketchVoices> monoKeys;
 decltype(monoKeys)::Note monoSelected;uint32_t monoGeneration=0;uint8_t monoPlayedVelocity=0;
 bool monoActive();
+uint32_t holds=0,holdMisses=0;  // Flash writes audio was told of, and those it was not.
 #if defined(ARDUINO_ARCH_RP2040)
 bool awaitingLow = false, transferActive=false;
 CatalogTransfer::Receiver catalogReply;
@@ -138,6 +163,11 @@ MusicalSpi::Frame request __attribute__((section(".scratch_y.hb_music")));
 MusicalSpi::Frame reply __attribute__((section(".scratch_y.hb_music")));
 uint32_t dmaStartUs=0, maxDmaUs=0, maxCpuUs=0, frameCpuUs=0, measuredFrames=0; uint64_t cpuTotalUs=0;
 uint32_t sequence = 0, session = 0, lastSend = 0, waitingSince = 0;
+// Main is about to go quiet for a flash write: a LeaseHold frame to send, sent, or
+// taken by audio, whose lease then runs to leaseHeldUntil unless another frame follows.
+enum class Hold : uint8_t { None, Wanted, Sent, Taken };
+Hold hold=Hold::None;
+uint32_t leaseHeldUntil=0,servicedAt=0;
 uint32_t switchStartedUs=0,switchHandoffUs=0,switchPrepareUs=0,switchSessionUs=0;
 uint32_t switchFirstBlockUs=0;
 bool switchActivationSent=false;
@@ -147,6 +177,7 @@ SampleProtocol::Identity switchExciter;
 uint32_t switchSelector=0;
 #endif
 uint32_t faults = 0, sent = 0;
+SynthRecovery::State recovery;
 bool benchComplete=false;
 bool bench = false; uint32_t benchStart = 0; unsigned benchStep = 0;
 bool benchExpression = false,benchSamplerLoading=false;
@@ -176,16 +207,19 @@ bool pendingSamplerPreview=false,samplerPreviewStart=false;
 struct SamplerEdits {uint32_t mask=0;uint16_t values[Sampler::kLastSamplerParameter+1]={};} samplerEdits;
 bool samplerDirect=false,samplerPalette=false,samplerColorsChanged=false;bool samplerAssigned[133]={};uint8_t samplerCachedColors[133*4]={};
 MusicalSpi::Instrument pendingInstrument = MusicalSpi::Instrument::Physical;
+bool stringBass(double logHz,float bend){
+ return MusicalSpi::physicalBass(logHz,bend+int(modSettings[PhysicalPitch::kCoarse])-int(PhysicalPitch::kSemitones));
+}
 bool physicalStrings(){return instrument==MusicalSpi::Instrument::Physical;}
 bool __not_in_flash_func(ownsVoice)(unsigned id,uint32_t captured){return captured&&id&&id<=kOwnedVoiceSlots&&voiceSlots[id-1]==captured;}
 void releaseSlot(unsigned id,uint32_t captured){if(ownsVoice(id,captured))voiceSlots[id-1]=0;}
 uint32_t newGeneration(){if(!++generation)++generation;return generation;}
 unsigned bassVictims(unsigned keep,float bend){
- unsigned count=0;if(physicalStrings())for(unsigned i=0;i<8;++i)count+=voiceSlots[i]&&i+1!=keep&&MusicalSpi::physicalBass(double(voicePitch[i])/MusicalSpi::kPitchScale,bend);return count;
+ unsigned count=0;if(physicalStrings())for(unsigned i=0;i<8;++i)count+=voiceSlots[i]&&i+1!=keep&&stringBass(double(voicePitch[i])/MusicalSpi::kPitchScale,bend);return count;
 }
 bool retireBassExcept(unsigned keep,float bend){
  if(!physicalStrings())return true;
- for(unsigned i=0;i<8;++i)if(voiceSlots[i]&&i+1!=keep&&MusicalSpi::physicalBass(double(voicePitch[i])/MusicalSpi::kPitchScale,bend)){
+ for(unsigned i=0;i<8;++i)if(voiceSlots[i]&&i+1!=keep&&stringBass(double(voicePitch[i])/MusicalSpi::kPitchScale,bend)){
   MusicalSpi::Event e;e.kind=MusicalSpi::Off;e.id=i+1;e.generation=voiceSlots[i];
   if(!emit(e))return false;voiceSlots[i]=0;
  }return true;
@@ -361,6 +395,14 @@ bool advancedRoute(unsigned id,uint32_t key,int32_t depth){
 }
 
 bool active() { return running; }
+bool faultStopped(){return recovery.stopped&&!running;}
+void cancelRecovery(){
+#if defined(ARDUINO_ARCH_RP2040)
+  if(recovery.stage==SynthRecovery::Stage::Asking)AudioUpdate::stepCancel();
+#endif
+  recovery.cancel();
+}
+const char* offText(){return running||pending()?"":SynthRecovery::text(faultStopped()?recovery.cause:SynthRecovery::Cause::None);}
 SamplerStatus samplerStatus(){return running&&instrument==MusicalSpi::Instrument::Sampler?samplerLoading:SamplerStatus{};}
 uint32_t samplerSession(){
 #if defined(ARDUINO_ARCH_RP2040)
@@ -424,6 +466,7 @@ void publishMap(const HexBoardContent::Key* source) {
 // an engine. See serviceStart().
 static struct Starting {
   bool active=false,requested=false;
+  bool expected=false; // The player had the synth on, so a failed start is not left off.
   uint16_t line=0; // Resume point.
   // What was asked for, and what is being started now (recovery restarts with the outgoing instrument).
   MusicalSpi::Instrument requestedSound=MusicalSpi::Instrument::Physical,sound=MusicalSpi::Instrument::Physical,outgoing=MusicalSpi::Instrument::Physical;
@@ -480,14 +523,20 @@ static uint32_t endSession() {
   if(transferActive){dma_channel_abort(musicRx);dma_channel_abort(musicTx);transferActive=false;}
   SPI.endTransaction();
   digitalWrite(kPinAudioCs, HIGH); digitalWrite(kPinMainIrq, LOW);
+  uint32_t deadline=millis()+MusicalSpi::kLeaseMs+20;
+  if(leaseHeldUntil&&int32_t(leaseHeldUntil-deadline)>0)deadline=leaseHeldUntil;
+  hold=Hold::None;leaseHeldUntil=0;
   if (acknowledged) return 0;
-  return (millis()+MusicalSpi::kLeaseMs+20)|1;
+  return deadline|1;
 #else
   return 0;
 #endif
 }
 void stop() {
 #if defined(ARDUINO_ARCH_RP2040)
+  // A maintenance command is taking the link from an unanswered question.
+  if(recovery.stage==SynthRecovery::Stage::Asking)AudioUpdate::stepCancel();
+  recovery.defer(millis());
   // A start still in progress ends with the session.
   if(starting.active){AudioUpdate::stepCancel();starting.active=false;starting.line=0;startupSampler=samplerPreviewStart=benchArmed=false;}
 #endif
@@ -528,7 +577,7 @@ static uint32_t endLiveSession(){
 }
 static void beginStart(MusicalSpi::Instrument sound,unsigned samplerSource,PresetStart presetStart,bool queuedHandoff,bool requested){
   auto& s=starting;
-  s.active=true;s.requested=requested;s.line=0;s.fallback=MusicalSpi::Instrument::None;
+  s.active=true;s.requested=requested;s.expected=recovery.expected(running,false,false);s.line=0;s.fallback=MusicalSpi::Instrument::None;
   s.sound=s.requestedSound=sound;s.samplerSource=s.requestedSource=samplerSource;s.presetStart=presetStart;s.queuedHandoff=queuedHandoff;
 }
 // The sequence resumes at its last wait on every visit (a protothread): each
@@ -713,7 +762,7 @@ static bool serviceStart() {
   maxDmaUs=maxCpuUs=frameCpuUs=measuredFrames=0;cpuTotalUs=0;
   controlWindowMs=lastControlSendMs=millis();controlPeriodMs=5;controlFrames=0;
   audioReady=false;samplerLoading={};sequence = 0; awaitingLow = transferActive = false; queue.clear(); clearKeys();
-  lastSend = waitingSince = millis(); running = true;
+  lastSend = waitingSince = servicedAt = millis(); running = true;hold=Hold::None;leaseHeldUntil=0;
   instrument = s.sound; globalBend = 0;outputFadePending=outputFadeMs!=0;sendMonoConfiguration();
   unsigned kept=0;for(auto id:fx.order)if(id)fx.order[kept++]=id;while(kept<MusicalSpi::kFxCount)fx.order[kept++]=0;
   if(s.sound==MusicalSpi::Instrument::Sampler){if(sendsTuning()){tuningSync=0;tuningQueued=false;}advancedSync=~0u;modelPending=fxPending=tiltPending=modPending=sampleConfigPending=sampleLoopPending=false;sampleSync=~0u;BoardBringup::requestScannerStart();out.println("synth,state=live,instrument=sampler,held_limit=16,tail_slots=4");return true;}
@@ -747,6 +796,9 @@ static void finishStart() {
     return;
   }
   s.active=false;
+  const bool ours=recovery.restarting;
+  recovery.started(running,millis());
+  if(!running&&!ours&&s.expected)recovery.loadFailed(millis());
   if(s.requested)
     samplerPreference=running&&s.requestedSound==MusicalSpi::Instrument::Sampler&&instrument==s.requestedSound&&
       !samplerPreviewStart&&!startupSampler&&SamplerLibrary::validSource(s.requestedSource)&&
@@ -760,6 +812,54 @@ static void finishStart() {
       for (auto& g : benchGeneration) g = 1;
     }
   }
+}
+#endif
+#if defined(ARDUINO_ARCH_RP2040)
+// Takes the reason out of the audio board's printed output report.
+class StopReason : public Stream {
+ public:
+  char name[32]="";
+  void reset(){matched=length=0;taking=done=false;name[0]=0;}
+  int available() override{return 0;}
+  int read() override{return -1;}
+  int peek() override{return -1;}
+  size_t write(uint8_t c) override{
+    static constexpr char key[]="last_reason=";
+    if(done)return 1;
+    if(taking){
+      if(c<=' '||c==','||length+1>=sizeof(name)){done=true;return 1;}
+      name[length++]=char(c);name[length]=0;return 1;
+    }
+    matched=c==uint8_t(key[matched])?matched+1:c==uint8_t(key[0])?1:0;
+    taking=matched==sizeof(key)-1;return 1;
+  }
+ private:
+  unsigned matched=0,length=0;bool taking=false,done=false;
+};
+static StopReason stopReason;
+// After an unasked stop: read why from the audio board, then start again unless
+// its output protected itself. The player's own start or preset load wins.
+static void serviceRecovery(){
+  using SynthRecovery::Stage;
+  const uint32_t now=millis();
+  if(recovery.stage==Stage::Asking){
+    const auto step=AudioUpdate::stepTextService(stopReason);
+    if(step==AudioUpdate::Step::Pending){
+      if(now-recovery.at<SynthRecovery::kAskMs)return;
+      AudioUpdate::stepCancel();
+    }
+    recovery.answer(step==AudioUpdate::Step::Done?stopReason.name:nullptr,now);
+    Serial.print("synth,event=stopped,reason=");Serial.print(recovery.reason);
+    Serial.print(",restart=");Serial.println(recovery.stage==Stage::Wait?1:0);
+    return;
+  }
+  if(running||pendingAction){recovery.stage=Stage::Idle;return;}
+  if(!Activity::idle(uint16_t(~Activity::Preview))||AudioUpdate::storageBusy()||presetInputBlocked||Joystick::busy())return;
+  if(recovery.stage==Stage::Ask){
+    stopReason.reset();
+    if(AudioUpdate::stepText("tone status")){recovery.stage=Stage::Asking;recovery.at=now;}
+    else recovery.answer(nullptr,now);
+  }else if(recovery.due(now)&&requestStart(instrument))recovery.starting();
 }
 #endif
 // Queues the start from the console. It runs from the synth setup job, and its
@@ -806,7 +906,7 @@ bool bend(float semitones) {
   const float applied=float(bendWord)/65536;
   unsigned keep=0;
   if(physicalStrings()){
-    for(unsigned i=0;i<8;++i)if(voiceSlots[i]&&MusicalSpi::physicalBass(double(voicePitch[i])/MusicalSpi::kPitchScale,applied)&&(!keep||int32_t(voiceSlots[i]-voiceSlots[keep-1])>=0))keep=i+1;
+    for(unsigned i=0;i<8;++i)if(voiceSlots[i]&&stringBass(double(voicePitch[i])/MusicalSpi::kPitchScale,applied)&&(!keep||int32_t(voiceSlots[i]-voiceSlots[keep-1])>=0))keep=i+1;
     if(queue.count+bassVictims(keep,applied)+1>MusicalSpi::kControlBudget||!retireBassExcept(keep,applied))return false;
   }
   MusicalSpi::Event e; e.kind = MusicalSpi::Bend; e.value = bendWord;
@@ -814,13 +914,13 @@ bool bend(float semitones) {
   globalBend = applied; return true;
 }
 bool retunePitch(uint16_t key, uint8_t tone, int32_t logHzQ24) {
-  if(monoActive()){if(key>=kMainKeyCount*2||tone>=monoKeys.keys[key].count||logHzQ24< -MusicalSpi::kLogHzLimitQ24||logHzQ24>MusicalSpi::kLogHzLimitQ24)return false;monoKeys.keys[key].pitches[tone]=logHzQ24;if(monoSelected.key==key&&monoSelected.tone==tone){MusicalSpi::Event e;e.kind=MusicalSpi::Retune;e.id=1;e.generation=monoGeneration;e.value=logHzQ24;if(!emit(e))return false;monoSelected.pitch=logHzQ24;}return monoSelect();}
+  if(monoActive()){if(key>=NoteSources::kCount||tone>=monoKeys.keys[key].count||logHzQ24< -MusicalSpi::kLogHzLimitQ24||logHzQ24>MusicalSpi::kLogHzLimitQ24)return false;monoKeys.keys[key].pitches[tone]=logHzQ24;if(monoSelected.key==key&&monoSelected.tone==tone){MusicalSpi::Event e;e.kind=MusicalSpi::Retune;e.id=1;e.generation=monoGeneration;e.value=logHzQ24;if(!emit(e))return false;monoSelected.pitch=logHzQ24;}return monoSelect();}
   if (!running || key >= kMainKeyCount || tone >= keys[key].count ||
       logHzQ24 < -MusicalSpi::kLogHzLimitQ24 || logHzQ24 > MusicalSpi::kLogHzLimitQ24) return false;
   MusicalSpi::Event e; e.kind = MusicalSpi::Retune; e.id = keys[key].ids[tone];
   e.generation = keys[key].generation;e.value=logHzQ24;
   if(!ownsVoice(e.id,e.generation))return false;
-  if(physicalStrings()&&MusicalSpi::physicalBass(double(logHzQ24)/MusicalSpi::kPitchScale,globalBend)){
+  if(physicalStrings()&&stringBass(double(logHzQ24)/MusicalSpi::kPitchScale,globalBend)){
     if(queue.count+bassVictims(e.id,globalBend)+1>MusicalSpi::kControlBudget||!retireBassExcept(e.id,globalBend))return false;
   }
   if(!emit(e))return false;if(physicalStrings()&&e.id<=8)voicePitch[e.id-1]=logHzQ24;return true;
@@ -832,7 +932,7 @@ bool retuneHz(uint16_t key, uint8_t tone, double hz) {
 namespace {
 // What the estimate reads of the Physical Strings sound being played. A change
 // to a whole table is judged with its replacement in place.
-DspBudget::Strings strings(){return {parameters,modSettings,&routes[0][0],tiltRoutes,modRoutes,controllerRoutes,&fx,monoConfig.mode()!=0,sampleInfo.enabled&&sampleInfo.length};}
+DspBudget::Strings strings(){return {parameters,modSettings,&routes[0][0],tiltRoutes,modRoutes,controllerRoutes,&fx,monoConfig.mode()!=0,sampleInfo.enabled&&sampleInfo.length,&physicalMatrix};}
 bool stringsFit(const DspBudget::Strings& next){return admit(DspBudget::cost(strings()),DspBudget::cost(next));}
 // Changes one value, or leaves it as it was when the sound would no longer fit.
 // The values of a whole sound are not judged one at a time.
@@ -912,8 +1012,7 @@ OutputMeter takeMeter() { const auto reading = running ? outputMeter : OutputMet
 void modelState(uint16_t* values, int32_t* depths) {
   memcpy(values, parameters, sizeof(parameters)); memcpy(depths, routes, sizeof(routes));
 }
-MusicalSpi::FxRack fxState() { return fx; }
-void fxState(MusicalSpi::FxRack& out) { out = fx; }
+const MusicalSpi::FxRack& fxState() { return fx; }
 bool takeBudgetRejection(){const bool rejected=budgetRejected;budgetRejected=false;return rejected;}
 // Admission for a rack: the DSP estimate, routing
 // and value limits, and room for `events` in the control budget.
@@ -974,9 +1073,6 @@ static bool fxEdit(const MusicalSpi::Event& change) {
   }
   fxAdopt(fxNext);return true;
 }
-uint16_t fxValue(unsigned row,unsigned column){return row<MusicalSpi::kFxRows&&column<MusicalSpi::kFxParameters?fx.values[row][column]:0;}
-int32_t fxRouteDepth(unsigned target,unsigned source){return target<SynthFx::kTargets&&source<SynthFx::kSources?fx.routes[target][source]:0;}
-unsigned fxSlot(unsigned slot){return slot<MusicalSpi::kFxCount?fx.order[slot]:0;}
 bool editFxValue(unsigned row,unsigned column,uint16_t value) {
   if(row>=MusicalSpi::kFxRows||column>=MusicalSpi::kFxParameters)return false;
   fxNext=fx;fxNext.values[row][column]=value;return fxEdit(MusicalSpi::fxRowEvent(fxNext,row));
@@ -1291,6 +1387,13 @@ bool applyControllerRoutes(const int32_t* depths){
  ConfigurationBatch ordered;if(running){MusicalSpi::Event e;e.kind=MusicalSpi::PresetBegin;emit(e);}memmove(controllerRoutes,depths,sizeof(controllerRoutes));for(unsigned id=0;id<MusicalSpi::kPhysicalParameters*2;++id)if(running){MusicalSpi::Event e;e.kind=MusicalSpi::ControllerRoute;e.id=id/2;e.velocity=id%2;e.value=depths[id];emit(e);}if(running){MusicalSpi::Event e;e.kind=MusicalSpi::PresetCommit;emit(e);}return true;
 }
 unsigned modulationRouteCount(unsigned source){unsigned count=0;if(source<2)for(unsigned id=0;id<MusicalSpi::kPhysicalParameters;++id)count+=modRoutes[id*2+source]!=0;return count;}
+const PhysicalMatrix::Patch& matrixState(){return physicalMatrix;}
+bool applyMatrix(const PhysicalMatrix::Patch& patch){
+  auto next=strings();next.matrix=&patch;
+  if(!patch.valid()||!stringsFit(next)||!roomForEdit(MusicalSpi::kMatrixEvents))return false;
+  physicalMatrix=patch;
+  return applyModulation(modSettings,modRoutes);
+}
 void modulationState(uint16_t* settings,int32_t* depths){memcpy(settings,modSettings,sizeof(modSettings));memcpy(depths,modRoutes,sizeof(modRoutes));}
 bool setModSetting(unsigned id,uint16_t value){
   if(!MusicalSpi::validModSetting(id,value)||!roomForEdit())return false;
@@ -1306,16 +1409,19 @@ bool applyModulation(const uint16_t* settings,const int32_t* depths){
   for(unsigned i=0;i<MusicalSpi::kModSettings;++i)if(!MusicalSpi::validModSetting(i,settings[i]))return false;
   for(unsigned i=0;i<MusicalSpi::kModRoutes;++i)if(!MusicalSpi::validModRoute(i/2,i%2,depths[i]))return false;
   {auto next=strings();next.settings=settings;next.modulation=depths;if(!stringsFit(next))return false;}
-  if(!roomForEdit(MusicalSpi::kModPresetEvents))return false;
+  if(!roomForEdit(MusicalSpi::kMatrixEvents))return false;
   ConfigurationBatch ordered;
   if(running){MusicalSpi::Event e;e.kind=MusicalSpi::PresetBegin;emit(e);}
   // The complete replacement is already validated. Applying individual route
   // limits here could reject a new destination before an old one is removed.
   memmove(modSettings,settings,sizeof(modSettings));memmove(modRoutes,depths,sizeof(modRoutes));
   if(running){
-    for(unsigned i=0;i<MusicalSpi::kModSettings;i+=2){
-      MusicalSpi::Event e;e.kind=MusicalSpi::ModSettingsPair;e.id=i;
-      e.value=int32_t(uint32_t(modSettings[i])|(uint32_t(modSettings[i+1])<<16));emit(e);
+    // Arduino defines word(...) as a conversion macro. Keep the accessor distinct.
+    auto matrixWordAt=[](unsigned i)->uint32_t{return i<MusicalSpi::kModSettings?modSettings[i]:
+      i<MusicalSpi::kMatrixStart?0:physicalMatrix.words[i-MusicalSpi::kMatrixStart];};
+    for(unsigned i=0;i<MusicalSpi::kMatrixStart+PhysicalMatrix::kWords;i+=4){
+      MusicalSpi::Event e;e.kind=MusicalSpi::MatrixWords;e.id=i;
+      e.value=int32_t(matrixWordAt(i)|(matrixWordAt(i+1)<<16));e.generation=matrixWordAt(i+2)|(matrixWordAt(i+3)<<16);emit(e);
     }
     for(unsigned id=0;id<MusicalSpi::kPhysicalParameters;++id)if(MusicalSpi::modRouteSent(id)){
       MusicalSpi::Event e;e.kind=MusicalSpi::ModRoutePair;e.id=id;
@@ -1360,11 +1466,12 @@ void requestStop() {
 #if defined(ARDUINO_ARCH_RP2040)
  SamplerLibrary::cancel();
 #endif
+ cancelRecovery();
  pendingAction = 2; }
 // A start or stop is queued, or a start is in progress and owns the audio link.
 bool pending() {
 #if defined(ARDUINO_ARCH_RP2040)
-  if(starting.active)return true;
+  if(starting.active||recovery.stage==SynthRecovery::Stage::Asking)return true;
 #endif
   return pendingAction != 0;
 }
@@ -1410,13 +1517,13 @@ static uint32_t signatureOf(bool playing){
  uint32_t key=2166136261u^uint32_t(wavetableSelected());
  key=rawHash(key,&wavetable,sizeof(wavetable));if(playing)key=rawHash(key,&monoConfig,sizeof(monoConfig));
  key=rawHash(key,parameters,sizeof(parameters));key=rawHash(key,routes,sizeof(routes));key=rawHash(key,tiltRoutes,sizeof(tiltRoutes));
- key=rawHash(key,modSettings,sizeof(modSettings));key=rawHash(key,modRoutes,sizeof(modRoutes));key=rawHash(key,controllerRoutes,sizeof(controllerRoutes));
+ key=rawHash(key,&physicalMatrix,sizeof(physicalMatrix));key=rawHash(key,modSettings,sizeof(modSettings));key=rawHash(key,modRoutes,sizeof(modRoutes));key=rawHash(key,controllerRoutes,sizeof(controllerRoutes));
  key=rawHash(key,&sampleInfo,sizeof(sampleInfo));key=rawHash(key,&fx,sizeof(fx));
  if(cached.known&&key==cached.key)return cached.value;
  uint32_t hash=2166136261u;const auto add=[&](uint32_t value){for(unsigned i=0;i<4;++i){hash^=uint8_t(value>>(8*i));hash*=16777619u;}};
  if(wavetableSelected())for(unsigned i=0;i<WavetableSynth::kWords;++i)add(WavetableSynth::word(wavetable,i));
  if(playing){add(monoConfig.flags);add(monoConfig.glideMs);if(monoConfig.poly)add(monoConfig.poly);}
- {for(auto value:parameters)add(value);for(const auto& row:routes)for(auto v:row)add(uint32_t(v));for(auto v:tiltRoutes)add(uint32_t(v));for(auto v:modSettings)add(v);for(auto v:modRoutes)add(uint32_t(v));for(auto v:controllerRoutes)add(uint32_t(v));add(sampleInfo.crc);add(sampleInfo.length);add(sampleInfo.enabled);add(sampleInfo.gain);add(sampleInfo.direct);add(sampleInfo.loop.mode);add(sampleInfo.loop.start);add(sampleInfo.loop.end);add(sampleInfo.loop.crossfade);}
+ {for(auto value:parameters)add(value);for(const auto& row:routes)for(auto v:row)add(uint32_t(v));for(auto v:tiltRoutes)add(uint32_t(v));for(auto v:physicalMatrix.words)add(v);for(auto v:modSettings)add(v);for(auto v:modRoutes)add(uint32_t(v));for(auto v:controllerRoutes)add(uint32_t(v));add(sampleInfo.crc);add(sampleInfo.length);add(sampleInfo.enabled);add(sampleInfo.gain);add(sampleInfo.direct);add(sampleInfo.loop.mode);add(sampleInfo.loop.start);add(sampleInfo.loop.end);add(sampleInfo.loop.crossfade);}
  for(auto id:fx.order)add(id);for(const auto& row:fx.values)for(auto v:row)add(v);for(auto v:fx.steps)add(v);for(const auto& row:fx.routes)for(auto v:row)add(uint32_t(v));
  // Not Dynamic JI's settings or the arpeggiator's: changing those does not edit the sound.
  cached={key,hash,true};return hash;
@@ -1475,6 +1582,8 @@ void servicePending() {
     if(serviceStart())finishStart();
     return;
   }
+  if(recovery.stage!=SynthRecovery::Stage::Idle)serviceRecovery();
+  if(recovery.stage==SynthRecovery::Stage::Asking)return; // The question owns the link.
   if (!pendingAction || (pendingAction==1&&int32_t(millis()-presetLeaseUntil)<0)) return;
   if (!running && pendingAction==1 && Joystick::busy()) return;
   const uint8_t action=pendingAction;
@@ -1508,15 +1617,17 @@ void fadeOutput(unsigned ms){
   if(ms!=outputFadeMs){outputFadeMs=uint16_t(ms);outputFadePending=true;}
 }
 // Dynamic JI's Purity and Glide routes read the inputs the synth's routes
-// read: tilt after the sound's polarity, neutral when off or stale.
+// read: tilt after the sound's polarity, neutral when off or stale. It runs
+// with the synth stopped too: MIDI output follows its notes.
 void jiService(){
-  if(!DynamicTuning::enabled())return;
-  const auto* shared=fx.values[SynthFx::kShared];
-  DynamicTuning::inputs({joystickMod,int16_t(SynthFx::tiltPolarity(tiltX,shared[SynthFx::kTiltX])),int16_t(SynthFx::tiltPolarity(tiltY,shared[SynthFx::kTiltY])),pedalExpression});
+  if(DynamicTuning::enabled()){
+    const auto* shared=fx.values[SynthFx::kShared];
+    DynamicTuning::inputs({joystickMod,int16_t(SynthFx::tiltPolarity(tiltX,shared[SynthFx::kTiltX])),int16_t(SynthFx::tiltPolarity(tiltY,shared[SynthFx::kTiltY])),pedalExpression});
+  }
   DynamicTuning::service(millis());
 }
 void __not_in_flash_func(service)() {
-  if(running)jiService();
+  jiService();
   if(sampleInfo.uploading&&uint32_t(millis()-sampleActivity)>16000)sampleCancel();
   if(attackUpload.active&&uint32_t(millis()-attackUpload.activity)>16000)attackCancel();
   if (handoff==Handoff::None) {
@@ -1547,7 +1658,7 @@ void __not_in_flash_func(service)() {
   if(tiltPending && running && queue.count<=MusicalSpi::kControlBudget-MusicalSpi::kTiltPresetEvents && applyTiltRoutes(tiltRoutes)){tiltPending=false;motionPending=rockPending=true;}
   if(controllerPending&&running&&queue.count+2+MusicalSpi::kPhysicalParameters*2<=MusicalSpi::kControlBudget&&applyControllerRoutes(controllerRoutes))controllerPending=false;
   if(performancePending&&running&&queue.count<MusicalSpi::kControlBudget){MusicalSpi::Event e;e.kind=MusicalSpi::PerformanceInput;e.id=pedalDown;e.velocity=pedalType;e.pressure=pedalExpression;e.value=joystickMod;if(instrument==MusicalSpi::Instrument::Sampler&&pedalType==1)e.timestamp_us=uint32_t(pedalPosition)+1;if(emit(e))performancePending=false;}
-  if(modPending&&running&&queue.count+MusicalSpi::kModPresetEvents<=MusicalSpi::kControlBudget&&applyModulation(modSettings,modRoutes))modPending=false;
+  if(modPending&&running&&queue.count+MusicalSpi::kMatrixEvents<=MusicalSpi::kControlBudget&&applyModulation(modSettings,modRoutes))modPending=false;
   if(motionPending&&running&&queue.count<MusicalSpi::kControlBudget){MusicalSpi::Event e;e.kind=MusicalSpi::Tilt;const auto* shared=fx.values[SynthFx::kShared];e.value=SynthFx::tiltPolarity(tiltX,shared[SynthFx::kTiltX]);e.pressure=SynthFx::tiltPolarity(tiltY,shared[SynthFx::kTiltY])+32767;if(emit(e))motionPending=false;}
   // Mod Spring's motion: Rock or Shake, whichever the sound's spring follows.
   // Both are zero at rest, so there is no idle traffic; a Pressure spring
@@ -1655,8 +1766,11 @@ void __not_in_flash_func(service)() {
       ++benchStep;
     }
   }
+  // Core 0 itself was away, in a flash write: audio has not kept it waiting.
+  if(now-servicedAt>50)waitingSince=now;
+  servicedAt=now;
   const auto checkProgressTimeout = [now] {
-    if (now - waitingSince > 100) { ++faults; stop(); }
+    if (now - waitingSince > 100) { ++faults; stop(); recovery.fault(now); }
   };
   if(transferActive) {
     if(dma_channel_is_busy(musicRx) || spi_is_busy(spi0)){checkProgressTimeout();return;}
@@ -1665,7 +1779,8 @@ void __not_in_flash_func(service)() {
     maxDmaUs=std::max(maxDmaUs,time_us_32()-dmaStartUs);
     digitalWrite(kPinAudioCs,HIGH);transferActive=false;
     awaitingLow=true;lastSend=now;++sent;
-    if(!MusicalSpi::valid(reply)||reply.session!=session||reply.fault||reply.sequence!=sequence-1){Serial.print("synth,reply_fault,valid=");Serial.print(MusicalSpi::valid(reply));Serial.print(",magic=");Serial.print(reply.magic,HEX);Serial.print(",sequence=");Serial.print(reply.sequence);Serial.print(",expected=");Serial.print(sequence-1);Serial.print(",session_match=");Serial.print(reply.session==session);Serial.print(",fault=");Serial.println(reply.fault);++faults;stop();return;}
+    if(hold!=Hold::Sent)leaseHeldUntil=0;
+    if(!MusicalSpi::valid(reply)||reply.session!=session||reply.fault||reply.sequence!=sequence-1){Serial.print("synth,reply_fault,valid=");Serial.print(MusicalSpi::valid(reply));Serial.print(",magic=");Serial.print(reply.magic,HEX);Serial.print(",sequence=");Serial.print(reply.sequence);Serial.print(",expected=");Serial.print(sequence-1);Serial.print(",session_match=");Serial.print(reply.session==session);Serial.print(",fault=");Serial.println(reply.fault);++faults;stop();recovery.fault(now);return;}
     waitingSince=now;
     if (handoff==Handoff::Wait && reply.count && reply.events[reply.count-1].kind==MusicalSpi::Quiesced)
       handoff=reply.events[reply.count-1].velocity?Handoff::Rejected:Handoff::Received;
@@ -1700,6 +1815,7 @@ void __not_in_flash_func(service)() {
     if (digitalRead(kPinAudioIrq)) {checkProgressTimeout();return;}
     waitingSince=now;
     digitalWrite(kPinMainIrq, LOW); awaitingLow = false;
+    if(hold==Hold::Sent)hold=Hold::Taken;
     if (handoff==Handoff::Received) handoff=Handoff::Complete;
     return;
   }
@@ -1707,12 +1823,12 @@ void __not_in_flash_func(service)() {
   if (!digitalRead(kPinAudioIrq)) {checkProgressTimeout();return;}
   waitingSince = now;
   if (handoff==Handoff::Wait && now-lastSend<1) return;
-  if (handoff==Handoff::None && !queue.count &&
+  if (handoff==Handoff::None && !queue.count && hold!=Hold::Wanted &&
       now-lastSend < (catalogReading&&!catalogReply.complete()?1u:AudioUpdateProtocol::kPerformanceInputPeriodMs)) return;
   if(now-controlWindowMs>=controlPeriodMs){controlWindowMs=now;controlFrames=0;}
   const auto next=queue.nextKind();
   const bool continuous=next==MusicalSpi::Pressure||next==MusicalSpi::Retune||next==MusicalSpi::Bend||next==MusicalSpi::Tilt||next==MusicalSpi::Rock;
-  if(continuous&&!queue.transitions&&(controlFrames>=3||(controlPeriodMs>=20&&now-lastControlSendMs<5)))return;
+  if(continuous&&hold!=Hold::Wanted&&!queue.transitions&&(controlFrames>=3||(controlPeriodMs>=20&&now-lastControlSendMs<5)))return;
   if(continuous){++controlFrames;lastControlSendMs=now;}
   const uint32_t cpuStart=time_us_32();
   request = {}; reply = {};
@@ -1725,6 +1841,8 @@ void __not_in_flash_func(service)() {
     request.events[0].generation=switchExciter.crc;
     handoff=Handoff::Wait;
   } else if (handoff==Handoff::None) {
+    if(hold==Hold::Wanted){request.events[request.count++].kind=MusicalSpi::LeaseHold;hold=Hold::Sent;leaseHeldUntil=(now+MusicalSpi::kLeaseHoldMs+20)|1;}
+    else hold=Hold::None;
     while (request.count < MusicalSpi::kFrameEvents && queue.popPriority(request.events[request.count])) ++request.count;
   }
   static uint32_t chargeSent=0;static unsigned lastChargeGrant=0;
@@ -1744,6 +1862,18 @@ void __not_in_flash_func(service)() {
   dma_start_channel_mask((1u<<musicRx)|(1u<<musicTx));
   frameCpuUs=time_us_32()-cpuStart;
 
+#endif
+}
+// Before a flash write, which stops core 0 for longer than audio's lease. It
+// waits for the one frame that says so: about a millisecond, and 10 at most.
+void holdLease(){
+#if defined(ARDUINO_ARCH_RP2040)
+  if(!running||handoff!=Handoff::None)return;
+  hold=Hold::Wanted;++holds;
+  const uint32_t started=time_us_32();
+  while(running&&hold!=Hold::Taken&&time_us_32()-started<10000)service();
+  if(hold==Hold::Wanted)hold=Hold::None;
+  if(running&&hold!=Hold::Taken)++holdMisses;
 #endif
 }
 void __not_in_flash_func(observeKeyDampers)(const HallScanFrame& frame){
@@ -1767,13 +1897,19 @@ void __not_in_flash_func(observeKeyDampers)(const HallScanFrame& frame){
   (void)frame;
 #endif
 }
+// The key a sampler picks a zone by, from 1; an incoming note no key plays has none.
+static uint16_t samplerKey(unsigned source){
+  if(!NoteSources::isIncoming(source))return uint16_t(source+1);
+  const uint8_t key=NoteSources::keyOf(source);return key==NoteSources::kNoKey?0:uint16_t(key+1);
+}
 void handleVelocityEvent(const HallVelocityEvent& e) {
   if (!running||presetInputBlocked||(instrument==MusicalSpi::Instrument::Sampler?
       !samplerAcceptsNotes():switchReadinessPending)) return;
   if (e.type == HallVelocityEventType::Reset) { panic(); return; }
-  if (e.key_id >= kMainKeyCount*2) return;
+  if (e.key_id >= NoteSources::kCount) return;
+  const auto& played=NoteSources::entry(e.key_id,mapping);const uint8_t place=NoteSources::keyOf(e.key_id);
   if(monoActive()&&!bench){
-    if(e.type==HallVelocityEventType::NoteOn){const auto& m=mapping[e.key_id%kMainKeyCount];int32_t pitches[4];if(!m.count||m.count>4)return;for(unsigned t=0;t<m.count;++t){if(!std::isfinite(m.tones[t].pitch)||m.tones[t].pitch<0||m.tones[t].pitch>127)return;pitches[t]=MusicalSpi::logHzForMidi(m.tones[t].pitch);}monoOn(e.key_id,pitches,m.count,e.velocity,0,e.high_t_us);}
+    if(e.type==HallVelocityEventType::NoteOn){const auto& m=played;int32_t pitches[4];if(!m.count||m.count>4)return;for(unsigned t=0;t<m.count;++t){if(!std::isfinite(m.tones[t].pitch)||m.tones[t].pitch<0||m.tones[t].pitch>127)return;pitches[t]=MusicalSpi::logHzForMidi(m.tones[t].pitch);}monoOn(e.key_id,pitches,m.count,e.velocity,0,e.high_t_us);}
     else if(e.type==HallVelocityEventType::NoteOff){monoKeys.off(e.key_id);monoSelect(e.velocity,e.high_t_us);}
     else if(e.type==HallVelocityEventType::Pressure)monoPressure(e.key_id,e.travel16);
     return;
@@ -1783,38 +1919,39 @@ void handleVelocityEvent(const HallVelocityEvent& e) {
   if (e.type == HallVelocityEventType::NoteOn) {
     if (key.count) { panic(); return; }
     const bool direct=instrument==MusicalSpi::Instrument::Sampler&&samplerDirect;
-    const unsigned needed=direct?unsigned(samplerAssigned[e.key_id%kMainKeyCount]):mapping[e.key_id%kMainKeyCount].count;
+    const unsigned needed=direct?unsigned(place!=NoteSources::kNoKey&&samplerAssigned[place]):played.count;
     if(!needed)return;
     if(needed>4){++voiceExhausted;return;}
     for(unsigned i=0;i<needed;++i) {
-      const double pitch=direct?69.:double(mapping[e.key_id%kMainKeyCount].tones[i].pitch);
+      const double pitch=direct?69.:double(played.tones[i].pitch);
       if(!std::isfinite(pitch) || pitch<0 || pitch>127){++voiceExhausted;return;}
     }
     int32_t pitches[4]={};int newestBass=-1;
-    for(unsigned i=0;i<needed;++i){pitches[i]=MusicalSpi::logHzForMidi(direct?69.:double(mapping[e.key_id%kMainKeyCount].tones[i].pitch));if(physicalStrings()&&MusicalSpi::physicalBass(double(pitches[i])/MusicalSpi::kPitchScale,globalBend))newestBass=i;}
-    unsigned activeNeeded=0;for(unsigned i=0;i<needed;++i)activeNeeded+=newestBass<0||int(i)==newestBass||!MusicalSpi::physicalBass(double(pitches[i])/MusicalSpi::kPitchScale,globalBend);
+    for(unsigned i=0;i<needed;++i){pitches[i]=MusicalSpi::logHzForMidi(direct?69.:double(played.tones[i].pitch));if(physicalStrings()&&stringBass(double(pitches[i])/MusicalSpi::kPitchScale,globalBend))newestBass=i;}
+    unsigned activeNeeded=0;for(unsigned i=0;i<needed;++i)activeNeeded+=newestBass<0||int(i)==newestBass||!stringBass(double(pitches[i])/MusicalSpi::kPitchScale,globalBend);
     const unsigned voiceLimit=instrument==MusicalSpi::Instrument::Sampler?(samplerLoading.phase==1?Sampler::kDefaultHeld:samplerLoading.voices):instrument==MusicalSpi::Instrument::Wavetable?8:heldLimit(instrument);
     unsigned available=0;for(unsigned i=0;i<voiceLimit;++i)available+=!voiceSlots[i];const unsigned victims=newestBass>=0?bassVictims(0,globalBend):0;
     if(bench||available+victims<activeNeeded||queue.count+activeNeeded+victims>MusicalSpi::kQueueCapacity){++voiceExhausted;return;}
     if(newestBass>=0&&!retireBassExcept(0,globalBend)){panic();return;}
     key.generation=newGeneration();key.count=needed;
     for(unsigned tone=0,slot=0;tone<needed;++tone){
-      if(newestBass>=0&&int(tone)!=newestBass&&MusicalSpi::physicalBass(double(pitches[tone])/MusicalSpi::kPitchScale,globalBend))continue;
+      if(newestBass>=0&&int(tone)!=newestBass&&stringBass(double(pitches[tone])/MusicalSpi::kPitchScale,globalBend))continue;
       while(voiceSlots[slot])++slot;key.ids[tone]=slot+1;voiceSlots[slot]=key.generation;
       if(physicalStrings()&&slot<8)voicePitch[slot]=pitches[tone];++slot;
     }
     if (key.count) { expressionState = {}; expressionState.key = e.key_id; expressionState.held = true; expressionState.velocity = e.velocity; expressionState.logPitchQ24=pitches[0]; }
-    const bool tuned=jiActive();const uint32_t nowMs=millis();
+    const bool tuned=jiActive();
     for (unsigned i = 0; i < key.count; ++i) {
       if(!key.ids[i])continue;
-      const double pitch = direct?69.:double(mapping[e.key_id%kMainKeyCount].tones[i].pitch);
+      const double pitch = direct?69.:double(played.tones[i].pitch);
       if (!std::isfinite(pitch) || pitch < 0 || pitch > 127) { panic(); return; }
       MusicalSpi::Event message;
       message.kind = MusicalSpi::On; message.id = key.ids[i];
-      if(instrument==MusicalSpi::Instrument::Sampler)message.reserved=e.key_id+1;
+      if(instrument==MusicalSpi::Instrument::Sampler)message.reserved=samplerKey(e.key_id);
       message.generation = key.generation; message.timestamp_us = e.high_t_us;
       message.value = MusicalSpi::logHzForMidi(pitch); message.velocity = e.velocity;
-      if(tuned){message.value=DynamicTuning::press(e.key_id,i,message.value,nowMs);if(physicalStrings()&&key.ids[i]<=8)voicePitch[key.ids[i]-1]=message.value;}
+      // Dynamic JI heard the key as it arrived (MidiOutput): start where it put the tone.
+      if(tuned){message.value=DynamicTuning::tuned(e.key_id,i,message.value);if(physicalStrings()&&key.ids[i]<=8)voicePitch[key.ids[i]-1]=message.value;}
       if(trackDamper){message.reserved|=MusicalSpi::kPianoKeyTracking;message.pressure=damperLift[e.key_id]=Sampler::keyDamperLift(HallLinearization::travel16ToMm100(e.travel16));}
       if (!emit(message)) { clearKeys(); return; }
       if(tuned)DynamicTuning::bind(e.key_id,i,key.ids[i],key.generation);
@@ -1837,20 +1974,20 @@ void handleVelocityEvent(const HallVelocityEvent& e) {
       }
       if (!emit(message) && message.kind == MusicalSpi::Off) { clearKeys(); return; }
     }
-    if (e.type == HallVelocityEventType::NoteOff) {for(unsigned i=0;i<key.count;++i)releaseSlot(key.ids[i],key.generation);if(key.count)DynamicTuning::release(e.key_id,millis());key.count=0;}
+    if (e.type == HallVelocityEventType::NoteOff) {for(unsigned i=0;i<key.count;++i)releaseSlot(key.ids[i],key.generation);key.count=0;}
   }
 }
 bool performanceOn(unsigned slot,double pitch,uint8_t velocity,uint16_t pressure,uint16_t source,uint32_t timestamp) {
   return std::isfinite(pitch)&&pitch>=0&&pitch<=127&&performanceOnPrepared(slot,MusicalSpi::logHzForMidi(pitch),velocity,pressure,source,timestamp);
 }
-// Arpeggiator and Sketchbook voices own single-tone keys after the local and linked keys.
-constexpr unsigned kArpBase=kMainKeyCount*2;
+// Arpeggiator and Sketchbook voices own single-tone keys after every note source's.
+constexpr unsigned kArpBase=NoteSources::kCount;
 static bool slotOn(unsigned index,int32_t logHzQ24,uint8_t velocity,uint16_t pressure,uint16_t source,uint32_t timestamp,int32_t toneLogHzQ24) {
   if(presetInputBlocked||(!playable()&&!samplerAcceptsNotes())||bench||logHzQ24<-MusicalSpi::kLogHzLimitQ24||logHzQ24>MusicalSpi::kLogHzLimitQ24||queue.count+3>MusicalSpi::kControlBudget)return false;
   if(monoActive())return monoOn(index,&logHzQ24,1,velocity,pressure,timestamp);
   auto& key=keys[index];if(key.count)return false;
   // Arp owns at most eight held voices even on an expanded classic preset.
-  if(physicalStrings()&&MusicalSpi::physicalBass(double(logHzQ24)/MusicalSpi::kPitchScale,globalBend)&&!retireBassExcept(0,globalBend))return false;
+  if(physicalStrings()&&stringBass(double(logHzQ24)/MusicalSpi::kPitchScale,globalBend)&&!retireBassExcept(0,globalBend))return false;
   constexpr unsigned limit=Arpeggio::kVoices;unsigned id=0;for(unsigned i=0;i<limit;++i)if(!voiceSlots[i]){id=i+1;break;}
   if(!id){++voiceExhausted;return false;}
   key.count=1;key.ids[0]=id;key.generation=newGeneration();voiceSlots[id-1]=key.generation;
@@ -1859,11 +1996,11 @@ static bool slotOn(unsigned index,int32_t logHzQ24,uint8_t velocity,uint16_t pre
   if(jiActive())logHzQ24=index>=kArpBase&&index<kArpBase+Arpeggio::kVoices?DynamicTuning::follow(index-kArpBase,source,toneLogHzQ24,logHzQ24,uint16_t(id),key.generation)
                                                                          :DynamicTuning::press(index,0,logHzQ24,millis());
   if(physicalStrings()&&id<=8)voicePitch[id-1]=logHzQ24;
-  MusicalSpi::Event e;e.kind=MusicalSpi::On;e.id=id;e.generation=key.generation;e.value=logHzQ24;e.velocity=velocity;e.timestamp_us=timestamp;if(instrument==MusicalSpi::Instrument::Sampler)e.reserved=source%kMainKeyCount+1;
+  MusicalSpi::Event e;e.kind=MusicalSpi::On;e.id=id;e.generation=key.generation;e.value=logHzQ24;e.velocity=velocity;e.timestamp_us=timestamp;if(instrument==MusicalSpi::Instrument::Sampler)e.reserved=samplerKey(source);
   if(!emit(e)){key={};voiceSlots[id-1]=0;return false;}
   if(jiActive()&&!(index>=kArpBase&&index<kArpBase+Arpeggio::kVoices))DynamicTuning::bind(index,0,uint16_t(id),key.generation);
   e.kind=MusicalSpi::Pressure;e.reserved=0;e.pressure=pressure;emit(e);
-  expressionState={uint16_t(source%kMainKeyCount),pressure,velocity,0,true,logHzQ24};return true;
+  expressionState={uint16_t(NoteSources::isIncoming(source)?source:source%kMainKeyCount),pressure,velocity,0,true,logHzQ24};return true;
 }
 static void slotOff(unsigned index){
  if(monoActive()){monoKeys.off(index);monoSelect();return;}auto& key=keys[index];
@@ -1874,11 +2011,11 @@ static void slotPressure(unsigned index,uint16_t pressure){
  MusicalSpi::Event e;e.kind=MusicalSpi::Pressure;e.id=key.ids[0];e.generation=key.generation;e.pressure=pressure;emit(e);expressionState.pressure=pressure;
 }
 bool performanceOnPrepared(unsigned slot,int32_t logHzQ24,uint8_t velocity,uint16_t pressure,uint16_t source,uint32_t timestamp,int32_t toneLogHzQ24) {
-  return slot<Arpeggio::kVoices&&slotOn(kMainKeyCount*2+slot,logHzQ24,velocity,pressure,source,timestamp,toneLogHzQ24?toneLogHzQ24:logHzQ24);
+  return slot<Arpeggio::kVoices&&slotOn(kArpBase+slot,logHzQ24,velocity,pressure,source,timestamp,toneLogHzQ24?toneLogHzQ24:logHzQ24);
 }
-void performanceOff(unsigned slot){if(slot<Arpeggio::kVoices)slotOff(kMainKeyCount*2+slot);}
-void performancePressure(unsigned slot,uint16_t pressure){if(slot<Arpeggio::kVoices)slotPressure(kMainKeyCount*2+slot,pressure);}
-constexpr unsigned kSketchBase=kMainKeyCount*2+Arpeggio::kVoices;
+void performanceOff(unsigned slot){if(slot<Arpeggio::kVoices)slotOff(kArpBase+slot);}
+void performancePressure(unsigned slot,uint16_t pressure){if(slot<Arpeggio::kVoices)slotPressure(kArpBase+slot,pressure);}
+constexpr unsigned kSketchBase=kArpBase+Arpeggio::kVoices;
 bool sketchOn(unsigned slot,double pitch,uint8_t velocity,uint16_t pressure,uint16_t source,uint32_t timestamp){
   return slot<kSketchVoices&&std::isfinite(pitch)&&pitch>=0&&pitch<=127&&slotOn(kSketchBase+slot,MusicalSpi::logHzForMidi(pitch),velocity,pressure,source,timestamp,0);
 }
@@ -1923,6 +2060,8 @@ void status(Stream& out) {
   out.print(",instrument="); out.print(unsigned(instrument));
   out.print(",bend_semitones="); out.print(globalBend);
   out.print(",frames="); out.print(sent); out.print(",faults="); out.print(faults);
+  out.print(",lease_holds=");out.print(holds);out.print(",lease_hold_misses=");out.print(holdMisses);
+  out.print(",unasked_stops=");out.print(recovery.stops);out.print(",last_stop=");out.print(recovery.reason);
 #if defined(ARDUINO_ARCH_RP2040)
   out.print(",control_window_hz=");out.print(1000/controlPeriodMs);out.print(",spi_dma=1,spi_cpu_mean_us=");out.print(measuredFrames?uint32_t(cpuTotalUs/measuredFrames):0);out.print(",spi_cpu_max_us=");out.print(maxCpuUs);out.print(",spi_wall_max_us=");out.print(maxDmaUs);
 #endif
@@ -1949,6 +2088,7 @@ bool saveStartup(const ThresholdStrike::Config& c){
 }
 void restoreStartupSound(){
  const auto& sound=UserSettings::get().sound;
+ if(UserSettings::get().profileSound&&restorePresetReference())return;
  if(sound.medium==UserSettings::Sound::Sampler){
   startupSampler=requestSamplerStart(sound.slot);
   if(startupSampler)return;

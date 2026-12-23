@@ -1,6 +1,9 @@
 #pragma once
 #include "battery_policy.h"
 #include "dynamic_tuning.h"
+#include "stick_jobs.h"
+#include "midi_config.h"
+#include "midi_in_config.h"
 #include "../musical/arpeggiator.h"
 #include "../sampler/library.h"
 #include "../update/listening_levels.h"
@@ -19,6 +22,12 @@ struct Sound {
   uint16_t slot = 0;
   uint8_t medium = Unset, reserved = 0;
 };
+// The silence that starts a new Sketchbook idea, in half seconds.
+constexpr uint32_t kSketchGapStepMs = 500;
+constexpr uint8_t kMinSketchGap = 1, kMaxSketchGap = 10, kDefaultSketchGap = 5;
+// How long the stick button is held to open the menu or leave it, in twentieths of a second.
+constexpr uint32_t kStickHoldStepMs = 50;
+constexpr uint8_t kMinStickHold = 5, kMaxStickHold = 20, kDefaultStickHold = 10;
 struct Values {
   // Zero in the arp tempo word delegates to the legacy performance record.
   uint32_t arp[Arpeggio::kWords] = {};
@@ -50,16 +59,44 @@ struct Values {
   uint8_t ratioChoices[14] = {};
   uint32_t ratioTunings[14] = {};
   DynamicTuning::SoundSettings jiMine;
+  // noteDisplay: what Performance shows for the notes being played (a
+  // NoteDisplay::Mode): 0 nothing, 1 (older records too) their names, 2 step
+  // and octave numbers, 3 MIDI note numbers.
+  uint8_t noteDisplay = 1;
+  uint8_t spare2 = 0;  // Zero.
+  uint8_t sketchGap = kDefaultSketchGap;  // Spare, and so zero, in 1.0.3's records.
+  // profile: the one last loaded or saved, 1 to 8; 0 none. profileSound: the
+  // profile whose own copy of an unsaved sound plays, and so starts the board,
+  // in place of `sound`; 0 none. Both 0 in older records.
+  uint8_t profileSound = 0;
+  uint8_t profile = 0;
+  // The stick on Performance (Setup > Stick). Zero in records from before it, and
+  // then loaded as here.
+  StickJobs::Config stick;
+  // transpose: tuning steps added to the chosen geometry's notes; 0 in older records.
+  int16_t transpose = 0;
+  uint16_t spare3 = 0;  // Zero.
+  MidiOutput::Config midi;  // MPE and aftertouch, for the synth that listens.
+  MidiIn::Config midiIn;    // The MIDI inputs, and whose clock sets the tempo.
+  uint8_t stickHold = kDefaultStickHold;
+  uint8_t spare4[3] = {};   // Zero.
   // Add new preferences here, at the end, with their defaults. Stored records
   // carry their length, so older ones load with the newer fields defaulted.
 };
 void begin();
 const Values& get();
 void set(uint8_t Values::*field, uint8_t value);
+// Every preference back to a new board's, except what is not the menu's to set:
+// the sound that plays, the volume, and the turn that follows the layout.
+void restoreDefaults();
 void rememberLevels(uint16_t levels);
 void rememberPower(const BatteryPolicy::Settings& power);
-void rememberGeometry(const Geometry& geometry);
+void rememberGeometry(const Geometry& geometry, int transpose);
+void rememberStick(const StickJobs::Config& config);
+inline uint16_t stickHoldMs() { return uint16_t(get().stickHold * kStickHoldStepMs); }
 void rememberJi(const DynamicTuning::SoundSettings& settings);
+void rememberMidi(const MidiOutput::Config& config);
+void rememberMidiIn(const MidiIn::Config& config);
 void seedGeometry(const Geometry& geometry);
 void seedArp(const Arpeggio::Config& config);
 bool pending();

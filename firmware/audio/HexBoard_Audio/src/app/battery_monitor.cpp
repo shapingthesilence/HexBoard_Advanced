@@ -21,15 +21,46 @@ unsigned failedPolls=0;
 bool low=false, depleted=false;
 uint32_t lowSince=0;
 bool initialized=false,have=false,statusLow=false;
+// An empty holder leaves PACK+ a few capacitors. The charger fills them, stops
+// and starts again, so the gauge it powers reads a voltage that swings by
+// hundreds of millivolts from poll to poll while STAT flickers. A fitted cell
+// moves a few. Once absent, charging stops, so only a real cell can keep the
+// gauge answering without its voltage running down.
+constexpr int kSwingMv = 60;
+constexpr unsigned kSwings = 4, kReturnPolls = 10;
+constexpr uint32_t kSwingWindowMs = 20000;
+bool absent=false,rising=true;
+int turnMv=0,returnMv=0;
+unsigned swings=0,answered=0;
+uint32_t swingAt=0;
 uint16_t packMv() { return (uint32_t(voltage)*5+32)/64; }
 bool validReading(uint32_t now, uint16_t mv) {
   return have && now-lastGood < kFreshMs && mv >= 2500 && mv <= 4350;
 }
+void trackPresence(uint32_t now, int mv) {
+  if (absent) {
+    if (!answered++) { returnMv = mv; return; }
+    if (answered <= kReturnPolls) return;
+    answered = 0;
+    if (mv + kSwingMv < returnMv) return;
+    absent = false; swings = 0; turnMv = mv;
+    return;
+  }
+  if (!turnMv) turnMv = mv;
+  if (rising ? mv > turnMv : mv < turnMv) { turnMv = mv; return; }
+  if ((rising ? turnMv - mv : mv - turnMv) < kSwingMv) return;
+  rising = !rising; turnMv = mv;
+  if (!swings || now - swingAt >= kSwingWindowMs) { swings = 0; swingAt = now; }
+  if (++swings >= kSwings && BatteryWake::active() && now - statusChanged < 2000) {
+    absent = true; answered = 0;
+  }
+}
 void pollFailed() {
   if (phase == Phase::Rate) return; // Voltage and SOC already published.
   low = depleted = false;
+  answered = 0;
   if (failedPolls < kMissingPolls) ++failedPolls;
-  if (failedPolls == kMissingPolls) have = false;
+  if (failedPolls == kMissingPolls) { have = false; absent = true; }
 }
 void publishReading(uint32_t now, uint16_t rawSoc) {
   voltage = pendingVoltage;
@@ -45,6 +76,7 @@ void publishReading(uint32_t now, uint16_t rawSoc) {
   lastGood = now;
   have = true;
   failedPolls = 0;
+  trackPresence(now, int(mv));
 }
 #if defined(ARDUINO_ARCH_RP2040)
 void launch(uint8_t reg){
@@ -59,6 +91,7 @@ void begin() {
   const uint32_t now = millis();
   initialized = true;
   have = low = depleted = false;
+  absent = false; rising = true; turnMv = 0; swings = answered = 0;
   failedPolls = 0;
   lastPoll = now - kPollMs;
   statusChanged = now;
@@ -74,9 +107,14 @@ void service(){
  const uint32_t now = millis();
  const uint16_t mv = packMv();
  const bool wasPulsing = BatteryWake::recoveryPulsing();
- BatteryWake::automaticService(validReading(now, mv), mv, failedPolls == kMissingPolls);
+ // Keep pulsing until a cell is confirmed, also while the last pulse's charge
+ // keeps the gauge answering. A reading outside the charging range gets none.
+ const bool reading = validReading(now, mv);
+ BatteryWake::automaticService(reading && !absent, mv, failedPolls == kMissingPolls ||
+                               (absent && reading && mv >= 2800 && mv <= 4250));
  const bool low=!digitalRead(HexBoardAudioHardware::kPinChargerStatus);
  if(low!=statusLow){statusLow=low;statusChanged=now;}
+ if (wasPulsing || BatteryWake::active()) answered = 0; // Readings from before a charge say nothing after it.
  if (wasPulsing || BatteryWake::recoveryPulsing()) {
    // Charger-driven PACK+ can power the gauge even with the holder empty.
    // Only accept a reading acquired with the recovery drive off.
@@ -97,15 +135,15 @@ void service(){
  crate=int16_t(raw);phase=Phase::Idle;
 #endif
 }
-int16_t rate(){return validReading(millis(),packMv())?crate:BatteryStatus::kRateUnknown;}
+int16_t rate(){return validReading(millis(),packMv())&&!absent?crate:BatteryStatus::kRateUnknown;}
 uint32_t packed(){
  const uint32_t now=millis();
- const bool valid=validReading(now,packMv());
+ const bool valid=validReading(now,packMv())&&!absent;
  const unsigned rounded=(unsigned(soc)+128)/256;
  const unsigned percent=valid?(rounded>100?100:rounded):BatteryStatus::kUnknown;
  // BQ25302 fault STAT blinks at 1 Hz. Require a stable level longer than a half-cycle.
  const bool enabled=BatteryWake::active();const bool known=!enabled||now-statusChanged>=1000;
  return BatteryStatus::encode(percent,known,known&&enabled&&statusLow,valid&&packMv()<=BatteryStatus::kEmptyMv) |
-        (valid&&depleted ? BatteryStatus::kDepleted : 0);
+        (valid&&depleted ? BatteryStatus::kDepleted : 0) | (absent ? BatteryStatus::kAbsent : 0);
 }
 }

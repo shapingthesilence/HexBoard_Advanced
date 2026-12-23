@@ -17,7 +17,8 @@ unsigned metronomeBeat();
 void service();
 void clear();
 void releaseLinked();
-void realtime(uint8_t byte);
+void realtime(uint8_t byte); // The followed input's clock, Start, Continue and Stop.
+void unfollow(); // That input's clock is no longer the one.
 void tuningPeriod(double cents);
 bool synth();
 bool midi();

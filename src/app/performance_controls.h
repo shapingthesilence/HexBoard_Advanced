@@ -1,5 +1,6 @@
 #pragma once
 #include "joystick.h"
+#include "stick_jobs.h"
 #include <stdint.h>
 namespace PerformanceControls {
 enum Pedal:uint8_t { Off,Sustain,Expression };
@@ -13,7 +14,12 @@ bool configure(const Config& config);
 void useForGlide(bool on);
 Pedal wiring(); // What the jack is read as.
 bool load();
-bool save(); // Explicit stopped-audio maintenance only.
+bool save(); // Explicit maintenance only: audio stopped, or keys released.
+// What the stick does while the performance controls play. A changed job starts
+// once the stick has been back at centre.
+void configureStick(const StickJobs::Config& config);
+// A flick of a job that steps, once: the job, or Unset; direction is +-1.
+StickJobs::Job takeStep(int& direction);
 void acceptPedal(uint16_t tip,uint16_t ring);
 void service(Joystick::Sample input,bool play); // Main core 0 only, at most 100 Hz.
 }

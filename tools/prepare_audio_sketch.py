@@ -40,6 +40,7 @@ shutil.copy2(root / "src/synth/wavetable_pitch.h", destination / "src/synth/wave
 shutil.copy2(root / "src/synth/voice_selection.h", destination / "src/synth/voice_selection.h")
 shutil.copy2(root / "src/synth/voice_steal.h", destination / "src/synth/voice_steal.h")
 shutil.copy2(root / "src/synth/modulators.h", destination / "src/synth/modulators.h")
+shutil.copy2(root / "src/synth/physical_matrix.h", destination / "src/synth/physical_matrix.h")
 shutil.copy2(root / "src/synth/modulation.h", destination / "src/synth/modulation.h")
 shutil.copy2(root / "src/synth/mod_spring.h", destination / "src/synth/mod_spring.h")
 shutil.copy2(root / "src/synth/pressure_step.h", destination / "src/synth/pressure_step.h")

@@ -14,9 +14,10 @@ namespace Modulation {
 enum Source : uint8_t { Velocity, Pressure, ReleaseVelocity, TiltX, TiltY, Envelope1, Lfo1, Envelope2, Lfo2, Joystick, Pedal, SourceCount, Spring, KeyTracking, SourceEnd };
 // Physical Strings and the rack number their sources in the order they gained
 // them: one nibble each, so the render reads no table from flash.
-constexpr unsigned kPhysicalSources=12;
-constexpr Source fromPhysical(unsigned id){return Source(0x87ca96543210ull>>(4*id)&15);}
-static_assert(fromPhysical(6)==Lfo1&&fromPhysical(7)==Joystick&&fromPhysical(8)==Pedal&&fromPhysical(9)==Spring&&fromPhysical(10)==Envelope2&&fromPhysical(11)==Lfo2,"Physical source order");
+// Released connection table width. Key tracking is appended separately.
+constexpr unsigned kPhysicalSources=12,kPhysicalKey=kPhysicalSources;
+constexpr Source fromPhysical(unsigned id){return Source(0xd87ca96543210ull>>(4*id)&15);}
+static_assert(fromPhysical(6)==Lfo1&&fromPhysical(7)==Joystick&&fromPhysical(8)==Pedal&&fromPhysical(9)==Spring&&fromPhysical(10)==Envelope2&&fromPhysical(11)==Lfo2&&fromPhysical(12)==KeyTracking,"Physical source order");
 
 // Which way a connection reads its source. SourceRange is the source as it
 // comes: an LFO follows its own switch, velocity rises from nothing. The other

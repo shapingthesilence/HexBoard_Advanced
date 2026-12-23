@@ -8,6 +8,7 @@
 #include "../config/hardware.h"
 #include "midi_output.h"
 #include "key_controls.h"
+#include "main_storage.h"
 #include <LittleFS.h>
 #include <hardware/timer.h>
 #include "board_link.h"
@@ -1053,6 +1054,7 @@ void __not_in_flash_func(drainEvents)() {
 
 namespace ThresholdStrike {
 void setOutputMuted(bool muted){outputMuted=muted;}
+bool muted(){return outputMuted;}
 void setEventObserver(void (*observer)(const HallVelocityEvent&)) { eventObserver = observer; }
 
 void begin() {
@@ -1531,19 +1533,19 @@ bool saveProfile(uint8_t profile) {
   profilePath(profile, false, path, sizeof(path));
   profilePath(profile, true, temp_path, sizeof(temp_path));
 
-  LittleFS.remove(temp_path);
-  File file = LittleFS.open(temp_path, "w");
+  MainStorage::remove(temp_path);
+  File file = MainStorage::create(temp_path);
   if (!file) {
     return false;
   }
   const bool written = file.write(reinterpret_cast<const uint8_t*>(&blob), sizeof(blob)) == sizeof(blob);
   file.close();
   if (!written) {
-    LittleFS.remove(temp_path);
+    MainStorage::remove(temp_path);
     return false;
   }
-  if (!LittleFS.rename(temp_path, path)) {
-    LittleFS.remove(temp_path);
+  if (!MainStorage::rename(temp_path, path)) {
+    MainStorage::remove(temp_path);
     return false;
   }
   g_manual.active_profile = profile;
@@ -1572,8 +1574,8 @@ bool eraseProfile(uint8_t profile) {
   char temp_path[40];
   profilePath(profile, false, path, sizeof(path));
   profilePath(profile, true, temp_path, sizeof(temp_path));
-  LittleFS.remove(temp_path);
-  const bool ok = !LittleFS.exists(path) || LittleFS.remove(path);
+  MainStorage::remove(temp_path);
+  const bool ok = !LittleFS.exists(path) || MainStorage::remove(path);
   if (ok && g_manual.active_profile == profile) {
     g_manual.profile_exists = false;
     g_manual.saved = false;

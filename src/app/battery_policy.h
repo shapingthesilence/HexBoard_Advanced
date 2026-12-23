@@ -101,6 +101,57 @@ class Monitor {
   bool saving_=false,warned_=false;
 };
 
+// USB carries the board, so the cell should hold still or fill. Losing charge
+// quickly there means a short, a leak or a failing cell. The gauge also reads
+// falling for a while after charging stops or slows as the cell's voltage
+// settles, so a warning needs a settled supply, a sustained rate and a real
+// loss of charge. While charging, any clear loss is wrong.
+// Once found, charging stays off until USB is unplugged: with the charger off
+// the drain may stop, and charging again would feed the same short.
+constexpr int kDrainIdleTenths=50,kDrainChargingTenths=20; // 0.1 %/hr.
+constexpr int kDrainLossPct=2;
+constexpr uint32_t kDrainSettleMs=300000,kDrainMinMs=60000;
+constexpr uint32_t kDrainUnknownMs=10000;   // A longer gauge gap may be a battery swap.
+constexpr uint32_t kDrainRemindMs=600000;   // The card returns this often until then.
+class DrainWatch {
+ public:
+  // True when the card should show: at onset, then at each reminder.
+  // `grant` is the charge budget; a smaller one lowers the charge current.
+  bool update(bool usb,int percent,bool rateKnown,int rateTenths,bool charging,unsigned grant,uint32_t now){
+    if(!usb){reset();return false;}
+    if(active_){
+      if(now-remindAt_<kDrainRemindMs)return false;
+      remindAt_=now;return true;
+    }
+    if(!started_){started_=true;settleAt_=seenAt_=now;charging_=charging;grant_=grant;}
+    if((charging_&&!charging)||grant<grant_){settleAt_=now;falling_=false;}
+    charging_=charging;grant_=grant;
+    if(percent<0){
+      if(now-seenAt_>=kDrainUnknownMs){falling_=false;settleAt_=now;}
+      return false;
+    }
+    seenAt_=now;
+    if(!rateKnown)return false;
+    const int limit=charging?kDrainChargingTenths:kDrainIdleTenths;
+    if(now-settleAt_<kDrainSettleMs)return false;
+    if(!falling_){
+      if(rateTenths<=-limit){falling_=true;fallAt_=now;fallPercent_=percent;}
+      return false;
+    }
+    if(rateTenths>-limit/2){falling_=false;return false;}
+    if(now-fallAt_<kDrainMinMs||fallPercent_-percent<kDrainLossPct)return false;
+    active_=true;remindAt_=now;
+    return true;
+  }
+  bool active()const{return active_;}
+  void reset(){*this=DrainWatch{};}
+ private:
+  bool started_=false,charging_=false,falling_=false,active_=false;
+  int fallPercent_=0;
+  unsigned grant_=0;
+  uint32_t settleAt_=0,seenAt_=0,fallAt_=0,remindAt_=0;
+};
+
 // Legacy sixteen-byte `/power.bin` record (HBP1).
 struct Record {
   uint32_t magic=0x31504248;

@@ -3,6 +3,7 @@
 #include "synth_output.h"
 #include "performance.h"
 #include "midi_transport.h"
+#include "midi_in.h"
 #include "board_bringup.h"
 #include "threshold_strike.h"
 #include "motion.h"
@@ -15,6 +16,7 @@
 #include "wired_io.h"
 #include "wired_midi.h"
 #include "board_link.h"
+#include "profiles.h"
 #include "sketchbook.h"
 #include "fault_guard.h"
 #include <hardware/timer.h>
@@ -33,16 +35,18 @@ void serviceWired(){if(TwoBoardBench::active)TwoBoardBench::service();else Board
 #else
 constexpr auto serviceWired=BoardLink::service;
 #endif
+// Both keep whole setups in main storage and are idle but for their own work.
+void serviceKept(){Sketchbook::service();Profiles::service(millis());}
 // Each job names its own entry point. The enums index these tables.
 enum Periodic : uint8_t { PowerJob, CalibrationJob, MotionJob, WebJob, LedJob, MenuJob, ConsoleJob, ConsoleTxJob, SynthSetupJob, SketchJob };
 Job jobs[]={
   {"power",1000,100,PowerControl::service}, {"calibration",893,100,BoardBringup::service}, {"motion",100,100,Motion::service},
   {"web",100,100,WebControl::service}, {"led",500,150,LedDiagnostics::service}, {"menu",1000,100,DeviceMenu::loop},
   {"console",250,100,SerialConsole::loop}, {"console_tx",100,100,ConsoleOutput::service},
-  {"synth_setup",1000,100,SynthOutput::servicePending}, {"sketch",2000,150,Sketchbook::service}};
-enum Urgent : uint8_t { EventsJob, ArpJob, SpiJob, UsbMidiJob, WiredJob, SketchPlayJob };
+  {"synth_setup",1000,100,SynthOutput::servicePending}, {"sketch",2000,150,serviceKept}};
+enum Urgent : uint8_t { EventsJob, ArpJob, SpiJob, UsbMidiJob, WiredJob, SketchPlayJob, MidiInJob };
 Job urgent[]={ {"events",0,100,ThresholdStrike::serviceEvents}, {"arp",0,100,Performance::service}, {"spi",0,150,SynthOutput::service},
-  {"usb_midi",0,100,MidiTransport::service}, {"wired",0,100,serviceWired}, {"sketch_play",0,100,Sketchbook::serviceUrgent} };
+  {"usb_midi",0,100,MidiTransport::service}, {"wired",0,100,serviceWired}, {"sketch_play",0,100,Sketchbook::serviceUrgent}, {"midi_in",0,150,MidiIn::service} };
 // Fault-record ids: urgent jobs from 1, periodic jobs after them.
 constexpr uint8_t kPeriodicIds=1+countOf(urgent);
 const char* jobName(unsigned id){
@@ -91,6 +95,7 @@ void __not_in_flash_func(serviceUrgent)() {
   if(previous) { const uint32_t gap=now-previous;if(gap>maxGap)maxGap=gap;if(gap>500)++violations; }
   previous=now;
   runUrgent(EventsJob);
+  runUrgent(MidiInJob);
   runUrgent(ArpJob);
   runUrgent(SketchPlayJob);
   // The sink the player hears goes first.

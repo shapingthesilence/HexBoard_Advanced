@@ -47,6 +47,8 @@ class Engine {
     uint16_t pressure=0;
     uint8_t velocity=0,release=0;
     bool held=false;
+    bool incoming=false;  // MIDI In lit it, not a finger.
+    uint8_t notes=0;      // MIDI In's notes that light it.
   };
   struct Wave {uint32_t start=0;uint16_t key=0;uint8_t velocity=0,radius=0;uint16_t fadeStep=0;};
   Key keys_[HexBoardHardware::kMainKeyCount]={};
@@ -100,16 +102,32 @@ class Engine {
     if(e.type==HallVelocityEventType::Reset){reset();return;}
     if(mode_==Mode::Off||e.key_id>=HexBoardHardware::kMainKeyCount)return;
     auto& k=keys_[e.key_id];
-    if(e.type==HallVelocityEventType::NoteOn){k={now,0,0,e.velocity,0,true};smooth_[e.key_id]=0;
-      if(mode_==Mode::Splash){
+    if(e.type==HallVelocityEventType::NoteOn)strike(e.key_id,e.velocity,now,false,true);
+    else if(e.type==HallVelocityEventType::Pressure&&k.held)k.pressure=e.travel16;
+    // Let go under an incoming note, the key stays lit for it.
+    else if(e.type==HallVelocityEventType::NoteOff&&k.held){if(k.notes){k.incoming=true;k.pressure=0;}else fade(e.key_id,now);}
+  }
+  // MIDI In's notes. A key under a finger keeps the finger's light.
+  void incomingOn(unsigned key,uint8_t velocity,uint32_t now,bool wave){
+    if(mode_==Mode::Off||key>=HexBoardHardware::kMainKeyCount)return;
+    ++keys_[key].notes;
+    if(!keys_[key].held||keys_[key].incoming)strike(key,velocity,now,true,wave);
+  }
+  void incomingPressure(unsigned key,uint16_t pressure){if(key<HexBoardHardware::kMainKeyCount&&keys_[key].incoming)keys_[key].pressure=pressure;}
+  void incomingOff(unsigned key,uint32_t now){
+    if(key>=HexBoardHardware::kMainKeyCount||!keys_[key].notes)return;
+    if(!--keys_[key].notes&&keys_[key].incoming&&keys_[key].held)fade(key,now);
+  }
+  void fade(unsigned key,uint32_t now){auto& k=keys_[key];k.release=local(key,now);k.off=now;k.held=k.incoming=false;k.pressure=0;}
+  void strike(unsigned key,uint8_t velocity,uint32_t now,bool incoming,bool wave){
+      auto& k=keys_[key];k={now,0,0,velocity,0,true,incoming,k.notes};smooth_[key]=0;
+      if(wave&&mode_==Mode::Splash){
         // Full-strength strikes end beyond the farthest physical key. Smaller
         // strikes scale that reach; the final two thirds fade to zero in apparent brightness.
-        const unsigned radius=2+unsigned(reach_[e.key_id]+1)*e.velocity/127;
+        const unsigned radius=2+unsigned(reach_[key]+1)*velocity/127;
         const unsigned fadeSpan=std::max(3u,(radius*2+2)/3);
-        waves_[next_++%8]={now,e.key_id,e.velocity,uint8_t(radius),uint16_t((65535+fadeSpan-1)/fadeSpan)};
+        waves_[next_++%8]={now,uint16_t(key),velocity,uint8_t(radius),uint16_t((65535+fadeSpan-1)/fadeSpan)};
       }
-    }else if(e.type==HallVelocityEventType::Pressure&&k.held)k.pressure=e.travel16;
-    else if(e.type==HallVelocityEventType::NoteOff&&k.held){k.release=local(e.key_id,now);k.off=now;k.held=false;k.pressure=0;}
   }
   void initialize(){
     if(initialized_)return;

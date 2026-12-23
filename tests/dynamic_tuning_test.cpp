@@ -109,6 +109,8 @@ int main() {
   // The view lists held notes lowest first with the reading.
   View v;
   assert(view(v) && v.count == 2 && std::string(v.label) == "2:3");
+  // Each note says which key it comes from and its own pitch, so the screen can name it.
+  assert(v.key[0] == 1 && v.key[1] == 3 && std::fabs(v.nominal[1] - v.nominal[0] - 700) < 0.01f);
 
   // The arpeggiator's chord has no voices; an arpeggiated note an octave up
   // plays at its tone's tuned offset.
@@ -238,6 +240,47 @@ int main() {
     tuning(bp, sizeof(bp), 3); assert(ratios() == JiRatios::kTable);
     giveBack(); assert(ratios() == 3 && enabled());
     tuning(nullptr, 0); assert(ratios() == 5);
+  }
+
+  // Each output asks for a tone's pitch: its own pressed note, else the
+  // arpeggiator's tone of the same key and pitch, which a synth voice then
+  // follows for one release tail. MIDI reads the same notes (noteFor, offset).
+  {
+    reset(); sent.clear();
+    const int32_t c = press(1, 0, note(0), 40000), e = press(2, 0, note(4), 40010);
+    assert(tuned(2, 0, note(4)) == e && tuned(1, 0, note(0)) == now(1, c));
+    assert(noteFor(2, 0, note(4)) >= 0 && near(offset(noteFor(2, 0, note(4))), cents(note(4), e)));
+    assert(tuned(3, 0, note(7)) == note(7) && noteFor(3, 0, note(7)) < 0 && std::isnan(offset(-1)));
+    assert(noteFor(2, 0, note(5)) < 0);  // The key plays another pitch now: not that note.
+    reset();
+    const uint16_t keys[] = {5, 6};
+    const int32_t nominals[] = {note(0), note(4)};
+    holdChord(keys, nominals, 2, 40100);
+    const int pool = noteFor(6, 0, note(4));
+    assert(pool >= 0 && pool != 6 * 4 && !std::isnan(offset(pool)));
+    const int32_t played = tuned(6, 0, note(4));
+    assert(near(cents(note(4), played), offset(pool)));
+    bind(6, 0, 7, 70); sent.clear();
+    SoundSettings half; half.purity = 50; setSound(half);
+    assert(!sent.empty() && sent.back().voice == 7);
+    release(6, 40200);
+    setSound(SoundSettings()); service(40210);
+    assert(!sent.empty() && sent.back().voice == 7);  // The tail follows,
+    service(40210 + 5000); sent.clear(); setSound(half); service(40220 + 5000);
+    assert(sent.empty() || sent.back().voice != 7);    // and not after it ends.
+    setSound(SoundSettings());
+    holdChord(keys, nominals, 0, 45300);
+    reset();
+  }
+  // onService calls its listener after every service, switch on or off.
+  {
+    static unsigned heard = 0;
+    onService([](uint32_t) { ++heard; });
+    service(50000); service(50005); service(50010);
+    assert(heard == 2);
+    configure(false); service(50020); configure(true);
+    assert(heard == 3);
+    onService(nullptr);
   }
 
   // Reset forgets everything; switching off resets too.

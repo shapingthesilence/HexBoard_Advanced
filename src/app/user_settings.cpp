@@ -1,6 +1,7 @@
 #include "user_settings.h"
 #include "led_animation.h"
 #include "main_storage.h"
+#include "../content/preview.h"
 
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -31,7 +32,7 @@ constexpr uint32_t kDevelopmentMagic = 0x31555348; // HSU1: magic, 472-byte Valu
 constexpr uint32_t kDebounceMs = 5000, kWindowEndMs = 10000;
 static_assert(sizeof(Geometry) == 52 && sizeof(Sound) == 180 && sizeof(Values) >= kFirstBytes && sizeof(Header) == 8);
 // No hidden padding at the end: every stored byte is a named field.
-static_assert(offsetof(Values, jiMine) + sizeof(Values::jiMine) == sizeof(Values) && offsetof(Values, keyControls) == kFirstBytes);
+static_assert(offsetof(Values, jiMine) + sizeof(Values::jiMine) == offsetof(Values, noteDisplay) && offsetof(Values, noteDisplay) + 12 == offsetof(Values, midi) && offsetof(Values, midi) + sizeof(Values::midi) == offsetof(Values, midiIn) && offsetof(Values, midiIn) + sizeof(Values::midiIn) == offsetof(Values, stickHold) && offsetof(Values, stickHold) + 4 == sizeof(Values) && offsetof(Values, keyControls) == kFirstBytes);
 static_assert(offsetof(Values, formerMine) == offsetof(Values, glidePedal) + 1 && offsetof(Values, formerMine) == kFirstBytes + 8 &&
               offsetof(Values, ratioTunings) == kFirstBytes + 44 && offsetof(Values, jiMine) == kFirstBytes + 100);
 // One file image, kept off core 0's 3.7 KiB stack and sized for growth.
@@ -77,6 +78,10 @@ bool load(Values& out) {
   } else {
     return false;
   }
+  if (!values.stick.across) values.stick.across = StickJobs::kDefaultAcross;
+  if (!values.stick.upDown) values.stick.upDown = StickJobs::kDefaultUpDown;
+  if (!values.stick.bend) values.stick.bend = StickJobs::kMaxBend;
+  if (!values.sketchGap) values.sketchGap = kDefaultSketchGap;
   values.formerLimit = 0;
   memset(values.formerMine, 0, sizeof(values.formerMine));
   if (!valid(values)) return false;
@@ -85,11 +90,11 @@ bool load(Values& out) {
   return true;
 }
 bool valid(const Values& v) {
-  if (!v.power.valid() || !ListeningLevels::valid(v.levels) ||
+  if (!v.power.valid() || !v.stick.valid() || !v.midiIn.valid() || !ListeningLevels::valid(v.levels) ||
       v.animation > 2 || v.lights > 1 || v.usbMidi > 1 || v.deadzone < 3 || v.deadzone > 40 ||
-      v.spare[0] || v.spare[1] || v.metronomeBeats < 1 || v.metronomeBeats > 12 ||
+      v.spare[0] || v.spare[1] || v.spare2 || v.spare3 || v.metronomeBeats < 1 || v.metronomeBeats > 12 ||
       v.metronomeLevel < 1 || v.metronomeLevel > 100 || (v.engine != 0xff && v.engine != 0 && v.engine != 4) ||
-      v.animationContrast > LedAnimation::kMaxContrast || v.keyControls > 1 || v.upright > 1 || v.turn > 3 || v.dynamicJi > 1 || v.jiOwn > 1 || v.trsMidiOff > 1 || v.glidePedal > 1 || !DynamicTuning::valid(v.jiMine) ||
+      v.animationContrast > LedAnimation::kMaxContrast || v.keyControls > 1 || v.upright > 1 || v.turn > 3 || v.dynamicJi > 1 || v.jiOwn > 1 || v.trsMidiOff > 1 || v.glidePedal > 1 || v.noteDisplay > 3 || v.profile > 8 || v.profileSound > 8 || v.stickHold < kMinStickHold || v.stickHold > kMaxStickHold || v.spare4[0] || v.spare4[1] || v.spare4[2] || v.sketchGap < kMinSketchGap || v.sketchGap > kMaxSketchGap || v.transpose < -HexBoardContent::kMaxTranspose || v.transpose > HexBoardContent::kMaxTranspose || !DynamicTuning::valid(v.jiMine) || !v.midi.valid() ||
       v.geometry.lock > 1 || (v.geometry.key >= 1024 && v.geometry.key != 0xffff) ||
       (v.geometry.color >= 8 && v.geometry.color != 0xff) ||
       v.sound.reserved || v.sound.path[sizeof(v.sound.path) - 1]) return false;
@@ -146,10 +151,30 @@ template<class T> static void update(T& field, const T& value) {
   edited();
 }
 void set(uint8_t Values::*field, uint8_t value) { update(current.*field, value); }
+// Around the sound, in place: a copy of every setting is a lot of core 0's stack.
+void restoreDefaults() {
+  static const Values defaults;
+  constexpr size_t after = offsetof(Values, geometry);
+  static_assert(offsetof(Values, arp) == 0 && offsetof(Values, sound) == sizeof(Values::arp) && after == offsetof(Values, sound) + sizeof(Sound));
+  const uint16_t levels = current.levels;
+  const uint8_t turn = current.turn, profileSound = current.profileSound;
+  memcpy(current.arp, defaults.arp, sizeof(current.arp));
+  memcpy(reinterpret_cast<uint8_t*>(&current) + after, reinterpret_cast<const uint8_t*>(&defaults) + after, sizeof(Values) - after);
+  current.levels = levels;
+  current.turn = turn;
+  current.profileSound = profileSound;
+  edited();
+}
 void rememberLevels(uint16_t levels) { update(current.levels, levels); }
 void rememberPower(const BatteryPolicy::Settings& power) { update(current.power, power); }
-void rememberGeometry(const Geometry& geometry) { update(current.geometry, geometry); }
+void rememberGeometry(const Geometry& geometry, int transpose) {
+  update(current.geometry, geometry);
+  update(current.transpose, int16_t(transpose));
+}
+void rememberStick(const StickJobs::Config& config) { if (config.valid()) update(current.stick, config); }
 void rememberJi(const DynamicTuning::SoundSettings& settings) { update(current.jiMine, settings); }
+void rememberMidi(const MidiOutput::Config& config) { update(current.midi, config); }
+void rememberMidiIn(const MidiIn::Config& config) { if (config.valid()) update(current.midiIn, config); }
 bool pending() { return memcmp(&current, &stored, sizeof(current)) != 0; }
 bool powerStored() { return current.power == stored.power; }
 void usbAttached(uint32_t now) {
@@ -165,7 +190,7 @@ bool save() {
   if (!pending()) return true;
   if (!LittleFS.begin() || !valid(current)) return false;
   if (!payloadBytes) {
-    if (LittleFS.exists(kPath) && !LittleFS.rename(kPath, kSetAside)) return false;
+    if (LittleFS.exists(kPath) && !MainStorage::rename(kPath, kSetAside)) return false;
     payloadBytes = sizeof(Values);
   }
   Header header;
@@ -234,5 +259,6 @@ void rememberSound(uint8_t medium, uint16_t slot, PresetCatalog::Identity id, co
     return;
   }
   update(current.sound, next);
+  set(&Values::profileSound, 0);
 }
 }

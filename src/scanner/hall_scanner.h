@@ -178,12 +178,22 @@ constexpr uint16_t kHallPressureThresholdMax16 = 6554;  // 10% of full pressure.
 constexpr uint32_t kHallPressureSmoothingUs = 12000;
 constexpr uint32_t kHallPressureSmoothingAlphaQ16 = 4700;  // hallPressureSmoothingAlpha(12000)
 constexpr uint16_t kHallPressureThreshold16 = 192;
+// Landing window: for this long after a hold
+// starts, pressure follows the deepest point reached instead of the sensor
+// filter, so the strike's own depth arrives with the note. Frames of 893 us;
+// 0 turns it off. Serial `velocity pressure_landing` overrides it until restart.
+constexpr uint8_t kHallPressureLandingFrames = 67;  // 60 ms
+constexpr uint8_t kHallPressureLandingMaxFrames = 224;  // 200 ms
+// While the first value of a hold is still climbing by more than this per
+// frame, it waits: the first value sent is the landing, not its first touch.
+constexpr uint16_t kHallPressureLandingRise16 = 328;  // 0.5%
 // Sensor smoothing for held-key pressure (see pressure_mapping.h). Alpha is the
 // per-frame one-pole coefficient in Q16 (65536 = no smoothing); threshold is the
 // smallest change in smoothed linear pressure (0-65535, before the curve) sent.
 struct HallPressureSmoothing {
   uint32_t alpha_q16 = kHallPressureSmoothingAlphaQ16;
   uint16_t threshold16 = kHallPressureThreshold16;
+  uint8_t landing_frames = kHallPressureLandingFrames;
 };
 
 // One frame of the watched key's pressure path, for the tuning view. Input and

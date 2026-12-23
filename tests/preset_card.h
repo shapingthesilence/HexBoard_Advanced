@@ -5,8 +5,9 @@
 #include "../src/update/preset_catalog.h"
 namespace AudioUpdate {
 TestFS card;bool available=false;File input;unsigned writer=PresetCatalog::kCapacity;uint32_t received=0,expected=0;
-uint32_t tableOnCard=0,selectedTable=0;
+uint32_t tableOnCard=0,selectedTable=0;unsigned lostChecks=0; // Replies to drop.
 bool checkWavetable(uint32_t crc,AudioUpdateProtocol::TableCheck mode){
+ if(lostChecks){--lostChecks;return false;}
  if(crc&&crc!=tableOnCard)return false;
  if(mode==AudioUpdateProtocol::TableCheck::SelectDurable)selectedTable=crc;
  return true;

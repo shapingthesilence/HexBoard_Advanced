@@ -7,6 +7,10 @@ You can [order a HexBoard](https://shapingthesilence.com/) if you are interested
 in the hardware. The original HexBoard and HexBoard Sync, the web app that works
 with both boards, live in [shapingthesilence/HexBoard](https://github.com/shapingthesilence/HexBoard).
 
+To update your board, download the firmware file from the
+[latest release](https://github.com/shapingthesilence/HexBoard_Advanced/releases/latest).
+Each release lists what changed and how to install it.
+
 ## What is here
 
 | Folder | Contents |
@@ -15,7 +19,8 @@ with both boards, live in [shapingthesilence/HexBoard](https://github.com/shapin
 | `firmware/` | Firmware for the audio processor: the synth engines, effects, SD card and audio output |
 | `hardware/case/` | The case as a FreeCAD model and STL files |
 | `tests/`, `tools/` | Tests that run on your computer, and the build scripts |
-| `docs/` | [Build and install the firmware](docs/building.md), and [find your way around the source](docs/firmware.md) |
+| `docs/` | [Build and install the firmware](docs/building.md), [how it fits together](docs/firmware.md) and [making changes](docs/making-changes.md) |
+| `AGENTS.md` | The rules in brief, for coding agents and people |
 
 Schematics, circuit board files and the parts list are not published. The
 factory sounds are not part of this repository either, and nothing here

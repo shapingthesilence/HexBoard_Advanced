@@ -8,12 +8,14 @@ inline uint32_t micros(){return fake_millis*1000+fakeWorkUs;}
 #include "../src/app/device_menu.cpp"
 // Rows by the names the player reads.
 namespace SettingsRow { constexpr unsigned Power=rowNamed(kSettingsRows,"Power"),Midi=rowNamed(kSettingsRows,"MIDI"),Expression=rowNamed(kSettingsRows,"Expression"),Pedal=rowNamed(kSettingsRows,"Pedal setup"),TurnScreen=rowNamed(kSettingsRows,"Turn screen"),
-  DeadZone=rowNamed(kSettingsRows,"Stick dead zone"),CalibrateJoystick=rowNamed(kSettingsRows,"Calibrate joystick"),CalibrateKeys=rowNamed(kSettingsRows,"Calibrate keys"),SaveSettings=rowNamed(kSettingsRows,"Save settings now"),Diagnostics=rowNamed(kSettingsRows,"Scanner diagnostics"),UpdateFirmware=rowNamed(kSettingsRows,"Firmware"),Serial=rowNamed(kSettingsRows,"Serial no."); }
+  Stick=rowNamed(kSettingsRows,"Stick"),CalibrateKeys=rowNamed(kSettingsRows,"Calibrate keys"),SaveSettings=rowNamed(kSettingsRows,"Save settings now"),Diagnostics=rowNamed(kSettingsRows,"Scanner diagnostics"),UpdateFirmware=rowNamed(kSettingsRows,"Firmware"),Serial=rowNamed(kSettingsRows,"Serial no."),NoteNames=rowNamed(kSettingsRows,"Note display"),SplitSketches=rowNamed(kSettingsRows,"Split sketches"),Restore=rowNamed(kSettingsRows,"Restore defaults"); }
+namespace StickRow { constexpr unsigned DeadZone=rowNamed(kStickRows,"Menu dead zone"),CalibrateJoystick=rowNamed(kStickRows,"Calibrate joystick"),Bend=rowNamed(kStickRows,"Bend range"),Try=rowNamed(kStickRows,"Try it"),Hold=rowNamed(kStickRows,"Hold time"); }
 namespace PowerRow { constexpr unsigned AutoSleep=rowNamed(kPowerRows,"Auto sleep"),ChargeLimit=rowNamed(kPowerRows,"Charge limit"),Saver=rowNamed(kPowerRows,"Power saver"); }
 namespace LightsRow { constexpr unsigned Contrast=rowNamed(kLightsRows,"Contrast"),TestPattern=rowNamed(kLightsRows,"Test pattern"); }
 namespace SynthRow { constexpr unsigned EditSound=kEditSoundRow,Arpeggiator=rowNamed(kSynthRows,"Arpeggiator"),Metronome=rowNamed(kSynthRows,"Metronome"),Velocity=rowNamed(kSynthRows,"Velocity"),Count=std::size(kSynthRows); }
 #include "sound_editor_fake.h"
 #include "sketchbook_stubs.h"
+#include "profiles_stubs.h"
 #include "../src/app/activity.cpp"
 namespace CalibrationLab {bool active(){return false;}}
 namespace Motion {unsigned held=0;void turn(unsigned quarters){held=quarters;}}
@@ -44,7 +46,7 @@ bool previewContent(unsigned category,unsigned ordinal){++previewRequests;previe
 void pauseContentPreview(bool paused){previewPaused=paused;}
 void cancelContentPreview(){++previewCancels;}void endContentPreview(){cancelContentPreview();}
 unsigned contentBrowseLoaded(){return contentItems;}unsigned contentBrowseFirst(){return 0;}int testContentFolder=-1;void browseContent(unsigned,int folder,unsigned){testContentFolder=folder;}int contentBrowseFolder(){return testContentFolder;}unsigned contentBrowseCount(){fakeWorkUs+=countDelayUs;return contentItems;}const char* contentBrowseName(unsigned){return "Content";}int testTurns[8]={};int testLayoutTurn=-1;int contentBrowseTurn(unsigned row){return row<8?testTurns[row]:-1;}int layoutTurn(){return testLayoutTurn;}bool contentBrowseReady(){return true;}bool contentBrowseFailed(){return false;}unsigned contentBrowseOrdinal(unsigned row){return row;}unsigned contentBrowseRow(unsigned ordinal){return ordinal;}bool testRootItems=false,testFolderRows=false;bool contentBrowseIsFolder(unsigned){return testFolderRows&&testContentFolder<0&&!testRootItems;}int contentFolderFor(unsigned,unsigned){return testRootItems?-1:0;}
-unsigned contentColorMode(){return 1;}const char* contentColorModeName(){return "Custom";}bool adjustContentColorMode(int){++colorEdits;return true;}bool chooseRatios(uint8_t choice){return DynamicTuning::chooseRatios(choice);}const char* contentKeyLabel(){return "C";}unsigned contentKeyDegree(){return 0;}bool toggleContentScaleLock(){lockEnabled=!lockEnabled;return true;}bool contentScaleLock(){return lockEnabled;}bool adjustContentScale(int delta,bool lock){if(lock)lockEnabled=delta>0;return true;}unsigned currentContentIndex(unsigned){return 0;}unsigned previewContentIndex(unsigned){return 1;}unsigned contentCount(unsigned){fakeWorkUs+=countDelayUs;return contentItems;}const char* contentName(unsigned,unsigned){return "Content";}bool selectContent(unsigned,unsigned){return true;}bool saveSettings(){return false;}const char* contentOperationStatus(){return "";}}
+unsigned contentColorMode(){return 1;}const char* contentColorModeName(){return "Custom";}bool adjustContentColorMode(int){++colorEdits;return true;}bool chooseRatios(uint8_t choice){return DynamicTuning::chooseRatios(choice);}const char* contentKeyLabel(){return "C";}bool testTwelve=true;const char* testLabels[32]={};bool contentTwelveEqual(){return testTwelve;}void contentDegreeLabel(unsigned degree,char* out,unsigned size){const char* label=degree<32&&testLabels[degree]?testLabels[degree]:testTwelve&&degree<12?NoteDisplay::kChromatic[degree]:nullptr;if(label)snprintf(out,size,"%s",label);else snprintf(out,size,"%u",degree);}unsigned contentKeyDegree(){return 0;}int testTranspose=0;int contentTranspose(){return testTranspose;}int testMost=127;int contentMaxTranspose(){return testMost;}unsigned testDivisions=12;unsigned contentDivisions(){return testDivisions;}bool transposeAccept=true;bool adjustContentTranspose(int delta){if(!transposeAccept)return false;testTranspose+=delta;return true;}bool toggleContentScaleLock(){lockEnabled=!lockEnabled;return true;}bool contentScaleLock(){return lockEnabled;}bool adjustContentScale(int delta,bool lock){if(lock)lockEnabled=delta>0;return true;}unsigned currentContentIndex(unsigned){return 0;}unsigned previewContentIndex(unsigned){return 1;}unsigned contentCount(unsigned){fakeWorkUs+=countDelayUs;return contentItems;}const char* contentName(unsigned,unsigned){return "Content";}bool selectContent(unsigned,unsigned){return true;}bool saveSettings(){return false;}bool restoreAccept=true;unsigned restores=0;bool restoreDefaults(){if(!restoreAccept)return false;++restores;UserSettings::restoreDefaults();return true;}const char* contentOperationStatus(){return "";}}
 namespace DeviceCalibration {
 bool wizardActive=false,allowWizard=false;unsigned wizardInputs=0;
 bool active(){return wizardActive;}Stage stage(){return wizardActive?Stage::Preview:Stage::Off;}
@@ -52,7 +54,7 @@ bool begin(){wizardActive=allowWizard;return wizardActive;}void cancel(){wizardA
 void input(MenuNavigation::Action a){if(a!=MenuNavigation::Action::None)++wizardInputs;if(a==MenuNavigation::Action::Back)wizardActive=false;}
 void service(){}void draw(MenuDisplay::Scene&){}
 }
-namespace PerformanceControls {State pedal;bool playing=false;unsigned saves=0;const State& state(){return pedal;}void useForGlide(bool on){pedal.forGlide=on;}bool configure(const Config& c){if(c.maximum<c.minimum+128)return false;pedal.config=c;pedal.stored=false;return true;}bool load(){return false;}bool save(){++saves;pedal.stored=true;return true;}void service(Joystick::Sample,bool play){playing=play;}}
+namespace PerformanceControls {State pedal;bool playing=false;unsigned saves=0;const State& state(){return pedal;}StickJobs::Config stick;StickJobs::Job step=StickJobs::Unset;int stepWay=0;void configureStick(const StickJobs::Config& c){stick=c;}StickJobs::Job takeStep(int& way){const auto j=step;way=stepWay;step=StickJobs::Unset;return j;}void useForGlide(bool on){pedal.forGlide=on;}bool configure(const Config& c){if(c.maximum<c.minimum+128)return false;pedal.config=c;pedal.stored=false;return true;}bool load(){return false;}bool save(){++saves;pedal.stored=true;return true;}void service(Joystick::Sample,bool play){playing=play;}}
 namespace Joystick {
 Sample calibrated(Sample s){return s;}
 const JoystickCalibration::Profile& profile(){static JoystickCalibration::Profile p;return p;}
@@ -62,7 +64,7 @@ bool exchangedNow=false;unsigned sampleCount=0,serviceWorkUs=0;
 void request(){++joystickPolls;}bool service(){fakeWorkUs+=serviceWorkUs;return exchangedNow;}Sample sample(){return input;}InputStats inputStats(){InputStats s;s.samples=sampleCount;return s;}}
 namespace MenuDisplay {const SketchbookCore::RollNote* tapeNotes=nullptr;void setTape(const SketchbookCore::RollNote* n){tapeNotes=n;}const Art* artList=nullptr;void setArt(const Art* a){artList=a;}uint32_t spiHz(){return kSpiHz;}void begin(){}Status status(){return display;}void activity(){++activities;}void touched(){++activities;++touches;}void rest(bool on){resting=on;}void sleepAfter(uint32_t ms){sleepMs=ms;}uint8_t orientationNow=0;void orient(uint8_t q){orientationNow=q;}uint8_t orientation(){return orientationNow;}void service(const Scene& s){++drawCalls;shown=s;display.blanked=false;}bool transferDue(uint32_t,uint32_t&){return false;}}
 namespace PowerControl {
-BatteryPolicy::Settings current,saved;bool limitHeld=false;NoticeState state;
+unsigned applied=0;void applyPreferences(){++applied;}BatteryPolicy::Settings current,saved;bool limitHeld=false;NoticeState state;
 const BatteryPolicy::Settings& settings(){return current;}
 void setSettings(const BatteryPolicy::Settings& s){if(s.sleep!=current.sleep)LedPower::idle.setChoice(s.sleep,fake_millis);current=s;}
 bool settingsStored(){return current==saved;}
@@ -79,12 +81,18 @@ Config config(){return leds;}void setPowerEnabled(bool v){leds.power_enabled=v;}
 void setBrightness(uint8_t v){leds.brightness=v;}void setPattern(Pattern v){leds.pattern=v;}
 const char* patternName(Pattern){return "Pattern";}
 uint8_t litKeys[kKeyLights];uint16_t litColors[kKeyLights];unsigned litCount=0;
+uint16_t testKeyColors[133]={};uint16_t keyColor565(unsigned key){return key<133?testKeyColors[key]:0;}
 void printKeyLights(Stream&){}
 unsigned shaded=0;void setKeyShade(const uint8_t* keys,unsigned count){shaded=count;for(unsigned i=0;i<count;++i)assert(!KeyControls::gate.borrowed(keys[i]));}
 void setKeyLights(const uint8_t* keys,const uint16_t* colors,unsigned count){litCount=count;for(unsigned i=0;i<count;++i){litKeys[i]=keys[i];litColors[i]=colors[i];}}
 }
 namespace BoardBringup {void requestScannerStart(){scanner=true;}unsigned bootloaderReboots=0;struct Rebooted{};[[noreturn]] void rebootToBootloader(){++bootloaderReboots;throw Rebooted{};}}
-namespace MidiOutput {bool sounding[133]={};bool holds(unsigned key){return key<133&&sounding[key];}bool anyHeld(){return held;}bool enabled(){return midiEnabled;}void setEnabled(bool v){midiEnabled=v;}bool usb(){return usbMidi;}void setUsb(bool v){usbMidi=v;}bool trs(){return trsMidi;}void setTrs(bool v){trsMidi=v;}void panic(){++panicCount;}}
+namespace MidiOutput {bool sounding[133]={};bool holds(unsigned key){return key<133&&sounding[key];}
+// The note display reads the keys held through the map.
+HexBoardContent::Key testMap[133];uint16_t testHeld[40];unsigned testHeldCount=0;
+const HexBoardContent::Key* currentMap(){return testMap;}
+unsigned heldKeys(uint16_t* keys,unsigned capacity){unsigned n=0;for(;n<testHeldCount&&n<capacity;++n)keys[n]=testHeld[n];return n;}
+bool anyHeld(){return held;}bool enabled(){return midiEnabled;}void setEnabled(bool v){midiEnabled=v;}Config midiConfig;unsigned setups=0;const Config& config(){return midiConfig;}void configure(const Config& c){midiConfig=c;}void announceSetup(){++setups;}bool usb(){return usbMidi;}void setUsb(bool v){usbMidi=v;}bool trs(){return trsMidi;}void setTrs(bool v){trsMidi=v;}void panic(){++panicCount;}}
 namespace ThresholdStrike {void setOutputMuted(bool v){outputMuted=v;}Config config(){return response;}void configure(const Config& c){response=c;++expressionUpdates;}}
 #include "host_stubs/engine_switch.h"
 namespace AudioUpdate {
@@ -142,6 +150,7 @@ int loadProgress(){return -1;}
 uint32_t presetMask(){return 0;}void panic(){++synthPanics;}unsigned stops=0;void stop(){++stops;synthRunning=false;}
 SamplerStatus testSamplerStatus;SamplerStatus samplerStatus(){return testSamplerStatus;}
 bool active(){return synthRunning;}bool pending(){return synthPending;}
+const char* testOff="Synth off";const char* offText(){return synthRunning||synthPending?"":testOff;}
 bool requestStart(MusicalSpi::Instrument){++stickStarts;synthRunning=true;return true;}
 unsigned plainStarts=0;MusicalSpi::Instrument testInstrument{};
 bool startPlainWavetable(){++plainStarts;testInstrument=MusicalSpi::Instrument::Wavetable;synthPending=true;return true;}void requestStop(){++stickStops;synthRunning=false;}
@@ -152,13 +161,10 @@ uint32_t engineWord(unsigned id){return sound.word(id);}
 unsigned wavetableWordCount(){return WavetableSynth::wordCount(sound.patch);}
 bool advancedEdit(unsigned id,uint32_t value){return sound.edit(id,value);}
 bool advancedRoute(unsigned slot,uint32_t key,int32_t depth){return sound.route(slot,key,depth);}
-uint16_t fxValue(unsigned row,unsigned column){return sound.fx(row,column);}
+const MusicalSpi::FxRack& fxState(){return sound.effects;}
 bool editFxValue(unsigned row,unsigned column,uint16_t value){return sound.setFx(row,column,value);}
-int32_t fxRouteDepth(unsigned target,unsigned source){return sound.fxRoute(target,source);}
 bool editFxRoute(unsigned target,unsigned source,int32_t depth){return sound.setFxRoute(target,source,depth);}
-unsigned fxSlot(unsigned slot){return sound.fxSlot(slot);}
 bool editFxOrder(const uint8_t* order){return sound.setFxOrder(order);}
-void fxState(MusicalSpi::FxRack& out){out=sound.effects;}
 bool applyFx(const MusicalSpi::FxRack& rack){return sound.setRack(rack);}
 bool takeBudgetRejection(){return sound.budgetRejected();}
 unsigned wavetableLoad(){return sound.load();}
@@ -180,9 +186,10 @@ float bendSemitones(){return 0;}bool bend(float){return true;}
 namespace SamplerLibrary {
 bool testBusy=false;unsigned cancels=0;void cancel(){++cancels;testBusy=false;}unsigned refreshes=0;Catalog testCatalog;Catalog testDirectory=[](){Catalog c;c.directories=true;return c;}();const Catalog& directory(){return testDirectory;}bool refreshFolder(unsigned folder){++refreshes;testCatalog.base=folder*32;return true;}unsigned selectedId=0;const Catalog& catalog(){return testCatalog;}bool refresh(){++refreshes;return true;}bool select(unsigned id){selectedId=id;return true;}bool busy(){return testBusy;}bool loading(){return false;}const char* notice(){return "";}unsigned selected(){return selectedId;}
 }
+namespace MidiIn {Config testConfig;Port testClock=Ports;const Config& config(){return testConfig;}void configure(const Config& c){assert(c.valid());testConfig=c;}Port clockSource(){return testClock;}}
 namespace Performance {
 Metronome click;Metronome metronome(){return click;}bool configureMetronome(Metronome c){click=c;return true;}unsigned metronomeBeat(){return 0;}
-Arpeggio::Status status(){return {};}const Arpeggio::Config& config(){return arp;}bool configure(const Arpeggio::Config& c){if(!arpAccept)return false;assert(Arpeggio::valid(c));arp=c;return true;}}
+Arpeggio::Status testStatus;Arpeggio::Status status(){return testStatus;}const Arpeggio::Config& config(){return arp;}bool configure(const Arpeggio::Config& c){if(!arpAccept)return false;assert(Arpeggio::valid(c));arp=c;return true;}}
 int main(){
   LoadFeedback feedback;
   assert(feedback.update(0,true,100)==-1);
@@ -495,7 +502,32 @@ int main(){
   }
   choose(Page::Midi,0);assert(usbMidi&&!navigation.editing);tick(4095);assert(!usbMidi);tick(4095);assert(!usbMidi&&!navigation.editing);tick();tick(4095);assert(usbMidi&&!trsMidi&&UserSettings::get().usbMidi);tick();
   choose(Page::Midi,1);assert(trsMidi&&usbMidi&&!UserSettings::get().trsMidiOff);tick(4095);assert(!trsMidi&&usbMidi&&UserSettings::get().trsMidiOff);tick();
-  choose(Page::Midi,2);assert(panicCount==1);
+  // MPE: Auto, 2 semitones, channels 2 to 16 and matched aftertouch until changed; each is kept.
+  {using C=MidiOutput::Config;auto& midi=MidiOutput::midiConfig;const auto kept=[]{return UserSettings::get().midi==MidiOutput::midiConfig;};
+   navigation.page=Page::Midi;navigation.row=2;refresh(true);
+   assert(!strcmp(scene.values[3],"Auto")&&!strcmp(scene.values[4],"+/-2")&&!strcmp(scene.values[5],"2-16")&&!strcmp(scene.values[6],"Auto"));
+   choose(Page::Midi,2);assert(midi.mpe==C::On&&kept());choose(Page::Midi,2);choose(Page::Midi,2);assert(midi.mpe==C::Off&&kept());
+   for(unsigned i=0;i<60;++i)choose(Page::Midi,3);assert(midi.bendRange==48&&kept());for(unsigned i=0;i<60;++i)choose(Page::Midi,3,-1);assert(midi.bendRange==1&&kept());choose(Page::Midi,3);assert(midi.bendRange==2&&kept());
+   for(unsigned i=0;i<20;++i)choose(Page::Midi,4,-1);assert(midi.channels==1&&kept());refresh(true);assert(!strcmp(scene.values[5],"2"));choose(Page::Midi,4);refresh(true);assert(!strcmp(scene.values[5],"2-3"));
+   choose(Page::Midi,5);assert(midi.aftertouch==C::Channel);for(unsigned i=0;i<5;++i)choose(Page::Midi,5);assert(midi.aftertouch==C::None&&kept());refresh(true);assert(!strcmp(scene.values[6],"Off"));
+   midi={};UserSettings::rememberMidi(midi);}
+  choose(Page::Midi,7);assert(panicCount==1&&MidiOutput::setups==1);
+  // MIDI In: a page of its own inside MIDI. An input that is off has no channel row.
+  {using In=MidiIn::Config;auto& in=MidiIn::testConfig;in={};UserSettings::rememberMidiIn(in);
+   choose(Page::Midi,6);tick();assert(navigation.page==Page::MidiIn&&navigation.row==0);refresh(true);
+   assert(!strcmp(scene.lines[1],"Jack")&&!strcmp(scene.values[1],"Synth")&&!strcmp(scene.lines[2],"Jack channel")&&!strcmp(scene.values[2],"All")&&!strcmp(scene.lines[3],"USB")&&!strcmp(scene.values[3],"Off")&&!strcmp(scene.lines[4],"Tuning")&&!strcmp(scene.values[4],"Nearest")&&!*scene.lines[5]);
+   assert(MenuNavigation::tableRows(Page::MidiIn)==4);
+   choose(Page::MidiIn,2);choose(Page::MidiIn,2);choose(Page::MidiIn,2);refresh(true);assert(in.input[MidiIn::Usb].use==In::RetuneOut&&!strcmp(scene.values[3],"Retune out")&&!strcmp(scene.lines[4],"USB channel")&&MenuNavigation::tableRows(Page::MidiIn)==5);
+   choose(Page::MidiIn,3);assert(in.input[MidiIn::Usb].channel==1);choose(Page::MidiIn,4);assert(in.tuning==In::EveryStep);
+   choose(Page::MidiIn,0,-1);choose(Page::MidiIn,0,-1);refresh(true);assert(in.input[MidiIn::Jack].use==In::Off&&!strcmp(scene.lines[2],"USB")&&MenuNavigation::tableRows(Page::MidiIn)==4);
+   assert(!memcmp(&UserSettings::get().midiIn,&in,sizeof(in)));
+   // Left goes back to MIDI, on the row it came from, and then to Setup.
+   navigation.page=Page::MidiIn;navigation.parent=Page::Settings;navigation.row=1;navigation.editing=false;tick();tick(0);tick();assert(navigation.page==Page::Midi&&!strcmp(kMidiRows[navigation.row].name,"MIDI In"));tick(0);tick();assert(navigation.page==Page::Settings);
+   // The clock is one choice, on both pages; a tempo that follows it is not edited.
+   const auto clockRow=[](Page page){const auto* p=listPage(page);for(unsigned i=0;i<p->count;++i)if(!strcmp(p->rows[i].name,"Clock"))return i;return 99u;};
+   choose(Page::Arpeggiator,clockRow(Page::Arpeggiator));assert(in.clock==In::FromJack);choose(Page::Metronome,clockRow(Page::Metronome));assert(in.clock==In::FromUsb);refresh(true);assert(!strcmp(scene.values[clockRow(Page::Metronome)+1],"USB"));
+   MidiIn::testClock=MidiIn::Usb;Performance::testStatus.bpm10=1238;const auto bpm=arp.values[Arpeggio::Bpm10];refresh(true);assert(!strcmp(scene.values[2],"124 USB"));choose(Page::Metronome,1);assert(arp.values[Arpeggio::Bpm10]==bpm);refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"The clock sets it"));
+   MidiIn::testClock=MidiIn::Ports;Performance::testStatus={};noticeUntil=0;in={};UserSettings::rememberMidiIn(in);}
   held=true;choose(Page::Expression,0);assert(expressionUpdates==0);
   held=false;response.pressure_mode=HallPressureMode::Off;
   choose(Page::Expression,0);assert(response.pressure_mode==HallPressureMode::FullRange);
@@ -575,14 +607,31 @@ int main(){
    tick(2048,2048,true);fake_millis+=510;tick(2048,2048,true);tick();tick();assert(navigation.page==Page::Performance);}
   // Switches, range meters, breadcrumbs, shimmer and the select flash.
   {navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=0;refresh(true);
-   assert(scene.toggleMask==(1u<<(TurnScreen+1))&&!strcmp(scene.lines[1],"Power")&&!strcmp(scene.lines[DeadZone+1],"Stick dead zone")&&!strcmp(scene.lines[Diagnostics+1],"Scanner diagnostics"));
+   assert(scene.toggleMask==(1u<<(TurnScreen+1))&&!strcmp(scene.lines[2],"Power")&&!strcmp(scene.lines[SettingsRow::Stick+1],"Stick")&&!strcmp(scene.lines[CalibrateKeys+1],"Calibrate keys"));
+   navigation.row=Diagnostics;refresh(true);assert(!strcmp(scene.lines[scene.selected],"Scanner diagnostics"));
+   // Note display: Off, Label (a new board's), Number, MIDI; it is a saved preference.
+   navigation.row=0;refresh(true);assert(!strcmp(scene.lines[SettingsRow::NoteNames+1],"Note display")&&!strcmp(scene.values[SettingsRow::NoteNames+1],"Label")&&UserSettings::get().noteDisplay==NoteDisplay::Label);
+   const auto shows=[&](const char* value){navigation=MenuNavigation::State{};navigation.page=Page::Settings;refresh(true);return !strcmp(scene.values[SettingsRow::NoteNames+1],value);};
+   choose(Page::Settings,SettingsRow::NoteNames);assert(UserSettings::get().noteDisplay==NoteDisplay::Number&&UserSettings::pending()&&shows("Number"));
+   choose(Page::Settings,SettingsRow::NoteNames);assert(UserSettings::get().noteDisplay==NoteDisplay::Midi&&shows("MIDI"));
+   choose(Page::Settings,SettingsRow::NoteNames);assert(UserSettings::get().noteDisplay==NoteDisplay::Midi);
+   for(unsigned i=0;i<4;++i)choose(Page::Settings,SettingsRow::NoteNames,-1);
+   assert(UserSettings::get().noteDisplay==NoteDisplay::Off&&shows("Off"));
+   choose(Page::Settings,SettingsRow::NoteNames);assert(UserSettings::get().noteDisplay==NoteDisplay::Label&&shows("Label"));
+   // Split sketches: half a second to five, in half seconds; a new board waits 2.5 s.
+   const auto splits=[&](const char* value){navigation=MenuNavigation::State{};navigation.page=Page::Settings;refresh(true);return !strcmp(scene.values[SettingsRow::SplitSketches+1],value);};
+   assert(splits("2.5 s"));choose(Page::Settings,SettingsRow::SplitSketches);assert(splits("3.0 s"));
+   for(unsigned i=0;i<8;++i)choose(Page::Settings,SettingsRow::SplitSketches);assert(splits("5.0 s")&&UserSettings::get().sketchGap==10);
+   for(unsigned i=0;i<12;++i)choose(Page::Settings,SettingsRow::SplitSketches,-1);assert(splits("0.5 s")&&UserSettings::get().sketchGap==1);
+   UserSettings::set(&UserSettings::Values::sketchGap,UserSettings::kDefaultSketchGap);
+   navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=0;refresh(true);
    navigation.row=UpdateFirmware;refresh(true);assert(!strcmp(scene.lines[scene.selected],"Firmware"));
    // The serial is the front of the chip's ID; choosing it changes nothing.
    navigation.row=SettingsRow::Serial;refresh(true);assert(!strcmp(scene.lines[scene.selected],"Serial no.")&&!strcmp(scene.values[scene.selected],"0123-4567"));
    activate(*listPage(Page::Settings));refresh(true);assert(navigation.page==Page::Settings&&navigation.row==SettingsRow::Serial&&!firmwareUpdate);navigation.row=0;refresh(true);
-   assert(scene.meterMask==(1u<<(DeadZone+1))&&scene.meter[DeadZone+1]==uint8_t((navigation.deadzone-3)*255/37)&&!scene.crumb[0]);
+   assert(scene.meterMask==1u<<(SettingsRow::SplitSketches+1)&&!scene.crumb[0]);
    navigation.page=Page::Midi;navigation.parent=Page::Settings;refresh(true);assert(!strcmp(scene.crumb,"Setup")&&scene.crumbIcon==5&&scene.toggleMask==6&&!strcmp(scene.lines[1],"USB MIDI")&&!strcmp(scene.lines[2],"TRS MIDI"));
-   navigation.page=Page::Metronome;refresh(true);assert(!strcmp(scene.crumb,"Synth")&&(scene.toggleMask&2)&&(scene.meterMask&(1u<<2|1u<<3|1u<<4))==(1u<<2|1u<<3|1u<<4));
+   navigation.page=Page::Metronome;refresh(true);assert(!strcmp(scene.crumb,"Synth")&&(scene.toggleMask&2)&&(scene.meterMask&(1u<<2|1u<<3|1u<<4|1u<<5))==(1u<<2|1u<<4|1u<<5));
    strcpy(scene.lines[MenuDisplay::kFooter],"x");
    SynthOutput::testJob={};SynthOutput::testJob.phase=1;SynthOutput::testJob.action=0;SynthOutput::finishJob=false;navigation.page=Page::Presets;refresh(true);
    assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Reading names...")&&(scene.shimmerMask&(1u<<MenuDisplay::kFooter))&&!(scene.shimmerMask&1));
@@ -590,6 +639,88 @@ int main(){
    usbMidi=false;navigation=MenuNavigation::State{};navigation.page=Page::Midi;navigation.row=0;tick();tick();const uint8_t flash=scene.flashSerial;
    tick(4095);tick();tick();assert(usbMidi&&scene.flashSerial==uint8_t(flash+1)&&(scene.toggleOn&(1u<<1)));
    usbMidi=false;}
+  // Stick: a job for each direction, under what the four pushes do now.
+  {using namespace StickJobs;const auto flick=[&](int x,int y){tick(uint16_t(x),uint16_t(y));tick();tick();};
+   const auto shows=[&](const char* text){for(unsigned i=0;i<editorArt.labels;++i)if(!strcmp(editorArt.label[i].text,text))return true;return false;};
+   navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=SettingsRow::Stick;tick();tick();flick(4095,2048);refresh(true);
+   assert(navigation.page==Page::Stick&&!strcmp(scene.crumb,"Setup")&&!strcmp(scene.values[1],"Pitch bend")&&!strcmp(scene.values[2],"Modulation")&&!strcmp(scene.values[3],"2 st")&&scene.art);
+   assert(shows("Bend-")&&shows("Bend+")&&shows("Mod-")&&shows("Mod+")&&!scene.lines[8][0]&&!strcmp(scene.lines[StickRow::Hold+1],"Hold time")&&!strcmp(scene.values[StickRow::Hold+1],"0.50 s"));
+   choose(Page::Stick,1);refresh(true);assert(UserSettings::get().stick.upDown==Octave&&PerformanceControls::stick.upDown==Octave&&!strcmp(scene.values[2],"Octave")&&shows("Oct+")&&!strcmp(scene.lines[8],"No stick modulation"));
+   choose(Page::Stick,StickRow::Bend,-1);refresh(true);assert(UserSettings::get().stick.bend==7&&!strcmp(scene.values[3],"1.75 st"));
+   for(unsigned i=0;i<12;++i)choose(Page::Stick,StickRow::Bend,-1);refresh(true);assert(UserSettings::get().stick.bend==1&&!strcmp(scene.values[3],"0.25 st"));
+   for(unsigned i=0;i<12;++i)choose(Page::Stick,0,-1);refresh(true);assert(UserSettings::get().stick.across==Off&&!strcmp(scene.values[1],"Off")&&!shows("Bend+"));
+   choose(Page::Stick,StickRow::DeadZone);assert(navigation.deadzone==16&&UserSettings::get().deadzone==16);navigation.deadzone=15;rememberJoystick();
+   // Hold time: a quarter of a second to one, and the next hold follows it.
+   choose(Page::Stick,StickRow::Hold,-1);refresh(true);assert(!strcmp(scene.values[StickRow::Hold+1],"0.45 s")&&navigation.holdMs==450);
+   for(unsigned i=0;i<8;++i)choose(Page::Stick,StickRow::Hold,-1);refresh(true);assert(!strcmp(scene.values[StickRow::Hold+1],"0.25 s")&&navigation.holdMs==250&&UserSettings::get().stickHold==5);
+   for(unsigned i=0;i<20;++i)choose(Page::Stick,StickRow::Hold);refresh(true);assert(!strcmp(scene.values[StickRow::Hold+1],"1.00 s")&&navigation.holdMs==1000);
+   UserSettings::set(&UserSettings::Values::stickHold,UserSettings::kDefaultStickHold);
+   // Try it plays the stick where it is chosen: only its button leaves.
+   navigation=MenuNavigation::State{};navigation.page=Page::Stick;navigation.row=StickRow::Try;tick();tick();flick(4095,2048);refresh(true);
+   assert(navigation.page==Page::StickTry&&DeviceMenu::playMode()&&PerformanceControls::playing&&scene.stick&&!strcmp(scene.lines[1],"Push it, or play"));
+   tick(0,2048);refresh(true);assert(navigation.page==Page::StickTry&&scene.stickX==-27&&scene.stickY==0);tick();
+   const auto act=[&](Job job,int way){PerformanceControls::step=job;PerformanceControls::stepWay=way;tick();};
+   WebControl::testTranspose=0;act(Octave,1);refresh(true);assert(WebControl::testTranspose==12&&!strcmp(scene.lines[1],"Transpose +12"));
+   tick(2048,2048,true);fake_millis+=60;tick();tick();assert(navigation.page==Page::Stick&&navigation.row==StickRow::Try&&!DeviceMenu::playMode());
+   act(Octave,1);assert(WebControl::testTranspose==12); // Nothing steps in the menu.
+   // On Performance: octaves are the tuning's own, and stop whole at the ends.
+   navigation=MenuNavigation::State{};tick();tick();WebControl::testDivisions=31;WebControl::testTranspose=0;WebControl::testMost=63;
+   act(Octave,-1);act(Octave,-1);refresh(true);assert(WebControl::testTranspose==-62&&!strcmp(scene.lines[MenuDisplay::kFooter],"Transpose -62"));
+   act(Octave,-1);refresh(true);assert(WebControl::testTranspose==-62&&!strcmp(scene.lines[MenuDisplay::kFooter],"No further octave"));
+   act(Step,-1);act(Step,-1);refresh(true);assert(WebControl::testTranspose==-63&&!strcmp(scene.lines[MenuDisplay::kFooter],"No further step"));
+   fake_millis+=1600;tick();tick();refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Hold stick: menu"));
+   // Flicks made while the last one is applied add up; a busy board gives up aloud.
+   WebControl::transposeAccept=false;act(Step,1);act(Step,1);assert(WebControl::testTranspose==-63);WebControl::transposeAccept=true;tick();assert(WebControl::testTranspose==-61);
+   WebControl::transposeAccept=false;act(Step,1);fake_millis+=1000;tick();refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Busy. Try again"));WebControl::transposeAccept=true;tick();assert(WebControl::testTranspose==-61);
+   WebControl::testDivisions=12;WebControl::testTranspose=0;WebControl::testMost=127;
+   // Profiles: the next used place either way, round the ends, once the keys are up.
+   ProfilesFake::reset();act(StickJobs::Profile,1);refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"No profiles saved"));
+   ProfilesFake::put(1,"Glass");ProfilesFake::put(5,"Solo");
+   act(StickJobs::Profile,1);tick();refresh(true);assert(ProfilesFake::loads==1&&ProfilesFake::current==2&&!strcmp(scene.lines[MenuDisplay::kFooter],"2 Glass"));
+   act(StickJobs::Profile,-1);tick();assert(ProfilesFake::current==6);act(StickJobs::Profile,1);tick();assert(ProfilesFake::current==2&&ProfilesFake::loads==3);
+   held=true;act(StickJobs::Profile,1);refresh(true);assert(ProfilesFake::loads==3&&!strcmp(scene.lines[MenuDisplay::kFooter],"6 Solo"));
+   fake_millis+=1100;tick();refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Release keys to load"));held=false;tick();tick();assert(ProfilesFake::current==6&&ProfilesFake::loads==4);
+   ProfilesFake::places[1].used=false;act(StickJobs::Profile,1);refresh(true);assert(ProfilesFake::loads==4&&!strcmp(scene.lines[MenuDisplay::kFooter],"No other profile"));
+   ProfilesFake::put(1,"Glass");act(StickJobs::Profile,1);ProfilesFake::notice="Preset not found";tick();tick();refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Preset not found"));
+   // Leaving Performance forgets one still waiting.
+   held=true;act(StickJobs::Profile,1);navigation.page=Page::Settings;tick();held=false;tick();tick();assert(ProfilesFake::loads==5);
+   ProfilesFake::reset();fake_millis+=1600;UserSettings::rememberStick({});PerformanceControls::stick={};navigation=MenuNavigation::State{};tick();tick();}
+  // Profiles: eight places named by what they hold, then Load, Save here and
+  // Clear. Replacing one and clearing one ask first; another row forgets that.
+  {ProfilesFake::reset();ProfilesFake::put(1,"Glass 31 EDO");ProfilesFake::current=2;
+   const auto flick=[&]{tick(4095);tick();tick();};const auto on=[&](unsigned row,const char* line){navigation.row=uint16_t(row);refresh(true);return !strcmp(scene.lines[row+1],line);};
+   navigation=MenuNavigation::State{};navigation.page=Page::Settings;tick();tick();refresh(true);assert(!strcmp(scene.lines[1],"Profiles"));
+   flick();refresh(true);assert(navigation.page==Page::Profiles&&!strcmp(scene.lines[1],"1 Empty")&&!strcmp(scene.lines[2],"2 Glass 31 EDO")&&!strcmp(scene.lines[8],"8 Empty")&&scene.confirmed==2&&!strcmp(scene.crumb,"Setup"));
+   navigation.row=1;flick();refresh(true);assert(navigation.page==Page::ProfileSlot&&!strcmp(scene.lines[0],"Profile 2")&&!strcmp(scene.lines[5],"Glass 31 EDO")&&!strcmp(scene.lines[6],"Warm Pad")&&!strcmp(scene.lines[9],"Major")&&scene.confirmed==-1);
+   assert(on(0,"Load"));flick();assert(ProfilesFake::loads==1&&navigation.page==Page::ProfileSlot);
+   ProfilesFake::loading=true;refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Loading profile..."));flick();assert(ProfilesFake::loads==1);
+   ProfilesFake::loading=false;ProfilesFake::notice="Profile loaded";refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Profile loaded"));
+   assert(on(1,"Save here"));tick();tick();flick();refresh(true);assert(!ProfilesFake::saves&&!strcmp(scene.values[2],"Sure? \x1a"));
+   tick(2048,4095);tick();tick();tick(2048,0);tick();tick();refresh(true);assert(navigation.row==1&&!scene.values[2][0]); // Away and back.
+   flick();flick();assert(ProfilesFake::saves==1&&!strcmp(ProfilesFake::places[1].name,"Warm Pad 12 EDO"));
+   assert(on(2,"Clear"));tick();tick();flick();assert(!ProfilesFake::clears);flick();refresh(true);assert(ProfilesFake::clears==1&&!strcmp(scene.lines[0],"Profile 2")&&!strcmp(scene.lines[5],"Save here to keep how"));
+   navigation.row=1;tick();tick();flick();assert(ProfilesFake::saves==2); // An empty place needs no second flick.
+   ProfilesFake::refusal="Release keys first";navigation.row=0;tick();tick();flick();refresh(true);assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Release keys first"));
+   tick(0);tick();tick();assert(navigation.page==Page::Profiles&&navigation.row==1);tick(0);tick();tick();assert(navigation.page==Page::Settings);
+   ProfilesFake::reset();noticeUntil=0;}
+  // Restore defaults asks first, on a page that starts on the way out; a sound
+  // chosen and calibration stay.
+  {navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=SettingsRow::Restore;tick();tick();
+   UserSettings::set(&UserSettings::Values::noteDisplay,NoteDisplay::Midi);UserSettings::rememberSound(UserSettings::Sound::Flash,7);
+   const auto soundWas=UserSettings::get().sound.slot;navigation.deadzone=30;rememberJoystick();UserSettings::set(&UserSettings::Values::stickHold,5);navigation.holdMs=250;
+   PerformanceControls::pedal.config={PerformanceControls::Expression,true,100,900};
+   const unsigned pedalSaves=PerformanceControls::saves,stickWas=stickSaves,applied=PowerControl::applied;leds.power_enabled=usbMidi=trsMidi=false;
+   tick(4095);tick();tick();refresh(true);assert(navigation.page==Page::RestoreDefaults&&navigation.row==0&&!strcmp(scene.lines[1],"Keep my settings")&&!strcmp(scene.lines[2],"Restore defaults")&&!strcmp(scene.crumb,"Setup")&&!WebControl::restores);
+   tick(4095);tick();tick();assert(navigation.page==Page::Settings&&navigation.row==SettingsRow::Restore&&!WebControl::restores&&UserSettings::get().noteDisplay==NoteDisplay::Midi);
+   const auto confirm=[&]{tick(4095);tick();tick();navigation.row=1;tick(4095);tick();tick();};
+   held=true;confirm();held=false;assert(navigation.page==Page::RestoreDefaults&&!WebControl::restores&&!strcmp(busyNotice,"Release keys first"));
+   WebControl::restoreAccept=false;tick(4095);tick();tick();WebControl::restoreAccept=true;assert(navigation.page==Page::RestoreDefaults&&UserSettings::get().noteDisplay==NoteDisplay::Midi&&navigation.deadzone==30);
+   tick(4095);tick();tick();
+   assert(WebControl::restores==1&&PowerControl::applied==applied+1&&navigation.page==Page::Settings&&navigation.row==SettingsRow::Restore);
+   assert(UserSettings::get().noteDisplay==NoteDisplay::Label&&UserSettings::get().deadzone==15&&navigation.deadzone==15&&UserSettings::get().stickHold==UserSettings::kDefaultStickHold&&navigation.holdMs==500&&UserSettings::get().sketchGap==UserSettings::kDefaultSketchGap);
+   assert(UserSettings::get().sound.slot==soundWas&&UserSettings::get().sound.medium==UserSettings::Sound::Flash&&stickSaves==stickWas);
+   assert(leds.power_enabled&&usbMidi&&trsMidi&&PerformanceControls::pedal.config.pedal==PerformanceControls::Off&&PerformanceControls::pedal.config.maximum==4095&&PerformanceControls::saves==pedalSaves+1);
+   usbMidi=trsMidi=false;noticeUntil=0;PerformanceControls::saves=pedalSaves;PerformanceControls::pedal={};}
   // Turn screen: layout rows that hold the board differently from the chosen
   // layout show which way it turns; choosing one turns the screen and stick
   // together, and the footer says how to turn the board.
@@ -626,25 +757,34 @@ int main(){
    display.blanked=false;tick();tick();WebControl::testLayoutTurn=-1;contentItems=unsigned(savedItems);}
   // Idle centered forwarding does not count as activity.
   tick();const auto idle=activities;for(unsigned i=0;i<10;++i)tick(2050,2046);assert(activities==idle);
-  navigation.page=Page::Content;navigation.category=3;navigation.row=0;navigation.editing=true;refresh(true);assert(!strcmp(scene.lines[1],"Key")&&!strcmp(scene.values[1],"C")&&!strcmp(scene.lines[2],"Scale Lock")&&!strcmp(scene.lines[3],"Content")&&scene.edited==1);
+  navigation.page=Page::Content;navigation.category=3;navigation.row=0;navigation.editing=true;refresh(true);assert(!strcmp(scene.lines[1],"Transpose")&&!strcmp(scene.values[1],"0")&&!strcmp(scene.lines[2],"Key")&&!strcmp(scene.values[2],"C")&&!strcmp(scene.lines[3],"Scale Lock")&&!strcmp(scene.lines[4],"Content")&&scene.edited==1);
+  WebControl::testTranspose=5;refresh(true);assert(!strcmp(scene.values[1],"+5"));WebControl::testTranspose=-12;refresh(true);assert(!strcmp(scene.values[1],"-12"));WebControl::testTranspose=0;
+  { // Held, Transpose goes up a step at a time, then by about half a semitone in a large tuning.
+    const auto held=[&](unsigned divisions,unsigned ms){
+      WebControl::testDivisions=divisions;navigation.requireCenter();tick();tick();int most=0;WebControl::testTranspose=0;
+      for(const uint32_t from=fake_millis;fake_millis-from<ms;){const int was=WebControl::testTranspose;tick(2048,0);fake_millis+=10;most=std::max(most,WebControl::testTranspose-was);}
+      tick();return most;};
+    assert(held(311,1200)==1&&held(311,2500)==13&&held(12,2500)==1);
+    assert(navigation.page==Page::Content&&navigation.editing);WebControl::testDivisions=12;WebControl::testTranspose=0;refresh(true);
+  }
   navigation.editing=false;navigation.category=1;navigation.row=1;contentItems=2;refresh(true);
   assert(scene.section==MenuDisplay::Section::Layout&&scene.confirmed==1&&scene.previewed==2&&scene.selected==2);
   contentItems=1;
   navigation.editing=false;navigation.page=Page::Quick;refresh(true);assert(!scene.lines[0][0]&&!scene.lines[MenuDisplay::kFooter][0]&&scene.pie);
   fake_millis+=1510;navigation.page=Page::Settings;navigation.row=SettingsRow::Diagnostics;refresh(true);assert(scene.selected==10);
   assert(strstr(scene.values[MenuDisplay::kFooter],"Enter"));
-  navigation.row=SettingsRow::SaveSettings;refresh(true);assert(scene.selected==9&&strstr(scene.values[MenuDisplay::kFooter],"Save"));
-  navigation.row=SettingsRow::CalibrateKeys;refresh(true);assert(scene.selected==8&&strstr(scene.values[MenuDisplay::kFooter],"Start"));
+  navigation.row=SettingsRow::SaveSettings;refresh(true);assert(scene.selected==8&&strstr(scene.values[MenuDisplay::kFooter],"Save"));
+  navigation.row=SettingsRow::CalibrateKeys;refresh(true);assert(scene.selected==7&&strstr(scene.values[MenuDisplay::kFooter],"Start"));
   navigation.row=SettingsRow::Power;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Enter")&&!strcmp(scene.lines[scene.selected],"Power"));
   navigation.page=Page::Power;navigation.row=0;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Edit")&&!strcmp(scene.crumb,"Setup"));
   navigation.page=Page::Settings;
-  navigation.row=SettingsRow::DeadZone;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Edit"));
-  navigation.page=Page::Midi;navigation.row=2;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Send"));
+  navigation.row=SettingsRow::NoteNames;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Edit"));
+  navigation.page=Page::Midi;navigation.row=7;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Send"));
   navigation.page=Page::Content;navigation.category=1;navigation.row=0;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Select"));
 
   navigation.page=Page::Arpeggiator;navigation.row=5;navigation.editing=true;refresh(true);assert(scene.edited==scene.selected);assert(!strcmp(scene.lines[6],"Tempo"));assert(!strcmp(scene.values[6],"235 BPM"));assert(scene.lines[MenuDisplay::kFooter][0]==0x1b&&scene.values[MenuDisplay::kFooter][0]==0x18);
   navigation.editing=false;refresh(true);assert(scene.lines[MenuDisplay::kFooter][0]==0x1b&&scene.values[MenuDisplay::kFooter][strlen(scene.values[MenuDisplay::kFooter])-1]==0x1a);
-  navigation=MenuNavigation::State{};navigation.page=Page::Content;navigation.category=3;navigation.row=1;
+  navigation=MenuNavigation::State{};navigation.page=Page::Content;navigation.category=3;navigation.row=MenuNavigation::ScaleRow::Lock;
   tick();tick(4095);assert(lockEnabled&&!navigation.editing);tick(4095);assert(lockEnabled);tick();tick(4095);assert(!lockEnabled&&!navigation.editing);
   refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Toggle"));
   // Visits with no new sample, exchange, redraw or 10 ms tick only advance the
@@ -695,8 +835,9 @@ int main(){
   for(unsigned i=0;i<20;++i)tick();assert(previewRequests==accepted);
   WebControl::testFolderRows=true;tick(0);assert(navigation.page==Page::ContentFolders&&!previewPaused&&!browseWatching);WebControl::testFolderRows=false;
   navigation=MenuNavigation::State{};navigation.page=Page::Content;navigation.category=3;navigation.row=0;
-  tick();for(unsigned i=0;i<10;++i)tick();assert(previewRequests==accepted); // Key/lock are not scale choices.
+  tick();for(unsigned i=0;i<10;++i)tick();assert(previewRequests==accepted); // Transpose, Key and Scale Lock are not scale choices.
   tick(2048,4095);tick();for(unsigned i=0;i<10;++i)tick();assert(navigation.row==1&&previewRequests==accepted);
+  tick(2048,4095);tick();for(unsigned i=0;i<10;++i)tick();assert(navigation.row==2&&previewRequests==accepted);
   tick(2048,4095);tick();for(unsigned i=0;i<10;++i)tick();assert(previewCategory==3&&previewOrdinal==0&&previewRequests==accepted+1);
   contentItems=1;
   // A programmatic folder open survives the OLED's dark redraw/wake frame.
@@ -799,10 +940,84 @@ int main(){
     assert(!strcmp(editorArt.label[0].text,"4:")&&!strcmp(editorArt.label[1].text,"5:")&&!strcmp(editorArt.label[2].text,"6"));
     assert(editorArt.label[0].color!=editorArt.label[1].color&&editorArt.label[1].color!=editorArt.label[2].color);
     assert(editorArt.trace[0].color==editorArt.label[0].color&&!scene.lines[2][0]);
+    // The notes' names sit above their ratios in the same colours, under their chord;
+    // the title, the reminder and the status icons give way.
+    {const auto find=[&](const char* text)->const MenuDisplay::Art::Label*{for(unsigned i=0;i<editorArt.labels;++i)if(!strcmp(editorArt.label[i].text,text))return &editorArt.label[i];return nullptr;};
+     const auto* chord=find("C");const auto* low=find("C4");const auto* mid=find("E4");const auto* high=find("G4");
+     assert(scene.noStatus&&!scene.lines[0][0]&&!scene.lines[1][0]&&chord&&low&&mid&&high);
+     assert(chord->flags==MenuDisplay::Art::Big&&chord->x==2&&chord->y==0&&chord->color==0xffff);
+     assert(!low->flags&&low->y==16&&mid->y==16&&high->y==16&&low->x==2&&mid->x==20&&high->x==38);
+     assert(low->color==editorArt.label[0].color&&mid->color==editorArt.label[1].color&&high->color==editorArt.label[2].color);
+     // Off: the ratios stay under the title as before.
+     UserSettings::set(&UserSettings::Values::noteDisplay,NoteDisplay::Off);refresh(true);
+     assert(scene.art&&!scene.noStatus&&!strcmp(scene.lines[0],"HexBoard")&&scene.lines[1][0]&&!find("C4")&&find("4:"));
+     UserSettings::set(&UserSettings::Values::noteDisplay,NoteDisplay::Label);refresh(true);assert(scene.noStatus&&find("C4"));}
     DynamicTuning::release(1,uint32_t(fake_millis));DynamicTuning::release(2,uint32_t(fake_millis));DynamicTuning::release(3,uint32_t(fake_millis));
     for(unsigned i=0;i<80;++i){fake_millis+=40;DynamicTuning::service(uint32_t(fake_millis));}
     refresh(true);assert(!scene.art&&scene.lines[2][0]);
     DynamicTuning::configure(false);
+  }
+  // The played notes on Performance: each name in its key light's colour, lowest
+  // first, under the chord they make; they stay three seconds after the keys.
+  {
+    using MenuDisplay::Art;namespace Notes=NoteDisplay;
+    const auto find=[&](const char* text)->const Art::Label*{for(unsigned i=0;i<editorArt.labels;++i)if(!strcmp(editorArt.label[i].text,text))return &editorArt.label[i];return nullptr;};
+    const auto key=[](unsigned at,double midi,unsigned degree,int octave,uint16_t color){auto& k=MidiOutput::testMap[at];k={};k.count=1;k.tones[0].pitch=midi;k.tones[0].degree=uint16_t(degree);k.tones[0].octave=int8_t(octave);LedDiagnostics::testKeyColors[at]=color;};
+    const auto hold=[](std::initializer_list<unsigned> keys){MidiOutput::testHeldCount=0;for(unsigned k:keys)MidiOutput::testHeld[MidiOutput::testHeldCount++]=uint16_t(k);};
+    navigation=MenuNavigation::State{};navigation.page=Page::Performance;hold({});refresh(true);
+    assert(!scene.art&&!scene.noStatus&&!strcmp(scene.lines[0],"HexBoard")&&scene.lines[1][0]);
+    key(10,64,4,4,0x07e0);key(11,60,0,4,0xf800);key(12,67,7,4,0);key(13,71,11,4,0x001f);key(14,60,0,4,0xffe0);
+    // One note: its name, double size, where the notes go; the chord line waits.
+    hold({11});refresh(true);
+    assert(scene.art&&scene.noStatus&&editorArt.labels==1&&!editorArt.traces&&!editorArt.lines);
+    assert(!scene.lines[0][0]&&!scene.lines[1][0]&&!scene.lines[2][0]&&!scene.lines[5][0]&&!strcmp(scene.lines[6],"Listening")&&scene.sketch==MenuDisplay::kSketchTape);
+    assert(!strcmp(editorArt.label[0].text,"C4")&&editorArt.label[0].flags==Art::Big&&editorArt.label[0].x==2&&editorArt.label[0].y==22&&editorArt.label[0].color==Notes::legible(0xf800));
+    // A chord: its name where the title was, the notes lowest first whatever the key order;
+    // two keys on one pitch are one note; a dark key reads in grey.
+    hold({10,11,12,14});fake_millis+=50;refresh(true);
+    assert(editorArt.labels==4&&!strcmp(editorArt.label[0].text,"C")&&editorArt.label[0].flags==Art::Big&&editorArt.label[0].x==2&&editorArt.label[0].y==0&&editorArt.label[0].color==0xffff);
+    assert(!strcmp(editorArt.label[1].text,"C4")&&!strcmp(editorArt.label[2].text,"E4")&&!strcmp(editorArt.label[3].text,"G4"));
+    assert(editorArt.label[1].x==2&&editorArt.label[2].x==34&&editorArt.label[3].x==66&&editorArt.label[3].y==22&&editorArt.label[3].flags==Art::Big);
+    assert(editorArt.label[1].color==Notes::legible(0xf800)&&editorArt.label[2].color==Notes::legible(0x07e0)&&editorArt.label[3].color==Notes::kPlain);
+    hold({10,11,12,13});fake_millis+=50;refresh(true);assert(find("Cmaj7")&&find("B4")&&find("B4")->color==Notes::legible(0x001f)&&editorArt.labels==5);
+    // A linked board's keys play this board's map.
+    hold({10,12,13,MidiOutput::kLinkedKey+11});fake_millis+=50;refresh(true);assert(find("Cmaj7")&&find("C4")&&editorArt.labels==5);
+    // Fingers leave unevenly: the chord stays whole for a moment, then follows.
+    hold({10,11});fake_millis+=50;refresh(true);assert(find("Cmaj7")&&editorArt.labels==5);
+    fake_millis+=Notes::kReleaseMs;refresh(true);assert(!find("Cmaj7")&&editorArt.labels==2&&find("C4")&&find("E4"));
+    // Every key up: the notes stay three seconds, then the page comes back.
+    hold({});fake_millis+=50;refresh(true);assert(scene.art&&scene.noStatus&&editorArt.labels==2);
+    fake_millis+=Notes::kLingerMs-100;refresh(true);assert(scene.art&&find("E4"));
+    fake_millis+=100;refresh(true);assert(!scene.art&&!scene.noStatus&&!strcmp(scene.lines[0],"HexBoard")&&scene.lines[1][0]);
+    // Number and MIDI; Off shows nothing.
+    hold({10,11,12});UserSettings::set(&UserSettings::Values::noteDisplay,Notes::Number);refresh(true);assert(find("0.4")&&find("4.4")&&find("7.4")&&find("C")&&find("0.4")->flags==Art::Big);
+    UserSettings::set(&UserSettings::Values::noteDisplay,Notes::Midi);fake_millis+=50;refresh(true);assert(find("60")&&find("64")&&find("67")&&find("C"));
+    UserSettings::set(&UserSettings::Values::noteDisplay,Notes::Off);fake_millis+=50;refresh(true);assert(!scene.art&&!scene.noStatus&&!strcmp(scene.lines[0],"HexBoard"));
+    UserSettings::set(&UserSettings::Values::noteDisplay,Notes::Label);
+    // The tuning's own names, also for a chord's root.
+    WebControl::testLabels[0]="Do";WebControl::testLabels[4]="Mi";WebControl::testLabels[7]="Sol";hold({10,11});fake_millis+=50;refresh(true);hold({10,11,12});fake_millis+=50;refresh(true);
+    assert(find("Do")&&find("Do")->y==0&&find("Do4")&&find("Mi4")&&find("Sol4")&&find("Sol4")->x==2&&find("Sol4")->y==42&&find("Mi4")->x==58);
+    WebControl::testLabels[0]=WebControl::testLabels[4]=WebControl::testLabels[7]=nullptr;
+    // A key that plays a fixed MIDI note reads as that note.
+    key(15,70,HexBoardContent::kNoDegree,0,0xffff);hold({15});fake_millis+=50;refresh(true);hold({11,15});fake_millis+=50;refresh(true);assert(find("Bb4")&&find("C4"));
+    // Other tunings have no chord names: the notes take every line, from the top.
+    // An unnamed degree reads as its step and octave.
+    WebControl::testTwelve=false;key(20,60,0,4,0xf800);key(21,62.2,7,4,0x07e0);key(22,64.5,14,4,0x001f);hold({20});fake_millis+=50;refresh(true);hold({20,21,22});fake_millis+=50;refresh(true);
+    assert(editorArt.labels==3&&!strcmp(editorArt.label[0].text,"0.4")&&!strcmp(editorArt.label[1].text,"7.4")&&!strcmp(editorArt.label[2].text,"14.4"));
+    assert(editorArt.label[0].y==2&&editorArt.label[0].flags==Art::Big&&editorArt.label[1].x==58&&editorArt.label[2].y==22&&editorArt.label[2].x==2);
+    // More notes than fit double size read small, one after another, and never past the Listening row.
+    for(unsigned i=0;i<16;++i)key(30+i,48+i*1.5,i*3,3+int(i)/7,0xffff);
+    hold({30});fake_millis+=50;refresh(true);hold({30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45});fake_millis+=50;refresh(true);
+    assert(editorArt.labels==16&&!editorArt.label[0].flags&&editorArt.label[0].x==2&&editorArt.label[0].y==2);
+    for(unsigned i=0;i<editorArt.labels;++i)assert(editorArt.label[i].y+8<=62&&editorArt.label[i].x+strlen(editorArt.label[i].text)*6-1<=128);
+    WebControl::testTwelve=true;
+    // A chord too long for double size is bold, across two labels.
+    key(50,58,10,3,0xffff);key(51,66,6,4,0xffff);key(52,74,2,5,0xffff);key(53,77,5,5,0xffff);hold({50});fake_millis+=50;refresh(true);hold({50,51,52,53});fake_millis+=50;refresh(true);
+    assert(!strcmp(editorArt.label[0].text,"F#augMaj7/")&&editorArt.label[0].flags==Art::Bold&&editorArt.label[0].y==4&&!strcmp(editorArt.label[1].text,"Bb")&&editorArt.label[1].x==72&&editorArt.label[1].flags==Art::Bold);
+    // The quick menu covers the page: no names behind its hexagon once it is seated.
+    navigation.page=Page::Quick;refresh(true);assert(!scene.art&&!scene.noStatus);
+    hold({});fake_millis+=Notes::kLingerMs+100;navigation.page=Page::Performance;refresh(true);assert(!scene.art&&!strcmp(scene.lines[0],"HexBoard"));
+    for(auto& k:MidiOutput::testMap)k={};for(auto& c:LedDiagnostics::testKeyColors)c=0;
   }
   DeviceCalibration::allowWizard=true;navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=CalibrateKeys;
   tick();tick(4095);assert(navigation.page==Page::Calibration&&DeviceCalibration::active());
@@ -812,7 +1027,7 @@ int main(){
   assert(DeviceMenu::calibrate());tick();tick(2048,2048,true);fake_millis+=500;tick(2048,2048,true);
   assert(!DeviceCalibration::active()&&navigation.page==Page::Performance);tick();
   // Joystick wizard owns raw movement, ignoring axis reversals and list actions.
-  navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=CalibrateJoystick;
+  navigation=MenuNavigation::State{};navigation.page=Page::Stick;navigation.row=StickRow::CalibrateJoystick;
   tick();tick(4095);assert(navigation.page==Page::JoystickCalibration);
   assert(!DeviceMenu::browseContent(1,0)&&!DeviceMenu::calibrate());
   for(unsigned i=0;i<85;++i)tick();
@@ -835,9 +1050,9 @@ int main(){
   for(unsigned i=0;i<16;++i)tick();
   assert(stickSaves==1&&stickStarts==1&&stickWizard.stage==JoystickCalibration::Stage::Saved&&!outputMuted);held=false;
   refresh(true);assert((scene.stickFlags&MenuDisplay::kStickSaved)&&!strcmp(scene.lines[2],"Calibrated!"));
-  tick(2048,2048,true);tick();assert(navigation.page==Page::Settings&&navigation.row==CalibrateJoystick);
+  tick(2048,2048,true);tick();assert(navigation.page==Page::Stick&&navigation.row==StickRow::CalibrateJoystick);
   assert(DeviceMenu::calibrateJoystick());tick();tick(2048,2048,true);
-  fake_millis+=710;tick(2048,2048,true);assert(navigation.page==Page::Settings&&stickSaves==1);
+  fake_millis+=710;tick(2048,2048,true);assert(navigation.page==Page::Stick&&stickSaves==1);
   tick();synthRunning=false;
   // Boot check: a stick resting off center asks to be let go or recalibrated,
   // and owns the stick meanwhile, so it cannot bend.
@@ -882,6 +1097,12 @@ int main(){
   BatteryStatus::cache.accept(BatteryStatus::withVolume(78,16,5,false),fake_millis);tick();refresh(true);assert(!scene.volumeMuted&&scene.volumeStep==16&&!scene.headphones);
   BatteryStatus::cache.accept(BatteryStatus::withVolume(78,16,5,false,true),fake_millis);tick();refresh(true);assert(scene.headphones&&scene.volumeStep==16);
   fake_millis+=5000;tick();refresh(true);assert(!scene.volumeOverlay&&scene.volumeStep==-1);
+  // An error pops up over any page for five seconds, waking the panel and leaving the page and stick alone.
+  {const auto page=navigation.page;const auto woke=activities;tick();refresh(true);assert(!scene.alert);
+   Alerts::post(21);tick();refresh(true);assert(scene.alert==21&&activities>woke&&navigation.page==page);
+   fake_millis=alertAt+kAlertMs-1000;tick();refresh(true);assert(scene.alert==21);
+   fake_millis=alertAt+kAlertMs;tick();refresh(true);assert(!scene.alert&&navigation.page==page);
+   Alerts::post(12);tick();refresh(true);assert(scene.alert==12);fake_millis+=kAlertMs;tick();refresh(true);assert(!scene.alert);}
   const auto polls=joystickPolls;
   DeviceMenu::audioUpdate(DeviceMenu::AudioStage::Transfer,512,1024);DeviceMenu::loop();
   assert(joystickPolls==polls&&shown.progress==49&&!strcmp(shown.lines[2],"Writing audio flash"));
@@ -987,6 +1208,30 @@ int main(){
   PowerControl::state.serial=3;tick();assert(powerCard==Notice::Saver);
   PowerControl::state.kind=Notice::None;tick();assert(powerCard==Notice::None);
 
+  // Losing charge on USB: the card keeps the panel lit until a click, which
+  // does nothing else. Later pages keep the battery icon's mark.
+  {navigation=MenuNavigation::State{};navigation.page=Page::Power;navigation.parent=Page::Settings;tick();
+   BatteryStatus::cache.accept(BatteryStatus::encode(62,true,true),fake_millis,-49);
+   const auto row=navigation.row;PowerControl::state={Notice::Drain,4,fake_millis};tick();assert(powerCard==Notice::Drain);
+   refresh(true);assert(!strcmp(scene.lines[0],"Battery fault")&&!strcmp(scene.lines[5],"Losing charge")&&!strcmp(scene.lines[6],"Charging stopped")&&!strcmp(scene.lines[MenuDisplay::kFooter],"Click to dismiss"));
+   assert(scene.power==MenuDisplay::kPowerDrain&&scene.section==MenuDisplay::Section::Presets&&scene.batteryPercent==62);
+   const auto wakes=activities;fake_millis+=60000;tick();assert(powerCard==Notice::Drain&&activities>wakes);
+   tick(2048,0);tick();assert(powerCard==Notice::Drain&&navigation.row==row);
+   tick(2048,2048,true);assert(powerCard==Notice::None);tick();tick();
+   assert(navigation.page==Page::Power&&navigation.row==row&&!navigation.editing);
+   refresh(true);assert(scene.power==MenuDisplay::kPowerGauge&&(scene.powerFlags&MenuDisplay::kPowerDraining));
+   navigation.page=Page::Performance;refresh(true);assert(scene.powerFlags==MenuDisplay::kPowerDraining);
+   PowerControl::state.serial=5;tick();assert(powerCard==Notice::Drain); // The reminder.
+   PowerControl::state={};tick();assert(powerCard==Notice::None);refresh(true);assert(!scene.powerFlags);}
+
+  // An empty holder: every page crosses out the icon, and no rate shows.
+  // Running from the battery overrules the gauge.
+  {navigation=MenuNavigation::State{};navigation.page=Page::Power;navigation.parent=Page::Settings;
+   BatteryStatus::cache.accept(BatteryStatus::kUnknown|BatteryStatus::kChargeKnown|BatteryStatus::kAbsent,fake_millis);refresh(true);
+   assert(scene.powerFlags==MenuDisplay::kPowerAbsent&&scene.batteryPercent==-1&&!scene.lines[MenuDisplay::kFooter-3][0]);
+   navigation.page=Page::Performance;refresh(true);assert(scene.powerFlags==MenuDisplay::kPowerAbsent);
+   PowerControl::onCell=true;refresh(true);assert(!scene.powerFlags);PowerControl::onCell=false;}
+
   // Holding the power button on battery: a progress screen owns the panel, and
   // releasing returns to the same page without a slide.
   {navigation=MenuNavigation::State{};navigation.page=Page::Power;navigation.parent=Page::Settings;tick();
@@ -1054,6 +1299,14 @@ int main(){
   assert(navigation.contentRows==4);
   refresh(true);assert(scene.confirmed==1&&scene.rowColor[1]!=scene.rowColor[2]);
   assert(!strcmp(scene.lines[1],"Strings")&&!strcmp(scene.lines[2],"Wavetable one")&&!strcmp(scene.lines[3],"Wavetable two"));
+  // The synth stopped by itself: the browser says so, and choosing the sound
+  // that already has the check starts it without a load.
+  {const auto starts=stickStarts;const auto selects=SynthOutput::selectLoads;
+   synthRunning=false;SynthOutput::testOff="Synth off: link lost";navigation.row=0;tick();refresh(true);
+   assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Synth off: link lost"));
+   tick(4095);assert(stickStarts==starts+1&&synthRunning&&SynthOutput::selectLoads==selects&&auditionJob==AuditionJob::Idle);
+   tick();tick(4095);assert(stickStarts==starts+1);tick(); // Playing: choosing it again changes nothing.
+   SynthOutput::testOff="Synth off";presetNotice="";}
   navigation.row=1;tick();fake_millis+=90;tick();
   assert(auditionJob==AuditionJob::Preview&&SynthOutput::previewLoads==1);
   SynthOutput::finishJob=false;
@@ -1136,7 +1389,7 @@ int main(){
    assert(scene.sketch==MenuDisplay::kSketchTape&&!strcmp(scene.lines[6],"Listening")&&!strcmp(scene.values[6],"0:07"));
    assert(scene.sketchRollCount==2&&scene.sketchPlayhead==140&&scene.sketchFlags==MenuDisplay::kSketchSounding);
    assert(MenuDisplay::tapeNotes&&MenuDisplay::tapeNotes[1].x0==200&&MenuDisplay::tapeNotes[1].level==tape.notes[1].level);
-   assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Hold stick: menu")&&!strcmp(scene.lines[1],"Stick: pitch + mod")&&scene.rowColor[1]==0x8410);
+   assert(!strcmp(scene.lines[MenuDisplay::kFooter],"Hold stick: menu")&&!strcmp(scene.lines[1],"Stick: pitch/mod")&&scene.rowColor[1]==0x8410);
    // Rows 2-4 name what the keys play: sound, tuning and layout in their section colours.
    {using Section=MenuDisplay::Section;const bool wasRunning=synthRunning;
     synthRunning=false;refresh(true);assert(!strcmp(scene.lines[2],"Synth off")&&!scene.lines[3][0]&&!scene.lines[4][0]);
@@ -1272,13 +1525,13 @@ int main(){
    tick(2048,2048,true);fake_millis+=510;tick(2048,2048,true);tick();assert(navigation.page==Page::Performance&&!sketchSoundIdea&&!SketchbookFake::holding);
    tick(2048,2048,true);fake_millis+=510;tick(2048,2048,true);tick();assert(navigation.page==Page::Quick);}
   // Volume Steps' Tempo row sets the shared tempo it follows, so the clock does not put the old one back.
-  {const auto kept=arp;arpAccept=true;arp.values[Arpeggio::VolumeSync]=1;arp.values[Arpeggio::Clock]=0;
+  {const auto kept=arp;arpAccept=true;arp.values[Arpeggio::VolumeSync]=1;
    assert(editorHost.setFx(SynthOutput::kStepTempoRow,SynthOutput::kStepTempoColumn,SynthOutput::stepTempoWord(900)));
    assert(arp.values[Arpeggio::Bpm10]==900&&editorHost.fx(2,0)==SynthOutput::stepTempoWord(900));
    for(unsigned b=400;b<=2400;++b)assert(SynthOutput::stepTempoBpm10(SynthOutput::stepTempoWord(b))==b);
-   arp.values[Arpeggio::Clock]=1;assert(!editorHost.setFx(2,0,SynthOutput::stepTempoWord(1000))&&arp.values[Arpeggio::Bpm10]==900);
+   Performance::testStatus.external=true;assert(!editorHost.setFx(2,0,SynthOutput::stepTempoWord(1000))&&arp.values[Arpeggio::Bpm10]==900);
    // Its own tempo when it does not follow.
-   arp.values[Arpeggio::Clock]=0;arp.values[Arpeggio::VolumeSync]=0;
+   Performance::testStatus={};arp.values[Arpeggio::VolumeSync]=0;
    assert(editorHost.setFx(2,0,1234)&&arp.values[Arpeggio::Bpm10]==900&&editorHost.fx(2,0)==1234);
    arp=kept;}
 }

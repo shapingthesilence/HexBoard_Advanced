@@ -39,6 +39,10 @@ check-audio: test-audio compile-audio
 
 check-bundle: test compile-bundle
 
+# Both builds share one host test run in the same export.
+.PHONY: check-release
+check-release: check check-bundle
+
 # Upload is explicit; this gate uses only the already-running main USB firmware.
 test-hardware:
 	test -n "$(PORT)"

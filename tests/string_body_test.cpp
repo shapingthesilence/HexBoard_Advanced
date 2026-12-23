@@ -12,11 +12,29 @@ static double response(float frequency,unsigned material,unsigned focus=0){
 }
 int main(){
  StringBody::State b;uint16_t v[4]={0,32768,32768,18000};b.resolve(v);assert(!b.begin()&&b.blocks==0);
- const double boost=response(230,0,65535),cut=response(620,0,65535),metal=response(350,65535,65535);
- std::cout<<"Body EQ wood peak/cut="<<boost<<"/"<<cut<<" dB, metal peak="<<metal<<" dB\n";
- assert(boost>7&&cut<-6&&metal>5);
+ {
+   StringBody::State custom;
+   uint16_t words[32]={}, controls[]={65535,32768,0,50000};
+   words[0]=220*8;words[1]=0x8080;words[16]=660*8;words[17]=0xff00;
+   for(unsigned morph:{0u,32768u,65535u}){
+     controls[2]=morph;custom.resolve(controls,words);
+     auto m=custom.modes[0];
+     assert(std::abs(std::atan2(m.s,m.c)*44100/6.2831853-(220+440*morph/65535.f))<.01);
+     assert((m.g==0)==(morph==65535));
+   }
+   words[17]=65535;custom.resolve(controls,words);assert(custom.modes[0].g>0);
+   std::fill_n(words,32,65535);controls[1]=0;custom.resolve(controls,words);
+   for(auto m:custom.modes)assert(m.c*m.c+m.s*m.s<1);
+   custom.resolve(controls);assert(!custom.custom);
+ }
+ // Each bank favors its lowest mode over a neighboring off-resonant tone.
+ const float roots[]={105,176,294,146.83f,146.83f,294};
+ for(unsigned i=0;i<6;++i){
+   const unsigned bank=(2*i+1)*65536/12;
+   assert(response(roots[i],bank,55000)>response(roots[i]*1.12f,bank,55000)+4);
+ }
  for(unsigned n=0;n<441000;++n){if(n%128==0){v[0]=65535;v[1]=(n/128)%2?65535:0;v[2]=(n/256)%2?65535:0;v[3]=65535;b.resolve(v);b.begin();}const float y=b.step(.1f*std::sin(n*.017f));assert(std::isfinite(y)&&std::abs(y)<8);}
- v[0]=0;b.resolve(v);for(unsigned i=0;i<100;++i)if(b.begin())for(unsigned n=0;n<128;++n)b.step(0);assert(!b.begin());for(auto& m:b.modes)assert(m.y1==0&&m.y2==0);
+ v[0]=0;b.resolve(v);for(unsigned i=0;i<100;++i)if(b.begin())for(unsigned n=0;n<128;++n)b.step(0);assert(!b.begin());for(auto& m:b.modes)assert(m.x==0&&m.y==0);
  VolumeSteps::State sequence;uint16_t levels[16]={65535,0};float min=1,max=0;for(unsigned n=0;n<44100;++n){const float gain=sequence.next(levels,2,8,1,0);assert(gain>=0&&gain<=1);min=std::min(min,gain);max=std::max(max,gain);}assert(min<.01f&&max>.99f);assert(sequence.next(levels,2,8,0,1)==1);
  // Every legal timing division remains bounded and silence is truly silent.
  for(float rate:{1.f,16.f,512.f})for(float smooth:{0.f,1.f})for(unsigned length:{1u,16u}){sequence.clear();for(unsigned n=0;n<44100;++n){const float gain=sequence.next(levels,length,rate,1,smooth);assert(std::isfinite(gain)&&gain>=0&&gain<=1);}}
@@ -56,5 +74,5 @@ int main(){
   if(mode==1)assert(released&&!loopPulse.length);else assert(loopPulse.length&&wraps>30);
  }
  assert(!longSample.configureLoop({100,200,0,1}));assert(!longSample.configureLoop({0,200,101,1}));
- std::cout<<"Body formants, coefficient edits, step edges, sample integrity and bypass passed\n";
+ std::cout<<"Body resonances, coefficient edits, step edges, sample integrity and bypass passed\n";
 }

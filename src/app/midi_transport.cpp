@@ -14,7 +14,7 @@ midiEventPacket_t packets[capacity];
 unsigned head = 0, tail = 0, count = 0;
 // Separate admission/priority for complete bulk messages. Once a SysEx starts,
 // finish it before inserting channel messages on the same USB cable.
-constexpr unsigned bulkCapacity = 256;
+constexpr unsigned bulkCapacity = MidiTransport::kBulkPackets;
 midiEventPacket_t bulk[bulkCapacity];
 unsigned bulkHead=0,bulkTail=0,bulkCount=0;
 bool bulkActive=false;

@@ -13,10 +13,12 @@ std::vector<std::array<uint8_t,3>> jack;
 unsigned jackRoom=WiredIo::kMidiCapacity;
 }
 namespace WiredIo {
-bool midi(const uint8_t* bytes,unsigned n){assert(n==3);jack.push_back({bytes[0],bytes[1],bytes[2]});return true;}
+bool midi(const uint8_t* bytes,unsigned n){assert(n==((bytes[0]&0xf0)==0xd0?2u:3u));jack.push_back({bytes[0],bytes[1],n>2?bytes[2]:uint8_t(0)});return true;}
 bool midiIdle(){return true;}
 unsigned midiAvailable(){return jackRoom;}
 }
+// Every queued packet, the MPE setup before the first tuned note included.
+static void flush(){do MidiTransport::service();while(MidiTransport::available()<MidiTransport::kCapacity);}
 int main() {
   MidiOutput::begin();
   HallVelocityEvent remote;
@@ -26,7 +28,7 @@ int main() {
   MidiOutput::releaseLinked();assert(MidiOutput::status().active_notes==1);
   remote.type=HallVelocityEventType::NoteOff;MidiOutput::handleVelocityEvent(remote);
   assert(MidiOutput::status().active_notes==0);
-  while(MidiTransport::available()<MidiTransport::kCapacity)MidiTransport::service();
+  flush();
   MidiUSB.packets.clear();
   HallVelocityEvent event;
   event.type = HallVelocityEventType::NoteOn;
@@ -40,11 +42,11 @@ int main() {
   event.type = HallVelocityEventType::Reset;
   MidiOutput::handleVelocityEvent(event);
   assert(MidiOutput::status().active_notes == 0);
-  MidiTransport::service();
+  flush();
   assert(MidiUSB.packets.size() == 4);
   assert(MidiUSB.packets[2].header == 0x08 && MidiUSB.packets[3].header == 0x08);
   MidiOutput::handleVelocityEvent(event);
-  MidiTransport::service();
+  flush();
   assert(MidiUSB.packets.size() == 4);  // Repeated reset is harmless.
   event.type = HallVelocityEventType::Pressure;
   MidiOutput::handleVelocityEvent(event);
@@ -56,7 +58,7 @@ int main() {
   event.type = HallVelocityEventType::NoteOff;
   event.velocity = 53;
   MidiOutput::handleVelocityEvent(event);
-  MidiTransport::service();
+  flush();
   assert(MidiUSB.packets.back().byte3 == 53);
   // All keys share a wire note safely; only the last release emits note-off.
   HexBoardContent::Key map[133] = {};
@@ -72,18 +74,18 @@ int main() {
     MidiOutput::handleVelocityEvent(event);
   }
   assert(MidiOutput::status().active_notes == 133);
-  MidiTransport::service();
+  flush();
   assert(MidiUSB.packets.size() == 1);
   event.type = HallVelocityEventType::NoteOff;
   for (unsigned key = 0; key < 132; ++key) {
     event.key_id = key;
     MidiOutput::handleVelocityEvent(event);
   }
-  MidiTransport::service();
+  flush();
   assert(MidiUSB.packets.size() == 1);
   event.key_id = 132;
   MidiOutput::handleVelocityEvent(event);
-  MidiTransport::service();
+  flush();
   assert(MidiUSB.packets.size() == 2 && MidiUSB.packets.back().header == 8);
   // Capture four precise voices; changing the map cannot redirect releases.
   map[0].count = 4;
@@ -93,7 +95,7 @@ int main() {
   event.key_id = 0;
   event.type = HallVelocityEventType::NoteOn;
   MidiOutput::handleVelocityEvent(event);
-  MidiTransport::service();
+  flush();
   MusicalVoice voice;
   assert(MidiOutput::capturedVoice(4, voice) && voice.midi_pitch == 63.25 && voice.source_key == 0);
   auto capturedGeneration = voice.generation;
@@ -104,12 +106,12 @@ int main() {
   MidiOutput::handleVelocityEvent(event);
   assert(MidiOutput::capturedVoice(4, voice) && voice.generation == capturedGeneration);
   MidiUSB.packets.clear();
-  MidiTransport::service();
+  flush();
   MidiUSB.packets.clear();
   event.type = HallVelocityEventType::NoteOff;
   MidiOutput::handleVelocityEvent(event);
-  MidiTransport::service();
-  assert(MidiUSB.packets.size() == 4);
+  flush();
+  assert(MidiUSB.packets.size() == 4);  // Each keeps its pressure through its release.
   for (unsigned i = 0; i < 4; ++i)
     assert((MidiUSB.packets[i].byte1 & 0xf0) == 0x80 && MidiUSB.packets[i].byte2 == 60 + i);
   assert(!MidiOutput::capturedVoice(4, voice));
@@ -127,7 +129,7 @@ int main() {
   for (unsigned key = 0; key < 15; ++key) {
     event.key_id = key;
     MidiOutput::handleVelocityEvent(event);
-    MidiTransport::service();
+    flush();
   }
   assert(MidiOutput::status().active_notes == 15);
   auto exhausted = MidiOutput::status().exhausted;
@@ -137,7 +139,7 @@ int main() {
          MidiOutput::status().exhausted == exhausted + 1);
   event.type = HallVelocityEventType::Reset;
   MidiOutput::handleVelocityEvent(event);
-  MidiTransport::service();
+  flush();
   assert(!MidiOutput::anyHeld() && MidiOutput::status().active_notes == 0);
   // Sequential presses rotate through available members rather than repeatedly
   // selecting channel 2. A released member goes behind unused members.
@@ -146,18 +148,18 @@ int main() {
   MidiOutput::publishMap(map);
   for (unsigned i = 0; i < 18; ++i) {
     event.key_id = 0; event.type = HallVelocityEventType::NoteOn;
-    MidiOutput::handleVelocityEvent(event); MidiTransport::service();
+    MidiOutput::handleVelocityEvent(event); flush();
     assert(MidiUSB.packets.back().byte1 == (0x90 | (1 + i % 15)));
     event.type = HallVelocityEventType::NoteOff;
-    MidiOutput::handleVelocityEvent(event); MidiTransport::service();
+    MidiOutput::handleVelocityEvent(event); flush();
   }
   MidiOutput::setMpeLowPriority(true);
   for (unsigned i = 0; i < 3; ++i) {
     event.type = HallVelocityEventType::NoteOn;
-    MidiOutput::handleVelocityEvent(event); MidiTransport::service();
+    MidiOutput::handleVelocityEvent(event); flush();
     assert(MidiUSB.packets.back().byte1 == 0x91);
     event.type = HallVelocityEventType::NoteOff;
-    MidiOutput::handleVelocityEvent(event); MidiTransport::service();
+    MidiOutput::handleVelocityEvent(event); flush();
   }
   MidiOutput::setMpeLowPriority(false);
   // Master joystick bend leaves fractional member bends intact. Sustain

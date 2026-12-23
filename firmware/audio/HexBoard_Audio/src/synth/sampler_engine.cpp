@@ -788,7 +788,7 @@ void event(const MusicalSpi::Event& e){
       if(runtime->accents.data){const int i=r.find(e.id,e.generation);if(i>=0&&r.voices[i].held){const auto& v=r.voices[i];runtime->accents.request(Sampler::PianoAccents::KeyReturn,v.noteMidi,runtime->pianoGain[Sampler::KeyReturnLevel]*Sampler::keyReturnImpact(e.velocity,r.pedalPosition));}}
       r.off(e.id,e.generation,e.velocity);break;
     }
-    case MusicalSpi::Pressure:r.pressure(e.id,e.generation,e.pressure);break;
+    case MusicalSpi::Pressure:r.pressure(e.id,e.generation,e.pressure,e.reserved==MusicalSpi::kLandingPressure);break;
     case MusicalSpi::KeyDamper:r.keyDamper(e.id-1,e.pressure,e.timestamp_us);break;
     case MusicalSpi::Retune:r.retune(e.id,e.generation,e.value,e.pressure);break;
     case MusicalSpi::PerformanceInput:r.pedal(e.id!=0,e.timestamp_us);runtime->accents.pedal(r.pedalPosition,runtime->pianoGain[Sampler::PedalLevel]);break;

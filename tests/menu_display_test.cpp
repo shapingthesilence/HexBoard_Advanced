@@ -213,7 +213,17 @@ int main(){
   assert(headerMute(zeroVolume)>headerMute(halfVolume));
   assert(headerMute(muted)>headerMute(halfVolume));
   // Dismissal restores the complete underlying scene, including the header.
-  scene.volumeMuted=false;scene.volumeOverlay=false;frame(scene);
+  scene.volumeMuted=false;scene.volumeOverlay=false;
+  // The error pop-up keeps the header, differs by code, and
+  // gives way to the volume.
+  frame(scene);
+  {const auto page=snapshot();
+   scene.alert=11;frame(scene);const auto stopped=snapshot();
+   assert(std::equal(page.begin(),page.begin()+128*12,stopped.begin())&&page!=stopped);
+   scene.alert=21;frame(scene);const auto restarted=snapshot();assert(restarted!=stopped);
+   scene.alert=200;frame(scene);assert(snapshot()!=restarted);
+   scene.volumeOverlay=true;frame(scene);assert(snapshot()==halfVolume);
+   scene.volumeOverlay=false;scene.alert=0;frame(scene);assert(snapshot()==page);}
   assert(snapshot()==background);
   // Joystick plot: the rim ring lights reached sectors clockwise from up.
   {using namespace MenuDisplay;constexpr uint16_t mint=0x6f34,track=0x3186;
@@ -325,6 +335,17 @@ int main(){
         assert(bool(at(x,39))==(x>=21 && x<21+width));
       }
     }
+    // Losing charge on USB: the card's cells keep pulsing, and pages after it
+    // carry a coral mark where the charging bolt goes.
+    card.power=kPowerDrain;card.batteryPercent=60;card.powerSince=uint32_t(fake_millis);frame(card);run(card,kPowerLockMs+80);
+    {bool pulsed=false;for(unsigned i=0;i<20&&!pulsed;++i){const auto before=at(24,30);run(card,80);pulsed=at(24,30)!=before;}assert(pulsed);}
+    {Scene page=back;page.batteryPercent=60;page.chargeKnown=page.charging=true;MenuDisplay::activity();frame(page);run(page,400);
+     const auto mark=[&]{unsigned n=0;for(unsigned y=2;y<9;++y)for(unsigned x=103;x<109;++x)n+=at(x,y)==coral;return n;};
+     assert(!mark());page.powerFlags=kPowerDraining;frame(page);run(page,40);assert(mark()>=5);
+     // No battery: an empty crossed-out cell, with no question mark, bolt or limit tick.
+     page.batteryPercent=-1;page.charging=page.chargeKnown=false;page.chargeLimit=80;page.powerFlags=kPowerAbsent;frame(page);run(page,40);
+     assert(at(121,1)==coral&&at(117,5)==coral&&at(113,9)==coral&&!at(118,5)&&!at(116,5)&&at(110,5)==0xbdf7);
+     for(unsigned y=1;y<10;++y)for(unsigned x=103;x<109;++x)assert(!at(x,y));}
     // Shutdown: the picture collapses to a line, a dot, then black before power goes.
     Scene down=back;down.power=kPowerShutdown;down.section=Section::Presets;down.batteryPercent=0;down.chargeKnown=true;
     MenuDisplay::activity();down.moveSerial=9;down.move=0;down.powerSince=uint32_t(fake_millis);frame(down);run(down,200);
@@ -429,6 +450,16 @@ int main(){
     unsigned leftHalf=0;for(unsigned y=16;y<32;++y)for(unsigned x=0;x<40;++x)leftHalf+=midway[y*128+x]!=0;
     assert(leftHalf==0); // The old page's art is gone while the new one is still to the right.
     run(next,260);assert(at(40,60)==0x07e0&&at(50,20)==0xffff);
+    // The played notes draw where the status icons sit. The icons normally
+    // cover that corner; a page that sets noStatus leaves them out, whole.
+    {Scene notes=next;++notes.moveSerial;notes.move=0;notes.batteryPercent=100;notes.chargeKnown=true;
+     art.labels=3;art.label[2]={96,0,0xffff,Art::Big,"MM"};
+     const auto white=[]{unsigned n=0;for(unsigned y=0;y<11;++y)for(unsigned x=MenuDisplay::kStatusX;x<128;++x)n+=at(x,y)==0xffff;return n;};
+     frame(notes);run(notes,40);const auto battery=at(112,4);assert(battery&&battery!=0xffff&&!white());
+     notes.noStatus=1;frame(notes);run(notes,40);
+     assert(white()>40&&(at(112,4)==0||at(112,4)==0xffff)&&at(110,2)!=0xbdf7&&at(126,5)!=0xbdf7);
+     notes.noStatus=0;frame(notes);run(notes,40);assert(at(112,4)==battery&&!white());
+     art.labels=2;}
     // Leaving the editor drops the art.
     Scene plain;plain.input=true;plain.moveSerial=uint8_t(next.moveSerial+1);plain.move=0;frame(plain);run(plain,40);
     assert(at(40,60)==0&&at(50,20)==0&&at(13,18)==0);

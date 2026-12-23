@@ -1,8 +1,11 @@
 #include <string>
+#include "../src/app/midi_in.h"
 #include "../src/app/web_control.cpp"
 #include "sketchbook_stubs.h"
+#include "profiles_stubs.h"
 #include "../src/app/startup_patch.h"
 
+#include <array>
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -54,6 +57,8 @@ bool copyLatestFrame(HallScanFrame&) {
 namespace BoardBringup {
 void requestScannerStart() {}
 }  // namespace BoardBringup
+namespace MidiIn {std::vector<std::array<uint8_t,3>> heard;std::vector<uint8_t> clocks;const HexBoardContent::Preview* tuned=nullptr;
+void usbPacket(const uint8_t m[3]){heard.push_back({m[0],m[1],m[2]});}void usbRealtime(uint8_t b){clocks.push_back(b);}void tuning(const HexBoardContent::Preview* p){tuned=p;}}
 namespace LedDiagnostics {
 uint8_t userBrightness=32;
 HexBoardContent::Color displayedColors[133];
@@ -226,6 +231,21 @@ void testMenuWhere(){
   MidiUSB.packets.clear();inject(syncFrame(0x5a,{1}));for(unsigned i=0;i<16;++i)MidiTransport::service();r=lastSysex();
   assert(r[5]==7&&r[8]==0x5a&&r[9]==3);
 }
+// Profile requests: what every place has in common, one place, and a new name.
+void testProfiles(){
+  ProfilesFake::reset();ProfilesFake::put(2,"Warm Pad 12 EDO");ProfilesFake::current=3;
+  uint8_t refused=0;
+  const auto ask=[&](std::vector<uint8_t> request){
+    refused=0;MidiUSB.packets.clear();inject(syncFrame(0x5c,request));for(unsigned n=0;n<16;++n)MidiTransport::service();const auto r=lastSysex();
+    if(r[5]==7){assert(r[8]==0x5c);refused=r[9];return std::vector<uint8_t>{};}
+    assert(r[5]==0x5d);return std::vector<uint8_t>(r.begin()+8,r.end()-1);};
+  auto r=ask({0});assert(r.size()==7&&r[1]==8&&r[2]==3&&number(&r[3],4)==ProfilesFake::revision);
+  r=ask({1,0});assert(r==std::vector<uint8_t>({1,0,0,0,0,0,0,0}));
+  r=ask({1,2});assert(r[2]==1&&r[3]==15&&!memcmp(&r[4],"Warm Pad 12 EDO",15)&&r[19]==8&&!memcmp(&r[20],"Warm Pad",8));
+  r=ask({2,2,4,'S','o','l','o'});assert(r[2]==1&&r[3]==4&&!strcmp(ProfilesFake::places[2].name,"Solo"));
+  for(const auto& bad:std::vector<std::vector<uint8_t>>{{},{0,1},{1,8},{3},{2,2,0},{2,0,1,'A'},{2,2,2,' ','A'},{2,2,3,'A'}})assert(ask(bad).empty()&&refused);
+  ProfilesFake::refusal="Busy. Try again";assert(ask({2,2,1,'A'}).empty()&&refused==8);ProfilesFake::reset();
+}
 void testSketchbook(){
   using SketchbookCore::Event;
   SketchbookFake::reset();
@@ -369,6 +389,7 @@ int main() {
   inject(syncFrame(0x34, preset));
   SynthOutput::modelState(model, routes); assert(model[0] == originalDecay);
   // FX preview is atomic and singleton order is validated before RAM changes.
+  const auto synthReply=[](std::vector<uint8_t> p){MidiUSB.packets.clear();inject(syncFrame(0x34,p));for(unsigned i=0;i<16;++i)MidiTransport::service();return lastSysex();};
   auto originalFx=SynthOutput::fxState();
   // Eight order bytes, 56 values, 16 steps and 140 routes as 3-byte words.
   constexpr unsigned kRouteCount=SynthFx::kTargets*SynthFx::kSources;static_assert(kRouteCount==140);
@@ -400,7 +421,14 @@ int main() {
   encode(rack.data()+kRoutesAt+(11*SynthFx::kSources+SynthFx::kSpringSource)*3,65536-12345,3);encode(rack.data()+kBypassAt,0x8a,3);encode(rack.data()+kInputAt,ModSpring::Shake,3);encode(rack.data()+kDirectionAt,ModSpring::Negative,3);inject(syncFrame(0x34,rack));
   assert(SynthOutput::fxState().routes[11][SynthFx::kSpringSource]==-12345&&SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a&&SynthOutput::springInput()==ModSpring::Shake);
   // LFO 2 is the seventh source.
-  encode(rack.data()+kRoutesAt+(11*SynthFx::kSources+SynthFx::kLfo2Source)*3,65536+2222,3);inject(syncFrame(0x34,rack));
+  encode(rack.data()+kRoutesAt+(11*SynthFx::kSources+SynthFx::kLfo2Source)*3,65536+2222,3);
+  // The candidate and response share scratch storage. Both replies carry
+  // the complete accepted rack, including its last modulation source.
+  const auto written=synthReply(rack);
+  const auto readBack=synthReply({17,10});
+  assert(written==readBack&&written.size()==8+1+(rack.size()-3)+1);
+  assert(written[5]==0x37&&written[8]==SynthFx::kRoomSchema);
+  assert(std::equal(rack.begin()+2,rack.end()-1,written.begin()+9));
   assert(SynthOutput::fxState().routes[11][SynthFx::kLfo2Source]==2222);
   encode(rack.data()+kBypassAt,0x100,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
   encode(rack.data()+kBypassAt,0,3);encode(rack.data()+kInputAt,3,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
@@ -413,7 +441,7 @@ int main() {
     while(MidiTransport::available()<MidiTransport::kCapacity)MidiTransport::service();
     std::vector<uint8_t> reply;
     for(auto packet:MidiUSB.packets){unsigned n=(packet.header&15)==4?3:(packet.header&15)-4;uint8_t bytes[]={packet.byte1,packet.byte2,packet.byte3};reply.insert(reply.end(),bytes,bytes+n);}
-    const unsigned payloadBytes=operation==52?25:operation==56?5:operation==0?403:operation==8?15:operation==10?645:operation==16?1+3*(MusicalSpi::kModSettings+MusicalSpi::kModRoutes):operation==20?27:210;
+    const unsigned payloadBytes=operation==52?25:operation==56?5:operation==0?403:operation==8?18:operation==10?645:operation==16?1+3*(MusicalSpi::kModSettings+MusicalSpi::kModRoutes):operation==20?27:210;
     assert(reply.size()==payloadBytes+9 && reply[8]==(operation==10?SynthFx::kRoomSchema:17) && reply.back()==0xf7);
   }
   // Envelope/LFO settings use their own bounded reply and preserve signed depths.
@@ -536,7 +564,6 @@ int main() {
   assert(ThresholdStrike::config().engine.kind == VelocityEngine::Fixed);
   assert(ThresholdStrike::engineChoice().sound == VelocityEngine::Threshold && ThresholdStrike::soundConfig().engine.kind == VelocityEngine::Threshold);
   // The synth status's last byte is the sound's engine; a refusal is a NACK (type 7).
-  const auto synthReply=[](std::vector<uint8_t> p){MidiUSB.packets.clear();inject(syncFrame(0x34,p));for(unsigned i=0;i<16;++i)MidiTransport::service();return lastSysex();};
   {const auto r=synthReply({17,9,0});assert(r[5]==0x35&&r[r.size()-2]==uint8_t(VelocityEngine::Threshold));}
   // Changing its engine with keys held changes nothing that plays, so it is not refused.
   e.type = HallVelocityEventType::NoteOn; MidiOutput::handleVelocityEvent(e);
@@ -666,6 +693,17 @@ int main() {
   for(unsigned i=0;i<20;++i)WebControl::service();assert(WebControl::toggleContentScaleLock());assert(!WebControl::contentScaleLock());
   for(unsigned i=0;i<150;++i)WebControl::service();assert(!active.scaleLock());
   assert(WebControl::adjustContentScale(1,true));for(unsigned i=0;i<150;++i)WebControl::service();assert(WebControl::contentScaleLock());
+  { // Transpose: a step at a time, both ways, held at its ends.
+    const auto step=[](int by){assert(WebControl::adjustContentTranspose(by));for(unsigned i=0;i<150;++i)WebControl::service();};
+    unsigned key=0;while(key<133&&!resolved[key].count)++key;assert(key<133);
+    step(1);assert(WebControl::contentTranspose()==1);step(-1);step(-1);assert(WebControl::contentTranspose()==-1);
+    const int most=WebControl::contentMaxTranspose();assert(most==std::max(127,5*int(active.divisions())));
+    for(unsigned i=0;i<140;++i)step(-(most/127));step(-most);assert(WebControl::contentTranspose()==-most&&UserSettings::get().transpose==-most);
+    step(most);step(3);assert(WebControl::contentTranspose()==3&&UserSettings::get().transpose==3);
+    // An octave at once, from the stick: what is playing, an idea included, goes on.
+    SketchbookFake::playing=5;step(-12);assert(WebControl::contentTranspose()==-9&&SketchbookFake::playing==5);step(12);SketchbookFake::playing=0;assert(WebControl::contentDivisions()==active.divisions());
+    assert(WebControl::adjustContentTranspose(1)&&!WebControl::adjustContentTranspose(1));for(unsigned i=0;i<150;++i)WebControl::service();step(-1);
+  }
   assert(WebControl::saveSettings());for(unsigned i=0;i<10;++i)WebControl::service();
   LedDiagnostics::userBrightness=137;
   const auto oldMode=WebControl::contentColorMode();
@@ -673,7 +711,24 @@ int main() {
   assert(WebControl::selectContent(1,3));for(unsigned i=0;i<500;++i)WebControl::service();assert(WebControl::contentColorMode()==(oldMode+1)%8&&LedDiagnostics::config().brightness==137);
   assert(WebControl::saveSettings());for(unsigned i=0;i<10;++i)WebControl::service();
   auto selectedLayout=std::vector<uint8_t>(active.layoutId(),active.layoutId()+16);
-  WebControl::begin();for(unsigned i=0;i<500;++i)WebControl::service();assert(!memcmp(active.layoutId(),selectedLayout.data(),16));assert(WebControl::contentKeyDegree()==1&&WebControl::contentScaleLock()&&WebControl::contentColorMode()==(oldMode+1)%8);
+  UserSettings::begin();WebControl::begin();for(unsigned i=0;i<500;++i)WebControl::service();assert(WebControl::contentTranspose()==3);assert(!memcmp(active.layoutId(),selectedLayout.data(),16));assert(WebControl::contentKeyDegree()==1&&WebControl::contentScaleLock()&&WebControl::contentColorMode()==(oldMode+1)%8);
+  { // Restore defaults: content, colours and preferences as on a new board, live and stored; the sound and volume stay.
+    const auto settle=[]{for(unsigned i=0;i<900;++i)WebControl::service();};
+    const auto files=LittleFS.files;const auto beforeSound=UserSettings::get().sound;
+    UserSettings::set(&UserSettings::Values::noteDisplay,3);UserSettings::rememberLevels(ListeningLevels::pack(3,9));
+    assert(active.transpose()==3&&active.scaleLock()&&active.keyDegree()==1&&active.colorMode()==(oldMode+1)%8);
+    assert(WebControl::restoreDefaults()&&!WebControl::restoreDefaults());settle();
+    assert(!strcmp(WebControl::contentOperationStatus(),"Defaults restored")&&!restoringDefaults&&!UserSettings::pending());
+    const auto check=[&]{const auto& v=UserSettings::get();
+      assert(!active.transpose()&&!active.scaleLock()&&v.noteDisplay==1&&!v.transpose&&!v.geometry.lock);
+      assert(v.levels==ListeningLevels::pack(3,9)&&!memcmp(&v.sound,&beforeSound,sizeof(v.sound)));};
+    check();const unsigned freshColor=active.colorMode(),freshKey=active.keyDegree();std::vector<uint8_t> freshLayout(active.layoutId(),active.layoutId()+16);
+    UserSettings::begin();WebControl::begin();settle();check();assert(active.colorMode()==freshColor&&active.keyDegree()==freshKey);
+    // The same as a board with no settings stored.
+    LittleFS.files.erase("/user-settings.bin");LittleFS.files.erase("/geometry-selection.bin");UserSettings::begin();WebControl::begin();settle();
+    assert(active.colorMode()==freshColor&&active.keyDegree()==freshKey&&!memcmp(active.layoutId(),freshLayout.data(),16));
+    LittleFS.files=files;UserSettings::begin();WebControl::begin();settle();assert(WebControl::contentTranspose()==3);
+  }
   { // Ratios are the tuning's. The player's choice for it lasts through other
     // layouts and a restart, until Sync saves the tuning again.
     const auto settle=[]{for(unsigned i=0;i<500;++i)WebControl::service();};
@@ -729,15 +784,15 @@ int main() {
    assert(WebControl::previewContent(1,3));for(unsigned i=0;i<500;++i)WebControl::service();
    assert(WebControl::activeSetup(other)&&memcmp(other.layout,mine.layout,16));
    WebControl::endContentPreview();for(unsigned i=0;i<500;++i)WebControl::service();
-   other.key=uint16_t((mine.key+2)%12);other.lock=!mine.lock;other.color=uint8_t((mine.color+1)%8);
+   other.key=uint16_t((mine.key+2)%12);other.lock=!mine.lock;other.color=uint8_t((mine.color+1)%8);other.transpose=-7;assert(mine.transpose==3);
    const auto files=LittleFS.files;
    assert(WebControl::previewSetup(other)==1&&WebControl::contentApplying());
    for(unsigned i=0;i<500&&WebControl::contentApplying();++i)WebControl::service();
-   assert(WebControl::activeSetup(seen)&&!memcmp(seen.layout,other.layout,16)&&seen.key==other.key&&seen.lock==other.lock&&seen.color==other.color);
+   assert(WebControl::activeSetup(seen)&&!memcmp(seen.layout,other.layout,16)&&seen.key==other.key&&seen.lock==other.lock&&seen.transpose==-7&&seen.color==other.color);
    assert(previewActive&&WebControl::currentContentIndex(1)==4&&LittleFS.files==files);
    assert(WebControl::previewSetup(other)==1&&!WebControl::contentApplying()); // Already previewed.
    WebControl::endContentPreview();for(unsigned i=0;i<500;++i)WebControl::service();
-   assert(WebControl::activeSetup(seen)&&!memcmp(seen.layout,mine.layout,16)&&seen.key==mine.key&&seen.lock==mine.lock&&seen.color==mine.color);
+   assert(WebControl::activeSetup(seen)&&!memcmp(seen.layout,mine.layout,16)&&seen.key==mine.key&&seen.lock==mine.lock&&seen.transpose==3&&seen.color==mine.color);
    assert(!previewActive&&LittleFS.files==files);
    assert(WebControl::previewSetup(mine)==1&&!WebControl::contentApplying()); // The player's own.
    other.tuning[0]^=0xff;assert(WebControl::previewSetup(other)==-1);}
@@ -797,6 +852,9 @@ int main() {
   const auto beforeRefreshErrors=errors;inject(syncFrame(0x20,{3,0,0,4,0}));assert(errors==beforeRefreshErrors);
   // Held arpeggiator notes are performance activity even after physical release.
   // Explicit writes (Sync's library save/delete, the setup save) still run.
+  // USB notes and clock go to MIDI In, between SysEx messages too; the tuning has gone there.
+  MidiIn::heard.clear();MidiIn::clocks.clear();MidiUSB.incoming.push_back({9,0x90,60,100});MidiUSB.incoming.push_back({15,0xf8,0,0});MidiUSB.incoming.push_back({14,0xe3,1,2});
+  for(unsigned i=0;i<10;++i)WebControl::service();assert(MidiIn::heard.size()==2&&MidiIn::heard[1][0]==0xe3&&MidiIn::heard[1][2]==2&&MidiIn::clocks.size()==1&&MidiIn::tuned);
   auto arpSave=Performance::config();arpSave.values[Arpeggio::Enabled]=1;arpSave.values[Arpeggio::Latch]=1;assert(Performance::configure(arpSave));
   Performance::audition(1);assert(Performance::status().notes&&storageFree());
   assert(WebControl::saveSettings());
@@ -885,7 +943,7 @@ int main() {
     int16_t read[64];assert(SynthOutput::attackRead(0,read,64)&&!memcmp(read,pcm,sizeof(read)));assert(!SynthOutput::attackRead(100,read,64));
     const auto retained=SynthOutput::sampleState();assert(retained.length==physical.length&&retained.crc==physical.crc&&retained.gain==physical.gain&&retained.enabled==physical.enabled);
   }
-  testSketchbook();
+  testSketchbook();testProfiles();
   testMenuWhere();
   { // Dynamic JI (request 98): read, each edit, and what it refuses.
     using DynamicTuning::SoundSettings;

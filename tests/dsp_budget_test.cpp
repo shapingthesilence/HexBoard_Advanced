@@ -1,6 +1,7 @@
 // The DSP estimate's rules, and a file of random sounds with their prices for
 // dsp_budget_sync.mjs, which prices the same sounds with Sync's dspBudget.ts.
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <iostream>
 #include "../src/synth/dsp_budget.h"
@@ -51,19 +52,57 @@ void writeStrings(FILE* f) {
     const unsigned dense = 1 + pick(30);
     uint16_t parameters[kPhysicalParameters], settings[kModSettings]; int32_t routes[kPhysicalParameters * 3], tilt[kTiltRoutes], modulation[kModRoutes], controllers[kPhysicalParameters * 2];
     for (auto& v : parameters) v = uint16_t(pick(2) * 40000);
+    constexpr uint16_t modes[]={0,kFelt,kDoubleStrike,kScrape,kPluck,32768,65535,kReed,kJet,kEbow,kTremolo};
+    parameters[ExcitationMode]=modes[n%11];
+    parameters[ContactMode]=uint16_t(std::lround(pick(5)*65535/4.));
+    if(n%3)parameters[DriveCharacter]=kBridgeWarm+(n/3)%9;
     for (unsigned i = 0; i < kModSettings; ++i) settings[i] = defaultModSetting(i);
+    settings[PhysicalPitch::kPartner]=n%5;
+    settings[PhysicalPitch::kTouchNode]=n%2?7:0;
+    const auto extension=PhysicalPitch::extension((n/5)%PhysicalPitch::ExtensionCount);
+    if(n%2)settings[extension]=47000;
+    if(n%3)settings[extension+1+n%13]=48000;
+    settings[PhysicalPitch::kSurface]=n%3?0:175;
+    const unsigned keyRow=n%PhysicalPitch::kKeyRows;
+    if(validModSetting(PhysicalPitch::kKeyRoutes+keyRow,48000))settings[PhysicalPitch::kKeyRoutes+keyRow]=48000;
+    if(n%3==0)settings[PhysicalPitch::kContourRoutes+n%12]=49000;
+    settings[PhysicalPitch::detailStart(n%4)+n%12]=45000;
+    settings[PhysicalPitch::detailStart(4+n%4)+11]=42000;
+    settings[PhysicalPitch::kPickup]=(n/4)%4;
     for (unsigned i = PhysicalPitch::kRoutes; i < PhysicalPitch::kSecondMod; ++i) if (!pick(dense)) settings[i] = 50000;
     for (unsigned i = PhysicalPitch::kSecondRoutes; i < PhysicalPitch::kRanges; ++i) if (!pick(dense)) settings[i] = 20000;
+    for (unsigned i = PhysicalPitch::kCoarseRoutes; i < PhysicalPitch::kCoarseRanges; ++i) if (!pick(dense)) settings[i] = 40000;
     const auto fill = [&](auto& table) { for (auto& v : table) v = pick(dense) ? 0 : 3000; };
     fill(routes); fill(tilt); fill(modulation); fill(controllers);
     const auto effects = randomRack(); const bool mono = pick(2), sample = pick(2);
-    const unsigned us = DspBudget::cost(DspBudget::Strings{parameters, settings, routes, tilt, modulation, controllers, &effects, mono, sample});
+    // Curves and modifiers on some cells, a rack cell among them.
+    PhysicalMatrix::Patch matrix;
+    for (unsigned i = 0; i < PhysicalMatrix::kAssignments; ++i) if (!pick(4)) matrix.words[i] = uint16_t(1024 | pick(PhysicalMatrix::kRack));
+    for (unsigned i = 0; i < PhysicalMatrix::kModifiers; ++i) if (pick(2)) { auto* m = matrix.words + PhysicalMatrix::kAssignments + 3 * i; m[0] = uint16_t(1 + pick(PhysicalMatrix::kCells)); m[1] = uint16_t(pick(PhysicalMatrix::kRenderColumns) | pick(5) << 4); m[2] = uint16_t(pick(3) * 4000); }
+    const unsigned us = DspBudget::cost(DspBudget::Strings{parameters, settings, routes, tilt, modulation, controllers, &effects, mono, sample, &matrix});
     assert(us >= 650);
     if (!f) continue;
     fprintf(f, ",\n{\"us\":%u,\"mono\":%d,\"sample\":%d", us, mono, sample);
     list(f, "parameters", parameters, kPhysicalParameters); list(f, "settings", settings, kModSettings); list(f, "routes", routes, kPhysicalParameters * 3);
-    list(f, "tilt", tilt, kTiltRoutes); list(f, "modulation", modulation, kModRoutes); list(f, "controllers", controllers, kPhysicalParameters * 2); writeRack(f, effects); fputc('}', f);
+    list(f, "tilt", tilt, kTiltRoutes); list(f, "modulation", modulation, kModRoutes); list(f, "controllers", controllers, kPhysicalParameters * 2); list(f, "matrix", matrix.words, PhysicalMatrix::kWords); writeRack(f, effects); fputc('}', f);
   }
+}
+
+// A connection to a control the exciter or Contact leaves out is free, with
+// its curve and modifier, and charged once the control is back.
+void checkWaiting() {
+  using namespace MusicalSpi; using DspBudget::cost;
+  const FxRack empty;
+  uint16_t parameters[kPhysicalParameters] = {}, settings[kModSettings]; int32_t routes[kPhysicalParameters * 3] = {}, tilt[kTiltRoutes] = {}, modulation[kModRoutes] = {}, controllers[kPhysicalParameters * 2] = {};
+  for (unsigned i = 0; i < kModSettings; ++i) settings[i] = defaultModSetting(i);
+  PhysicalMatrix::Patch matrix; const DspBudget::Strings sound{parameters, settings, routes, tilt, modulation, controllers, &empty, false, false, &matrix};
+  const unsigned struck = cost(sound); parameters[ExcitationMode] = 65535; const unsigned bowed = cost(sound);
+  modulation[2 * BowSpeed] = 9000; settings[PhysicalPitch::kSpringRoutes + BowForce] = 50000;
+  const unsigned cell = BowSpeed * PhysicalMatrix::kColumns + 5; matrix.words[0] = uint16_t(1024 | cell); matrix.words[PhysicalMatrix::kAssignments] = uint16_t(cell + 1); matrix.words[PhysicalMatrix::kAssignments + 2] = 9000;
+  assert(cost(sound) == bowed + 2 * 19 + 5 + 6); parameters[ExcitationMode] = 0; assert(cost(sound) == struck);
+  routes[3 * MarbleRate] = routes[3 * Clearance] = 9000; assert(cost(sound) == struck);
+  parameters[ContactMode] = 65535; assert(cost(sound) == struck + 70 + 19); parameters[ContactMode] = 0;
+  assert(contactMode(0) == 0 && contactMode(16384) == 1 && contactMode(32768) == 2 && contactMode(49151) == 3 && contactMode(65535) == 4);
 }
 
 int main(int argc, char** argv) {
@@ -80,6 +119,8 @@ int main(int argc, char** argv) {
   // A bypassed route costs nothing, and neither do its modifiers.
   auto routed = initial(); routed.routes[0].bypassed = 1; const unsigned off = cost(routed, empty);
   routed.modifiers[0] = {0, Velocity, 0, 9000}; assert(cost(routed, empty) == off); routed.routes[0].bypassed = 0; assert(cost(routed, empty) > off);
+
+  checkWaiting();
 
   FILE* f = argc > 1 ? fopen(argv[1], "w") : nullptr; assert(argc < 2 || f);
   if (f) fputc('[', f);

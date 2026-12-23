@@ -61,14 +61,20 @@ struct Strings {
   const uint16_t *parameters, *settings;
   const int32_t *routes, *tilt, *modulation, *controllers;
   const MusicalSpi::FxRack* rack;
-  bool mono, sample;  // sample: a recording is the exciter, and it is on.
+  bool mono, sample; const PhysicalMatrix::Patch* matrix=nullptr;  // sample: a recording is the exciter, and it is on.
+  uint64_t idle() const {
+    using namespace MusicalSpi;
+    return idleControls(parameters[ExcitationMode] > 32767, sample, contactMode(parameters[ContactMode]),settings[PhysicalPitch::kPartner]!=0);
+  }
+  // The connections that play: a control out of use has none.
   unsigned connections(unsigned id) const {
+    if (idle() >> id & 1) return 0;
     unsigned n = 0;
     for (unsigned s = 0; s < 3; ++s) n += routes[3 * id + s] != 0;
     for (unsigned s = 0; s < 2; ++s)
       n += (tilt[2 * id + s] != 0) + (modulation[2 * id + s] != 0) + (controllers[2 * id + s] != 0) +
            (settings[PhysicalPitch::secondRouteWord(id, s)] != PhysicalPitch::kNeutral);
-    return n + (settings[PhysicalPitch::kSpringRoutes + id] != PhysicalPitch::kNeutral);
+    return n + (settings[PhysicalPitch::kKeyRoutes+id]!=PhysicalPitch::kNeutral) + (settings[PhysicalPitch::kSpringRoutes + id] != PhysicalPitch::kNeutral);
   }
 };
 inline unsigned cost(const Strings& s) {
@@ -77,19 +83,71 @@ inline unsigned cost(const Strings& s) {
   const auto on = [&](unsigned id) { return s.parameters[id] > 0 || s.connections(id); };
   const bool bow = s.parameters[ExcitationMode] > 32767;
 
-  unsigned total = us(1250, 650) + (s.rack->values[4][0] ? 80 : 0);  // The shared Body.
-  if (bow) total += us(350, 100);
+  unsigned total = us(1250, 650) + (s.rack->values[4][0] ? 145 : 0);  // Eight shared modes.
+  if (bow) total += s.parameters[ExcitationMode]>=kReed && s.parameters[ExcitationMode]<=kEbow ? us(600,150) : us(350,100);
   else if (s.sample) total += us(770, 200);
-  if (on(Drive)) total += us(150, 40);
-  if (on(Preparation) && !bow) total += us(200, 55);
+  else if (s.parameters[ExcitationMode]==kDoubleStrike) total += us(200, 55);
+  else if (s.parameters[ExcitationMode]==kScrape) total += us(60, 20);
+  if (on(Drive)) total += stringDriveModel(s.parameters[DriveCharacter])>=6 ? us(350, 90) : us(150, 40);
+  if (on(Preparation)) total += us(110, 30);
+  if (s.settings[PhysicalPitch::kPartner]) total += us(310, 80);
+  bool pairRetune=false;
+  for(unsigned row=0;row<PhysicalPitch::kDetailCount;++row){
+    if(row<3&&!s.settings[PhysicalPitch::kPartner])continue;
+    unsigned count=s.settings[PhysicalPitch::kKeyRoutes+kPhysicalParameters+2+row]!=PhysicalPitch::kNeutral;
+    for(unsigned i=0;i<PhysicalPitch::kSourceCount;++i)
+      count+=s.settings[PhysicalPitch::detailStart(row)+i]!=PhysicalPitch::kNeutral;
+    if(row==8){
+      if(count)total+=us(120,40)+count*us(3,1);
+      continue;
+    }
+    if(row>=4){
+      if(count)total+=3*count+(row==4?(s.rack->values[4][0]?0:145):30);
+      continue;
+    }
+    if(row==0&&count)pairRetune=true;
+    if(count)total+=(row==0?us(90,25):us(16,5))+count*us(3,1);
+    if(row==3&&(count||s.settings[PhysicalPitch::kSurface]))total+=us(145,40);
+  }
+  if (s.settings[PhysicalPitch::kPickup]) total += us(135, 40);
   if (on(Irregularity)) total += us(60, 20);
   if (s.parameters[ContactMode]) total += us(70, 25);
 
   // Each control something moves, and each connection to it; Pitch retunes the string.
   for (unsigned id = 0; id < kPhysicalParameters; ++id) if (const unsigned n = s.connections(id)) total += us(16, 5) + us(3, 1) * n;
-  unsigned pitch = 0;
+  unsigned pitch = s.settings[PhysicalPitch::kKeyRoutes+kPhysicalParameters]!=PhysicalPitch::kNeutral;
   for (unsigned i = 0; i < PhysicalPitch::kSourceCount; ++i) pitch += s.settings[PhysicalPitch::pitchRouteWord(i)] != PhysicalPitch::kNeutral;
-  if (pitch) total += us(200, 65) + us(3, 1) * pitch;
+  unsigned coarse=s.settings[PhysicalPitch::kKeyRoutes+kPhysicalParameters+1]!=PhysicalPitch::kNeutral;
+  for(unsigned i=0;i<PhysicalPitch::kSourceCount;++i)coarse+=s.settings[PhysicalPitch::kCoarseRoutes+i]!=PhysicalPitch::kNeutral;
+  if(pitch||coarse)total+=us(200,65)+us(3,1)*(pitch+coarse);
+  if(pitch&&coarse)total+=us(16,5);  // Two rows share one retune.
+  for(unsigned row=0;row<PhysicalPitch::ExtensionCount;++row){
+    if(!PhysicalPitch::extensionActive(s.settings,row))continue;
+    const unsigned start=PhysicalPitch::extension(row);
+    unsigned n=0;
+    for(unsigned i=1;i<=PhysicalPitch::kExtSources;++i)n+=s.settings[start+i]!=PhysicalPitch::kNeutral;
+    if(n)total+=(row==PhysicalPitch::PairPitch&&!pairRetune?us(90,25):us(16,5))+n*us(3,1);
+    if(s.settings[start]||n){
+      if(row==PhysicalPitch::PairAM)total+=us(65,20);
+      if(row==PhysicalPitch::PairFeed)total+=us(180,55);
+      if(row==PhysicalPitch::Regeneration)total+=us(135,40);
+    }
+  }
+  if(s.matrix){
+    const auto plays=[&](unsigned cell){
+      if(cell>=PhysicalMatrix::kExtension)return PhysicalPitch::extensionActive(s.settings,(cell-PhysicalMatrix::kExtension)/PhysicalPitch::kExtSources);
+      if(cell>=PhysicalMatrix::kKey){
+        const unsigned row=cell-PhysicalMatrix::kKey;
+        return row<kPhysicalParameters?!(s.idle()>>row&1):row<35||row>=38||s.settings[PhysicalPitch::kPartner]!=0;
+      }
+      if(cell>=PhysicalMatrix::kDetail)return cell>=PhysicalMatrix::kDetail+3*PhysicalMatrix::kColumns||s.settings[PhysicalPitch::kPartner]!=0;
+      const unsigned id=cell/PhysicalMatrix::kColumns;return id>=kPhysicalParameters||!(s.idle()>>id&1);};
+    for(unsigned i=0;i<PhysicalMatrix::kAssignments;++i)if(s.matrix->words[i]&&plays(s.matrix->words[i]&1023))total+=us(5,2);
+    for(unsigned i=0;i<PhysicalMatrix::kModifiers;++i){
+      const auto* m=s.matrix->modifier(i);
+      if(m[0]&&m[2]&&plays(m[0]-1u))total+=us(m[1]>>4?10:6,3);
+    }
+  }
   return total + cost(*s.rack);
 }
 }

@@ -34,16 +34,16 @@ int main() {
   assert(MidiUSB.packets[MidiUSB.packets.size()-2].header==7);
   assert(MidiUSB.packets.back().header==8); // Never splice a note into active SysEx.
   assert(MidiTransport::available()==MidiTransport::kCapacity);
-  uint8_t oversized[771]={0xf0};oversized[770]=0xf7;
+  uint8_t oversized[MidiTransport::kMaxSysexBytes+1]={0xf0};oversized[sizeof(oversized)-1]=0xf7;
   assert(!MidiTransport::sysex(oversized,sizeof(oversized)));
   assert(MidiTransport::available()==MidiTransport::kCapacity);
-  uint8_t reply[412]={0xf0};reply[411]=0xf7;
+  uint8_t reply[MidiTransport::kMaxSysexBytes]={0xf0};reply[sizeof(reply)-1]=0xf7;
   assert(MidiTransport::canSendSysex(sizeof(reply)));
   assert(MidiTransport::sysex(reply,sizeof(reply)));
   assert(MidiTransport::available()>MidiTransport::kReleaseReserve+256);
   assert(!MidiTransport::canSendSysex(sizeof(reply)));
   MidiTransport::discard();
-  for(unsigned i=0;i<MidiTransport::kCapacity-MidiTransport::kReleaseReserve-137;++i)
+  for(unsigned i=0;i<MidiTransport::kCapacity-MidiTransport::kReleaseReserve-415;++i)
     assert(MidiTransport::note(0x90,60,100));
   assert(!MidiTransport::canSendSysex(sizeof(reply)));
   MidiTransport::discard();

@@ -22,7 +22,7 @@ bool contentHeld=false;   // We asked for a content preview.
 bool aimIdea=false;       // Converge on the idea's setup (false: the player's).
 bool failed=false;        // The idea's sound could not load: not retried for this idea.
 bool startTried=false;    // The player's stopped synth was started, or refused, for this idea.
-bool started=false;       // We started the player's stopped synth: stopped again on restore.
+bool started=false;       // We started a synth the player had stopped: stopped again on restore. One a fault stopped stays on.
 bool soundWaiting=false,contentWaiting=false,contentStarted=false;
 uint32_t jobAt=0,since=0;
 const char* notice="";
@@ -88,7 +88,7 @@ void serviceSound(uint32_t now){
     if(ours)startRestore(now);
     else if(running)waitPlayable();
     else if(startTried){soundWaiting=false;notice="Sound unavailable";}
-    else if(SynthOutput::requestStart(SynthOutput::selectedInstrument())){started=startTried=true;job=Job::Start;jobAt=now;}
+    else if(const bool fault=SynthOutput::faultStopped();SynthOutput::requestStart(SynthOutput::selectedInstrument())){startTried=true;started=!fault;job=Job::Start;jobAt=now;}
     return;
   }
   // A preview from a stopped synth starts it; its restore stops it again.

@@ -88,6 +88,7 @@ void configure() {
   ModSpring::shared.config.resolve(values[SynthFx::kSpringRow][SynthFx::kSpringInput], values[SynthFx::kEqRow4][SynthFx::kSpringDirection],
                                    values[SynthFx::kSpringRow][SynthFx::kSpringReturn], values[SynthFx::kSpringRow][SynthFx::kSpringWeight], values[SynthFx::kSpringRow][SynthFx::kSpringBounce]);
   state->outputGain = SynthFx::inputGain(state->activeFx.values[SynthFx::kOutputRow][SynthFx::kOutputGain]);
+  PressureStep::soundStep = PressureStep::coefficient(SynthRack::kBlock, SynthAudio::kSampleRate, PressureStep::seconds(values[SynthFx::kPressureRow][SynthFx::kPressureSmoothing]));
   RackInputGain::controls.configure(state->activeFx);
   if (state->host.configured) state->host.configured(state->activeFx);
 }

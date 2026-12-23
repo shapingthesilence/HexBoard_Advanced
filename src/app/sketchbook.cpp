@@ -12,6 +12,7 @@
 #include "power_control.h"
 #include "sketch_setup.h"
 #include "synth_output.h"
+#include "user_settings.h"
 #include "web_control.h"
 
 static_assert(SynthOutput::kIdeaSoundBytes==SketchbookCore::kSoundBytes,"An idea file admits any captured sound");
@@ -83,7 +84,7 @@ bool storage(){
   if(!storageOk){LittleFS.setConfig(LittleFSConfig().setAutoFormat(false));storageOk=LittleFS.begin();}
   return storageOk;
 }
-bool directory(){return storage()&&(LittleFS.exists(kDirectory)||LittleFS.mkdir(kDirectory));}
+bool directory(){return storage()&&(LittleFS.exists(kDirectory)||(MainStorage::willWrite(),LittleFS.mkdir(kDirectory)));}
 void refreshFree(){
   FSInfo fs;
   freeBytes=storage()&&LittleFS.info(fs)&&fs.totalBytes>fs.usedBytes?fs.totalBytes-fs.usedBytes:0;
@@ -97,7 +98,7 @@ void observe(const HallVelocityEvent& e,const HexBoardContent::Key* key){
     if(!key||!key->count)return;
     uint16_t pitches[kTones];unsigned tones=0;
     for(unsigned t=0;t<key->count&&t<kTones;++t){const double p=double(key->tones[t].pitch);if(p>=0&&p<=127)pitches[tones++]=pitchQ9(p);}
-    if(tones&&capture.on(now,e.key_id,e.velocity,pitches,tones))++captured;
+    if(tones&&capture.on(now,e.key_id,e.velocity,pitches,tones,UserSettings::get().sketchGap*UserSettings::kSketchGapStepMs))++captured;
   }else if(e.type==HallVelocityEventType::NoteOff)capture.off(now,e.key_id,e.velocity);
   else if(e.type==HallVelocityEventType::Pressure)capture.pressure(now,e.key_id,e.travel16);
 }
@@ -206,10 +207,10 @@ void describeSetup(Header& h){
   WebControl::Setup setup;
   if(WebControl::activeSetup(setup)){
     memcpy(h.tuningId,setup.tuning,16);memcpy(h.layoutId,setup.layout,16);memcpy(h.scaleId,setup.scale,16);
-    h.keyDegree=setup.key;h.colorMode=setup.color;h.scaleLock=setup.lock;h.setupFlags|=kSetupContent;
+    h.keyDegree=setup.key;h.colorMode=setup.color;h.scaleLock=setup.lock;h.setupFlags=uint8_t(kSetupContent|transposeLow(setup.transpose));h.ji=transposeHigh(setup.transpose);
     copyText(h.tuning,setup.tuningName,sizeof(h.tuning));
   }
-  h.ji=uint8_t(kJiRecorded|(DynamicTuning::enabled()?kJiOn:0));h.jiRatios=DynamicTuning::ratios();
+  h.ji|=uint8_t(kJiRecorded|(DynamicTuning::enabled()?kJiOn:0));h.jiRatios=DynamicTuning::ratios();
 }
 // An unsaved sound is kept with the idea. Without room for it the idea is kept
 // all the same, and plays on the player's sound.
@@ -232,14 +233,14 @@ bool enoughSpace(uint32_t bytes){
 enum class Publication { Create, Replace };
 template<class Body> bool publishIdea(Publication mode,const Header& h,uint32_t started,Body body){
   char path[24];fileName(h.id,path);
-  LittleFS.remove(kTemporary);File f=LittleFS.open(kTemporary,"w");
+  MainStorage::remove(kTemporary);File f=MainStorage::create(kTemporary);
   bool ok=f&&f.write(reinterpret_cast<const uint8_t*>(&h),sizeof(h))==sizeof(h);
   if(ok)ok=body(f);
   f.close();
   // Core 0 is the sole writer. Only an edit of a validated idea can replace it.
   if(ok&&mode==Publication::Create&&LittleFS.exists(path))ok=false;
-  if(ok)ok=LittleFS.rename(kTemporary,path);
-  if(!ok)LittleFS.remove(kTemporary);
+  if(ok)ok=MainStorage::rename(kTemporary,path);
+  if(!ok)MainStorage::remove(kTemporary);
   lastSaveUs=micros()-started;if(lastSaveUs>saveMaxUs)saveMaxUs=lastSaveUs;
   if(ok){++saves;refreshFree();}else ++saveFailures;
   const uint32_t free=MainScheduler::stackFree();if(free<stackAfterSave)stackAfterSave=free;
@@ -363,7 +364,7 @@ void wantFor(const Header& h){
   if(soundEdit.id==h.id){want.sound=soundEdit.choice;want.patch={};} // Given by the player, not yet written.
   if(h.setupFlags&kSetupContent){
     memcpy(want.content.tuning,h.tuningId,16);memcpy(want.content.layout,h.layoutId,16);memcpy(want.content.scale,h.scaleId,16);
-    want.content.key=h.keyDegree;want.content.color=h.colorMode;want.content.lock=h.scaleLock;want.hasContent=true;
+    want.content.key=h.keyDegree;want.content.color=h.colorMode;want.content.lock=h.scaleLock;want.content.transpose=int16_t(setupTranspose(h.setupFlags,h.ji));want.hasContent=true;
   }
   if(h.ji&kJiRecorded){want.hasJi=true;want.jiOn=(h.ji&kJiOn)!=0;want.jiRatios=h.jiRatios;}
 }
@@ -614,7 +615,7 @@ bool remove(uint16_t id){
   if(soundEdit.id==id)soundEdit.id=0;
   if(p>=0){dropPending(unsigned(p));if(card==id)cardOpen=false;return true;}
   char path[24];fileName(id,path);
-  if(!LittleFS.remove(path))return false;
+  if(!MainStorage::remove(path))return false;
   memmove(&ideas[s],&ideas[s+1],(ideaCount-s-1)*sizeof(ideas[0]));--ideaCount;
   if(pendingCount)collectNames(0);
   if(cachedRollId==id)cachedRollId=0;

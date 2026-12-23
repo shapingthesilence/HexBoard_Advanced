@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <memory>
 #include <new>
+#include "main_storage.h"
 #include "../synth/sample_protocol.h"
 #include "../update/preset_catalog.h"
 
@@ -44,12 +45,12 @@ template<class Read> bool save(const uint8_t* sections,unsigned bytes,unsigned f
   for(unsigned at=0;at<frames*2;){const unsigned n=std::min(128u,frames*2-at);if(!read(at,chunk,n))return false;crc=checksum(chunk,n,crc);at+=n;}h.crc=~crc;
   // Avoid wearing flash when the saved sound has not changed.
   Header prior;if(validate(prior,bytes,frames) && prior.version==h.version && prior.crc==h.crc && prior.frames==frames)return true;
-  LittleFS.remove(temporary);File file=LittleFS.open(temporary,"w");
+  MainStorage::remove(temporary);File file=MainStorage::create(temporary);
   bool ok=file && file.write(reinterpret_cast<const uint8_t*>(&h),sizeof(h))==sizeof(h) && file.write(sections,bytes)==bytes;
   for(unsigned at=0;ok&&at<frames*2;){const unsigned n=std::min(128u,frames*2-at);ok=read(at,chunk,n)&&file.write(chunk,n)==n;at+=n;}
   file.close();
-  if(ok)ok=LittleFS.rename(temporary,path);
-  if(!ok)LittleFS.remove(temporary);
+  if(ok)ok=MainStorage::rename(temporary,path);
+  if(!ok)MainStorage::remove(temporary);
   return ok;
 }
 }

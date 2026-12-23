@@ -22,7 +22,7 @@ hot=['MainScheduler::service()','MainScheduler::serviceUrgent()','SynthOutput::s
      'SynthOutput::observeKeyDampers(HallScanFrame const&)','ThresholdStrike::serviceDiagnostics()',
      'HallScannerRuntime::velocityDiagnostics()',
      # Urgent jobs that run between every periodic job.
-     'ThresholdStrike::serviceEvents()','Performance::service()',
+     'ThresholdStrike::serviceEvents()','Performance::service()','MidiIn::service()','WiredIo::readMidi(unsigned char&)',
      'HallScannerRuntime::popVelocityEvent(HallVelocityEvent&)',
      # A note-on waits for Dynamic JI's solve.
      'DynamicTuning::press(unsigned int, unsigned int, long, unsigned long)',

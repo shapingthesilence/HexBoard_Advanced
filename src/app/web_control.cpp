@@ -20,12 +20,14 @@
 #include "led_diagnostics.h"
 #include "led_power.h"
 #include "midi_output.h"
+#include "midi_in.h"
 #include "midi_transport.h"
 #include "calibration_lab.h"
 #include "synth_output.h"
 #include "sampler_library.h"
 #include "performance.h"
 #include "threshold_strike.h"
+#include "profiles.h"
 #include "sketchbook.h"
 #include "user_settings.h"
 #include "dynamic_tuning.h"
@@ -38,10 +40,11 @@ using HexBoardContent::Preview;
 // Additive Sync extensions: RAM content/model preview, no durable synth catalog.
 constexpr uint32_t capabilities =
     (1u << 9) | (1u << 14) | (1u << 16) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 13) | (1u << 17) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 21) | (1u << 22) | (1u << 23) | (1u << 25) | (1u << 26);  // 25: wavetable Engine* layout; 26: menu position (0x5a)
-// The longest frame is Physical Strings' modulation (673 payload bytes);
-// 228 USB MIDI packets, inside the transport's bulk queue.
-constexpr unsigned objectCapacity = 16384, frameCapacity = 684;
+// The longest frame is Physical Strings' modulation (1705 reply payload bytes);
+// at most 576 USB MIDI packets, inside the transport's bulk queue.
+constexpr unsigned objectCapacity = 16384, frameCapacity = MidiTransport::kMaxSysexBytes;
 Preview active, staging;
+bool activeTwelveEqual=true; // The playing tuning has twelve equal steps (the default layout does).
 HexBoardContent::Key resolved[133];
 HexBoardContent::Color colors[133], lessonColors[133];
 static_assert(16+MusicalSpi::kPhysicalParameters*12 <= frameCapacity, "Physical state must fit the bounded SysEx frame");
@@ -62,14 +65,14 @@ bool openingContent=false;
 UserSettings::Geometry startupGeometry;
 Arpeggio::Config startupArp;
 bool browsingPreview=false,previewPaused=false,previewActive=false,revertingPreview=false,recallingSetup=false,previewingSetup=false;
-struct SelectedContent {uint8_t tuning[16]={},layout[16]={},scale[16]={};unsigned key=0,color=0;bool lock=false;} selectedContent;
+struct SelectedContent {uint8_t tuning[16]={},layout[16]={},scale[16]={};unsigned key=0,color=0;bool lock=false;int transpose=0;} selectedContent;
 // The chosen layout's device rotation; -1 until content first applies. Previews leave it.
 int selectedTurn=-1;
 // A Sketchbook idea's whole setup, previewed over the selection without changing it.
 SelectedContent setupPreview;
 void rememberSelection(){
  memcpy(selectedContent.tuning,active.tuningId(),16);memcpy(selectedContent.layout,active.layoutId(),16);memcpy(selectedContent.scale,active.scaleId(),16);
- selectedContent.key=active.keyDegree();selectedContent.color=active.colorMode();selectedContent.lock=active.scaleLock();
+ selectedContent.key=active.keyDegree();selectedContent.color=active.colorMode();selectedContent.lock=active.scaleLock();selectedContent.transpose=active.transpose();
  selectedTurn=int(active.turn());
 }
 void rememberGeometry(bool startup){
@@ -82,11 +85,13 @@ void rememberGeometry(bool startup){
  geometry.lock=selectedContent.lock;
  geometry.color=selectedContent.color;
  if(startup)UserSettings::seedGeometry(geometry);
- else UserSettings::rememberGeometry(geometry);
+ else UserSettings::rememberGeometry(geometry,selectedContent.transpose);
 }
 uint8_t contentCategory=2;unsigned contentOrdinal=0,contentObject=0,contentOffset=0;
 uint8_t contentAckType=0;uint16_t contentAckTransaction=0;
 bool settingsSaveRequested=false;
+// Restoring defaults: content is starting as on a new board; the save that follows ends it.
+bool restoringDefaults=false;
 const char* contentNotice="";uint32_t contentNoticeUntil=0;
 
 uint16_t previewObjects = 0;
@@ -120,12 +125,13 @@ uint32_t crcByte(uint32_t crc, uint8_t b) {
     crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
   return crc;
 }
+// Core 0 only, never nested. Large replies can encode directly into the frame.
+static uint8_t replyFrame[frameCapacity];
 void response(uint8_t type, uint16_t transaction, const uint8_t* payload, unsigned n) {
-  // Core 0 only and never nested: static keeps the frame off its small stack.
-  static uint8_t bytes[frameCapacity];
+  auto* bytes=replyFrame;
   bytes[0] = 0xf0; bytes[1] = 0x7d; bytes[2] = 0x10; bytes[3] = 1; bytes[4] = 0; bytes[5] = type;
   encode(bytes + 6, transaction, 2);
-  memcpy(bytes + 8, payload, n);
+  if(payload!=bytes+8)memcpy(bytes + 8, payload, n);
   bytes[8 + n] = 0xf7;
   MidiTransport::sysex(bytes, 9 + n);
 }
@@ -189,7 +195,8 @@ void contentService(){
   bool ok=preparation>0&&(contentStartup?ContentLibrary::startup(contentPlan,&startupGeometry):ContentLibrary::plan(contentCategory,contentOrdinal,ids.tuning,ids.layout,ids.scale,contentPlan));
   if(!ok&&contentStartup){const UserSettings::Geometry defaults;ok=ContentLibrary::startup(contentPlan,&defaults);}
   restoreScaleOptions=contentStartup;contentStartup=false;if(!ok){contentNotice="Content read failed";contentNoticeUntil=millis()+2000;openingContent=browsingPreview=contentLightRequested=false;++errors;if(contentAckType){nack(contentAckType,contentAckTransaction,13);contentAckType=0;}return;}
-  staging=active;contentObject=contentOffset=0;contentLoading=true;localCommit=true;return;
+  if(restoringDefaults)staging.defaults();else staging=active;  // The same tuning would keep its key.
+  contentObject=contentOffset=0;contentLoading=true;localCommit=true;return;
  }
  if(!contentLoading)return;
  const auto& record=contentPlan.records[contentObject];const unsigned n=std::min<unsigned>(64u,record.length-contentOffset);
@@ -198,10 +205,10 @@ void contentService(){
  if(!staging.apply(record.type,object,record.length)){openingContent=browsingPreview=contentLoading=localCommit=contentLightRequested=false;++errors;if(contentAckType){nack(contentAckType,contentAckTransaction,13);contentAckType=0;}return;}
  contentOffset=0;if(++contentObject<contentPlan.count)return;
  if(!staging.compatible()){openingContent=browsingPreview=contentLoading=localCommit=contentLightRequested=false;++errors;if(contentAckType){nack(contentAckType,contentAckTransaction,13);contentAckType=0;}return;}
- if(!memcmp(active.tuningId(),staging.tuningId(),16))staging.colorMode(active.colorMode());
- if(restoreScaleOptions){staging.colorMode(contentPlan.colorMode);staging.scaleOptions(contentPlan.key==0xffff?staging.keyDegree():contentPlan.key,contentPlan.lock);restoreScaleOptions=false;}
- if(revertingPreview||recallingSetup){staging.colorMode(selectedContent.color);staging.scaleOptions(selectedContent.key,selectedContent.lock);}
- else if(previewingSetup){staging.colorMode(setupPreview.color);staging.scaleOptions(setupPreview.key,setupPreview.lock);}
+ if(!restoreScaleOptions&&!memcmp(active.tuningId(),staging.tuningId(),16))staging.colorMode(active.colorMode());
+ if(restoreScaleOptions){staging.colorMode(contentPlan.colorMode);staging.scaleOptions(contentPlan.key==0xffff?staging.keyDegree():contentPlan.key,contentPlan.lock);staging.transpose(contentPlan.key==0xffff?0:UserSettings::get().transpose);restoreScaleOptions=false;}
+ if(revertingPreview||recallingSetup){staging.colorMode(selectedContent.color);staging.scaleOptions(selectedContent.key,selectedContent.lock);staging.transpose(selectedContent.transpose);}
+ else if(previewingSetup){staging.colorMode(setupPreview.color);staging.scaleOptions(setupPreview.key,setupPreview.lock);staging.transpose(setupPreview.transpose);}
  contentLoading=false;resolving=true;nextKey=0;
 }
 uint32_t synthEditorAt=0;
@@ -211,7 +218,7 @@ bool synthEditorSeen=false;
 // core 0's 3.6 KiB stack, above all in transfers that go on into the audio link
 // while other jobs are serviced. A buffer is blank when it is taken, and lasts
 // until the next one is.
-alignas(8) uint8_t requestWork[1376];
+alignas(8) uint8_t requestWork[2168];
 template<class T> T& work(){static_assert(sizeof(T)<=sizeof(requestWork)&&alignof(T)<=8&&std::is_trivially_destructible<T>::value,"A request's buffers share one work area");return *new(requestWork) T{};}
 template<unsigned Bytes> struct Reply {uint8_t bytes[Bytes];};
 // Dynamic JI settings as 7-bit pairs.
@@ -343,7 +350,7 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       uint8_t live[18] = {p[0]}; encode(live + 1, e.key, 2);
       live[3] = e.held; live[4] = e.velocity; encode(live + 5, e.pressure, 3); live[8] = e.release;
       encode(live + 9, meter.peak, 3); encode(live + 12, meter.gain, 3);
-      if(SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Wavetable){
+      if(SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Wavetable||SynthOutput::selectedInstrument()==MusicalSpi::Instrument::Physical){
         const float pitch=float(e.logPitchQ24)/MusicalSpi::kPitchScale-float(MusicalSpi::kLog2A4Hz);
         const float tracking=e.key==16383?0.f:WavetableSynth::keyTracking(pitch);
         encode(live+15,uint16_t(32767+int(std::lround(tracking*32767.f))),3);
@@ -361,12 +368,41 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       else ThresholdStrike::useSoundEngine(kind);
       break;
     }
+    case 99: {
+      constexpr unsigned count=PhysicalMatrix::kWords;
+      struct MatrixRequest {PhysicalMatrix::Patch patch;uint8_t payload[1+3*count];};
+      auto& [patch,payload]=work<MatrixRequest>();
+      if(n!=2){
+        if(n!=2+3*count)break;
+        for(unsigned i=0;i<count;++i){
+          unsigned v=number(p+2+3*i,3);
+          if(v>65535){nack(requestType,transaction,3);return;}
+          patch.words[i]=uint16_t(v);
+        }
+        SynthOutput::takeBudgetRejection();
+        if(!SynthOutput::applyMatrix(patch)){if(SynthOutput::takeBudgetRejection()){nack(requestType,transaction,9);return;}break;}
+        LedPower::idle.activity(millis());
+      }
+      payload[0]=17;
+      for(unsigned i=0;i<count;++i)encode(payload+1+3*i,SynthOutput::matrixState().words[i],3);
+      response(0x5f,transaction,payload,sizeof(payload));return;
+    }
     case 16: case 17: case 18: case 19: {
-      struct Modulation {int32_t depths[MusicalSpi::kModRoutes];uint16_t settings[MusicalSpi::kModSettings];uint8_t payload[1+3*(MusicalSpi::kModSettings+MusicalSpi::kModRoutes)];};
-      auto& [depths,settings,payload]=work<Modulation>();
+      struct Modulation {int32_t depths[MusicalSpi::kModRoutes];uint16_t settings[MusicalSpi::kModSettings];};
+      auto& [depths,settings]=work<Modulation>();
       SynthOutput::modulationState(settings,depths);
       if(p[1]==17){
-        const unsigned count=n==2+3*(MusicalSpi::kSingleModSettings+MusicalSpi::kModRoutes)?MusicalSpi::kSingleModSettings:MusicalSpi::kModSettings;
+        const unsigned count=n==2+3*(MusicalSpi::kSingleModSettings+MusicalSpi::kModRoutes)?MusicalSpi::kSingleModSettings:
+          n==2+3*(PhysicalPitch::kCoarse+MusicalSpi::kModRoutes)?PhysicalPitch::kCoarse:
+          n==2+3*(PhysicalPitch::kTouchNode+MusicalSpi::kModRoutes)?PhysicalPitch::kTouchNode:
+          n==2+3*(PhysicalPitch::kPartnerTune+MusicalSpi::kModRoutes)?PhysicalPitch::kPartnerTune:
+          n==2+3*(PhysicalPitch::kDetailRoutes+MusicalSpi::kModRoutes)?PhysicalPitch::kDetailRoutes:
+          n==2+3*(PhysicalPitch::kContour+MusicalSpi::kModRoutes)?PhysicalPitch::kContour:
+          n==2+3*(PhysicalPitch::kContourRoutes+MusicalSpi::kModRoutes)?PhysicalPitch::kContourRoutes:
+          n==2+3*(PhysicalPitch::kKeyRoutes+MusicalSpi::kModRoutes)?PhysicalPitch::kKeyRoutes:
+          n==2+3*(PhysicalPitch::kExtensions+MusicalSpi::kModRoutes)?PhysicalPitch::kExtensions:
+          n==2+3*(PhysicalPitch::extension(PhysicalPitch::Sweep)+MusicalSpi::kModRoutes)?PhysicalPitch::extension(PhysicalPitch::Sweep):
+          n==2+3*(PhysicalPitch::kPartnerAlone+MusicalSpi::kModRoutes)?PhysicalPitch::kPartnerAlone:MusicalSpi::kModSettings;
         if(n!=2+3*(count+MusicalSpi::kModRoutes))break;
         bool valid=true;
         for(unsigned i=count;i<MusicalSpi::kModSettings;++i)settings[i]=MusicalSpi::defaultModSetting(i);
@@ -383,10 +419,11 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       else if(n!=2)break;
       if(p[1]!=16)LedPower::idle.activity(millis());
       SynthOutput::modulationState(settings,depths);
+      auto* payload=replyFrame+8;
       payload[0]=p[0];
       for(unsigned i=0;i<MusicalSpi::kModSettings;++i)encode(payload+1+3*i,settings[i],3);
       for(unsigned i=0;i<MusicalSpi::kModRoutes;++i)encode(payload+1+3*MusicalSpi::kModSettings+3*i,depths[i]+65536,3);
-      response(0x39,transaction,payload,sizeof(payload));return;
+      response(0x39,transaction,payload,1+3*(MusicalSpi::kModSettings+MusicalSpi::kModRoutes));return;
     }
     case 12: case 13: case 14: case 15: {
       struct TiltRequest {int32_t depths[MusicalSpi::kTiltRoutes];uint8_t live[12+3*MusicalSpi::kTiltRoutes];};
@@ -410,10 +447,9 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       constexpr unsigned kOrder=1,kValues=kOrder+MusicalSpi::kFxCount,kValueCount=MusicalSpi::kFxRows*MusicalSpi::kFxParameters;
       constexpr unsigned kSteps=kValues+3*kValueCount,kRoutes=kSteps+3*MusicalSpi::kVolumeSteps,kSize=kRoutes+3*SynthFx::kTargets*SynthFx::kSources;
       static_assert(kSize+10<=frameCapacity,"FX rack must fit the bounded SysEx frame");
-      struct Rack {MusicalSpi::FxRack fx;uint8_t reply[kSize];};
-      auto& [fx,reply]=work<Rack>();SynthOutput::fxState(fx);
       if(p[1]==11) {
         if(n!=kSize+2||p[n-1]!=SynthFx::kRoomSchema)break;
+        auto& fx=work<MusicalSpi::FxRack>();
         const uint8_t* in=p+1;uint32_t bits=0;
         for(unsigned i=0;i<MusicalSpi::kFxCount;++i){if(in[kOrder+i]>SynthFx::kEffects){bits=~0u;break;}fx.order[i]=in[kOrder+i];bits|=uint32_t(fx.order[i])<<(SynthFx::kOrderBits*i);}
         if(!MusicalSpi::validFxOrder(bits))break;
@@ -424,6 +460,9 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
         if(!valid || !SynthOutput::applyFx(fx)){if(SynthOutput::takeBudgetRejection()){nack(requestType,transaction,9);return;}break;}
         LedPower::idle.activity(millis());
       } else if(n!=2)break;
+      // applyFx owns its copy before the reply reuses the request scratch area.
+      const auto& fx=SynthOutput::fxState();
+      auto& reply=work<Reply<kSize>>().bytes;
       reply[0]=SynthFx::kRoomSchema;for(unsigned i=0;i<MusicalSpi::kFxCount;++i)reply[kOrder+i]=fx.order[i];for(unsigned i=0;i<kValueCount;++i)encode(reply+kValues+3*i,fx.values[i/4][i%4],3);
       for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)encode(reply+kSteps+3*i,fx.steps[i],3);
       for(unsigned t=0;t<SynthFx::kTargets;++t)for(unsigned source=0;source<SynthFx::kSources;++source)encode(reply+kRoutes+3*(t*SynthFx::kSources+source),fx.routes[t][source]+65536,3);
@@ -750,6 +789,31 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
 void sketchText(uint8_t* out,unsigned& at,const char* text,unsigned limit){
  unsigned n=0;while(n<limit&&text[n])++n;out[at++]=uint8_t(n);for(unsigned i=0;i<n;++i)out[at++]=uint8_t(text[i])&127;
 }
+// Profile requests: 0 what every place
+// has in common, 1 one place, 2 a new name. Saving and loading are the player's,
+// on the board.
+void profileRequest(uint16_t transaction,const uint8_t* p,unsigned n){
+ constexpr uint8_t kRequest=0x5c,kResponse=0x5d;
+ if(!n){nack(kRequest,transaction,3);return;}
+ // Off the stack: a rename reaches a flash write below this frame.
+ auto& reply=work<Reply<128>>().bytes;unsigned at=0;reply[at++]=p[0];
+ if(p[0]==0){
+  if(n!=1){nack(kRequest,transaction,3);return;}
+  reply[at++]=uint8_t(Profiles::kCount);reply[at++]=uint8_t(Profiles::current());encode(reply+at,Profiles::revision()&0x0fffffff,4);at+=4;
+ }else if(p[0]==1||p[0]==2){
+  if(n<2||p[1]>=Profiles::kCount||(p[0]==1?n!=2:n<3||n!=3u+p[2]||p[2]>=Profiles::kNameBytes)){nack(kRequest,transaction,3);return;}
+  if(!Profiles::info(p[1]).used&&p[0]==2){nack(kRequest,transaction,0x0b);return;}
+  if(p[0]==2){
+   char name[Profiles::kNameBytes]={};memcpy(name,p+3,p[2]);
+   if(!Profiles::validName(name)){nack(kRequest,transaction,13);return;}
+   if(*Profiles::rename(p[1],name)){nack(kRequest,transaction,8);return;}
+  }
+  const auto& i=Profiles::info(p[1]);reply[at++]=p[1];reply[at++]=i.used;
+  sketchText(reply,at,i.name,Profiles::kNameBytes-1);
+  for(const char* text:{i.sound,i.tuning,i.layout,i.scale})sketchText(reply,at,text,Profiles::kTextBytes-1);
+ }else{nack(kRequest,transaction,2);return;}
+ response(kResponse,transaction,reply,at);
+}
 void sketchRequest(uint16_t transaction,const uint8_t* p,unsigned n){
  constexpr uint8_t kRequest=0x58,kResponse=0x59,kMissing=0x0b;
  if(!n){nack(kRequest,transaction,3);return;}
@@ -866,6 +930,7 @@ void sync(const uint8_t* bytes, unsigned size) {
   if(type==0x34&&((transfer&&objectType>=12)||settingsSaveRequested)&&n>=2&&p[1]!=0&&p[1]!=2){nack(type,transaction,8);return;}
   if (type == 0x34) { synthRequest(transaction, p, n); return; }
   if (type == 0x58) { sketchRequest(transaction, p, n); return; }
+  if (type == 0x5c) { profileRequest(transaction, p, n); return; }
   if (type == 0x32) {
     CalibrationLab::request(transaction, p, n, !sessionToken && !batch && !transfer && !resolving && !reading.phase && !contentLoading && !contentRequest && !settingsSaveRequested);
     return;
@@ -1311,7 +1376,8 @@ void service() {
       uint8_t packet[4];
       if (!MidiTransport::readPacket(packet))
         break;
-      if((packet[0]&15)==15){Performance::realtime(packet[1]);continue;}
+      if((packet[0]&15)==15){MidiIn::usbRealtime(packet[1]);continue;}
+      if((packet[0]&15)>=8){MidiIn::usbPacket(packet+1);continue;}  // Notes and controls.
       unsigned cin = packet[0] & 15, n = cin == 4 || cin == 7 ? 3 : cin == 6 ? 2 : cin == 5 ? 1 : 0;
       for (unsigned j = 0; j < n; ++j)
         receiveByte(packet[j + 1]);
@@ -1321,7 +1387,7 @@ void service() {
   // The transport drops what no computer reads, so this never lasts a second.
   if (connected && !MidiTransport::canSendSysex(frameCapacity))
     return;
-  if(settingsSaveRequested){
+  if(settingsSaveRequested&&!(restoringDefaults&&(contentRequest||contentLoading||resolving))){
     // Explicit: the player asked for it, so held keys and arpeggiator notes do not block it.
     settingsSaveRequested=false;
 #if defined(ARDUINO_ARCH_RP2040)
@@ -1329,7 +1395,8 @@ void service() {
 #else
     const bool ok=UserSettings::save();
 #endif
-    contentNotice=ok?"Settings saved":"Save failed";contentNoticeUntil=now+2000;
+    contentNotice=!ok?"Save failed":restoringDefaults?"Defaults restored":"Settings saved";contentNoticeUntil=now+2000;
+    restoringDefaults=false;
     return;
   }
   if(reading.phase==1){
@@ -1354,13 +1421,13 @@ void service() {
         Sketchbook::setupChanged();
       }
       // Changing the layout or scale leaves the tuning's ratios as chosen.
-      const bool ratiosKept=contentReady&&!memcmp(active.tuningId(),staging.tuningId(),16)&&active.ratiosSize()==staging.ratiosSize()&&!memcmp(active.ratios(),staging.ratios(),active.ratiosSize());
-      active = staging;contentReady=true;
+      const bool ratiosKept=!restoringDefaults&&contentReady&&!memcmp(active.tuningId(),staging.tuningId(),16)&&active.ratiosSize()==staging.ratiosSize()&&!memcmp(active.ratios(),staging.ratios(),active.ratiosSize());
+      active = staging;contentReady=true;activeTwelveEqual=active.twelveEqual();
       // A tuning opened here plays with the player's choice for it; one sent by Sync, with its own.
       if(!ratiosKept)DynamicTuning::tuning(active.ratios(),active.ratiosSize(),localCommit?UserSettings::ratioChoice(active.tuningId()):0);
-      MidiOutput::publishMap(resolved);
+      MidiOutput::setSteps(active.divisions(),active.stepZeroNote(),active.periodCents());MidiOutput::publishMap(resolved);
       Performance::tuningPeriod(active.periodCents());
-      SynthOutput::tuning(active);
+      SynthOutput::tuning(active);MidiIn::tuning(&active);
       LedDiagnostics::setWebColors(colors);
       if(contentLightRequested){LedDiagnostics::clearSamplerColors();if(UserSettings::get().lights)LedDiagnostics::setPowerEnabled(true);contentLightRequested=false;}
       if(!localCommit){MidiOutput::setEnabled(true);MidiOutput::setUsb(true);LedDiagnostics::setPowerEnabled(true);}
@@ -1382,7 +1449,7 @@ void service() {
 static bool contentBusy(){return work()||CalibrationLab::active()||DeviceCalibration::active();}
 bool restoreContent(){
  if(!contentReady||resolving||contentLoading||contentRequest)return false;
- MidiOutput::publishMap(resolved);Performance::tuningPeriod(active.periodCents());SynthOutput::tuning(active);
+ MidiOutput::setSteps(active.divisions(),active.stepZeroNote(),active.periodCents());MidiOutput::publishMap(resolved);Performance::tuningPeriod(active.periodCents());SynthOutput::tuning(active);MidiIn::tuning(&active);
  LedDiagnostics::setWebColors(colors);return true;
 }
 bool startupContentPending(){return openingContent||contentRequest||contentLoading||resolving;}
@@ -1444,7 +1511,7 @@ int tuningOrdinal(const uint8_t* id,ContentLibrary::Record& record){
 bool activeSetup(Setup& out){
  if(!contentReady)return false;
  memcpy(out.tuning,active.tuningId(),16);memcpy(out.layout,active.layoutId(),16);memcpy(out.scale,active.scaleId(),16);
- out.key=uint16_t(active.keyDegree());out.color=uint8_t(active.colorMode());out.lock=active.scaleLock();
+ out.key=uint16_t(active.keyDegree());out.color=uint8_t(active.colorMode());out.lock=active.scaleLock();out.transpose=int16_t(active.transpose());
  ContentLibrary::Record record;
  if(tuningOrdinal(out.tuning,record)>=0){memcpy(out.tuningName,record.name,sizeof(out.tuningName)-1);out.tuningName[sizeof(out.tuningName)-1]=0;}
  return true;
@@ -1454,20 +1521,20 @@ bool recallSetup(const Setup& setup){
  ContentLibrary::Record record;const int ordinal=tuningOrdinal(setup.tuning,record);if(ordinal<0)return false;
  cancelContentPreview();previewActive=false;
  memcpy(selectedContent.tuning,setup.tuning,16);memcpy(selectedContent.layout,setup.layout,16);memcpy(selectedContent.scale,setup.scale,16);
- selectedContent.key=setup.key;selectedContent.color=setup.color;selectedContent.lock=setup.lock;
+ selectedContent.key=setup.key;selectedContent.color=setup.color;selectedContent.lock=setup.lock;selectedContent.transpose=setup.transpose;
  previewingSetup=false;contentCategory=2;contentOrdinal=unsigned(ordinal);contentRequest=contentLightRequested=recallingSetup=true;return true;
 }
 int previewSetup(const Setup& setup){
  if(!contentReady||contentBusy())return 0;
- const auto same=[&](const uint8_t* tuning,const uint8_t* layout,const uint8_t* scale,unsigned key,unsigned color,bool lock){
-  return !memcmp(tuning,setup.tuning,16)&&!memcmp(layout,setup.layout,16)&&!memcmp(scale,setup.scale,16)&&key==setup.key&&color==setup.color&&lock==setup.lock;};
+ const auto same=[&](const uint8_t* tuning,const uint8_t* layout,const uint8_t* scale,unsigned key,unsigned color,bool lock,int transpose){
+  return !memcmp(tuning,setup.tuning,16)&&!memcmp(layout,setup.layout,16)&&!memcmp(scale,setup.scale,16)&&key==setup.key&&color==setup.color&&lock==setup.lock&&transpose==setup.transpose;};
  // The player's own setup: end any preview. An idea already previewed: nothing to load.
- if(same(selectedContent.tuning,selectedContent.layout,selectedContent.scale,selectedContent.key,selectedContent.color,selectedContent.lock)){endContentPreview();return 1;}
- if(previewActive&&same(active.tuningId(),active.layoutId(),active.scaleId(),active.keyDegree(),active.colorMode(),active.scaleLock()))return 1;
+ if(same(selectedContent.tuning,selectedContent.layout,selectedContent.scale,selectedContent.key,selectedContent.color,selectedContent.lock,selectedContent.transpose)){endContentPreview();return 1;}
+ if(previewActive&&same(active.tuningId(),active.layoutId(),active.scaleId(),active.keyDegree(),active.colorMode(),active.scaleLock(),active.transpose()))return 1;
  ContentLibrary::Record record;const int ordinal=tuningOrdinal(setup.tuning,record);
  if(ordinal<0||!ContentLibrary::selectable(setup.tuning,setup.layout,setup.scale))return -1;
  memcpy(setupPreview.tuning,setup.tuning,16);memcpy(setupPreview.layout,setup.layout,16);memcpy(setupPreview.scale,setup.scale,16);
- setupPreview.key=setup.key;setupPreview.color=setup.color;setupPreview.lock=setup.lock;
+ setupPreview.key=setup.key;setupPreview.color=setup.color;setupPreview.lock=setup.lock;setupPreview.transpose=setup.transpose;
  recallingSetup=false;previewingSetup=true;contentCategory=2;contentOrdinal=unsigned(ordinal);contentRequest=contentLightRequested=browsingPreview=true;return 1;
 }
 bool contentApplying(){return contentRequest||contentLoading||resolving;}
@@ -1491,6 +1558,8 @@ void endContentPreview(){
  contentRequest=browsingPreview=revertingPreview=true;
 }
 const char* contentKeyLabel(){static char label[13];active.keyLabel(label,sizeof(label));return label;}
+void contentDegreeLabel(unsigned degree,char* out,unsigned size){active.degreeLabel(degree,out,size);}
+bool contentTwelveEqual(){return activeTwelveEqual;}
 unsigned contentKeyDegree(){return active.keyDegree();}
 bool contentScaleLock(){return resolving&&localAdjustment?staging.scaleLock():active.scaleLock();}
 bool toggleContentScaleLock(){
@@ -1503,6 +1572,15 @@ bool adjustContentScale(int delta,bool lockRow){
  if(!contentReady||sessionToken||batch||transfer||reading.phase||resolving||contentLoading||contentRequest||settingsSaveRequested||CalibrationLab::active())return false;
  staging=active;staging.scaleOptions((active.keyDegree()+active.divisions()+(delta>0?1:-1))%active.divisions(),active.scaleLock());
  if(lockRow)staging.scaleOptions(active.keyDegree(),delta>0);
+ localAdjustment=localCommit=resolving=true;nextKey=0;return true;
+}
+int contentTranspose(){return active.transpose();}
+int contentMaxTranspose(){return active.maxTranspose();}
+unsigned contentDivisions(){return active.divisions();}
+bool adjustContentTranspose(int delta){
+ if(!contentReady||sessionToken||batch||transfer||reading.phase||resolving||contentLoading||contentRequest||settingsSaveRequested||CalibrationLab::active())return false;
+ staging=active;staging.transpose(active.transpose()+delta);
+ if(staging.transpose()==active.transpose())return true;
  localAdjustment=localCommit=resolving=true;nextKey=0;return true;
 }
 unsigned contentColorMode(){return active.colorMode();}
@@ -1538,6 +1616,15 @@ bool saveSettings(){
 #endif
  settingsSaveRequested=true;return true;
 }
+bool restoreDefaults(){
+ if(!contentReady||contentBusy()||browsingPreview||previewActive||MidiOutput::anyHeld()||!saveSettings())return false;
+ restoringDefaults=true;
+ UserSettings::restoreDefaults();
+ ThresholdStrike::choosePlayerEngine(UserSettings::get().engine);
+ UserSettings::rememberArp(Arpeggio::Config{});restorePerformanceSettings();
+ startupGeometry={};contentOrdinal=0;contentRequest=contentStartup=true;
+ return true;
+}
 uint16_t work(){
  return uint16_t((sessionToken?Activity::SyncSession:0)|((transfer||batch||reading.phase)?Activity::SyncTransfer:0)|
    (settingsSaveRequested?Activity::SettingsSave:0)|((resolving||contentLoading||contentRequest)?Activity::ContentWork:0));
@@ -1554,7 +1641,7 @@ void printStatus(Stream& out) {
   out.print(",content_loading=");out.print(contentLoading||contentRequest||resolving);
   out.print(",content_preview=");out.print(browsingPreview||previewActive);out.print(",preview_paused=");out.print(previewPaused);
   out.print(",tuning_index=");out.print(currentContentIndex(2));out.print(",layout_index=");out.print(currentContentIndex(1));out.print(",scale_index=");out.print(currentContentIndex(3));
-  out.print(",key_degree=");out.print(active.keyDegree());out.print(",scale_lock=");out.print(active.scaleLock());
+  out.print(",key_degree=");out.print(active.keyDegree());out.print(",scale_lock=");out.print(active.scaleLock());out.print(",transpose=");out.print(active.transpose());
   const uint8_t* ids[]={active.tuningId(),active.layoutId(),active.scaleId()};
   const char* labels[]={",tuning_id=",",layout_id=",",scale_id="};
   const char* hex="0123456789abcdef";char encoded[33];encoded[32]=0;

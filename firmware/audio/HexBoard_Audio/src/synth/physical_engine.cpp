@@ -66,10 +66,14 @@ float outputGain=1;
 void physicalLfo(Modulators::Config& config){config=PhysicalModulation::config();}
 void physicalLfo2(Modulators::Config& config){config=PhysicalModulation::workspace().secondControls;}
 void physicalConfigured(const MusicalSpi::FxRack& rack){
-  unsigned count=0;for(auto id:rack.order)count+=id!=0;PhysicalModel::effectsBusy(count>=3);
-  output->body.resolve(rack.values[4]);
+  // Count the same active effects as the renderer, including after a live
+  // bypass transition. Keep the existing three-effect quality threshold.
+  const unsigned bypass=rack.values[SynthFx::kEqRow4][SynthFx::kBypass];
+  unsigned count=0;
+  for(auto id:rack.order)if(id && !SynthFx::bypassed(bypass,id))++count;
+  PhysicalModel::effectsBusy(count>=3);
 }
-SynthRack::Host rackHost(){return {physicalLfo,physicalConfigured,nullptr,nullptr,physicalLfo2};}
+SynthRack::Host rackHost(){return {physicalLfo,physicalConfigured,PhysicalModulation::rackScale,PhysicalModulation::rackLfo,physicalLfo2};}
 uint32_t clockUs();
 unsigned memoryTaps=0, memoryWrite=0;
 float* memoryRing=nullptr;
@@ -101,16 +105,20 @@ void memoryWork(const float* samples,unsigned len){
 // Physical's output stage: its Body, the shared FX rack, the output gain, then
 // the shared lookahead limiter writes the wide DAC block.
 // flatten keeps Body, limiter and export accessors inline, in SRAM with the loop.
-HB_PHYSICAL_PART("output") __attribute__((flatten)) void physicalOutput(float* samples) {
+HB_PHYSICAL_PART("output") __attribute__((flatten)) void physicalOutput(float* samples, uint32_t& bodyUs, uint32_t& rackUs) {
   constexpr unsigned len=PhysicalEngine::kBlockFrames;
   float* const left=samples;float* const right=samples+len;
   // Body precedes the ordered FX rack in the wide bus; no per-voice gain loss.
+  const auto start=clockUs();
   if(output->body.begin())for(unsigned i=0;i<len;++i){
     const float wet=output->body.step(.5f*(left[i]+right[i]));
     const float dry=1-.25f*output->body.mix,amount=.75f*output->body.mix;
     left[i]=dry*left[i]+amount*wet;right[i]=dry*right[i]+amount*wet;
   }
+  const auto beforeRack=clockUs();
   SynthRack::process(left,right,len);
+  rackUs=clockUs()-beforeRack;
+  bodyUs=beforeRack-start;
   memoryWork(samples,len);
   const float level=outputGain;
   output->limiter.process(len,[&](unsigned n,unsigned c){return samples[n+c*len]*level;},
@@ -136,7 +144,13 @@ bool supportedPitch(double pitch, float bend) {
   return logHz >= std::log2(double(PhysicalModel::kMinimumHz)) - 1.0 / MusicalSpi::kPitchScale &&
          logHz <= std::log2(double(PhysicalModel::kMaximumHz)) + 1.0 / MusicalSpi::kPitchScale;
 }
-void renderUpperStrings() { PhysicalModel::render(split, slots, 1); }
+// Only the worker writes this. job.join publishes the completed duration.
+uint32_t upperUs;
+void renderUpperStrings() {
+  const auto start=clockUs();
+  PhysicalModel::render(split, slots, 1);
+  upperUs=clockUs()-start;
+}
 // Only the selected exciter's Physical kernel image is resident. A patch that
 // needs another one fades sounding voices, then silences them while it loads;
 // a new note loads it at once. Core 0, between render jobs.
@@ -157,16 +171,48 @@ const int32_t* block() {
   PhysicalEngine::serviceSteals();
   settleExciter(false);
   if(PhysicalModulation::mask()){stats.modulationMask=PhysicalModulation::mask();++stats.modulationBlocks;}
-  PhysicalModulation::beginBlock(float(PhysicalEngine::kBlockFrames)/PhysicalEngine::kSampleRate);PhysicalModel::beginBlock();
+  PhysicalModulation::beginBlock(float(PhysicalEngine::kBlockFrames)/PhysicalEngine::kSampleRate);
+  // Use the most recently completed shared rack snapshot. This keeps
+  // polyphonic expression out of the shared resonator and advances no LFO twice.
+  uint16_t body[4];
+  for(unsigned j=0;j<4;++j){
+    const unsigned row=PhysicalModulation::kBodyRow+j;
+    const float base=output->rack.activeFx.values[4][j];
+    const float offset=PhysicalModulation::used(row)?
+        PhysicalModulation::sum(row,~0u,output->rack.sources):0.f;
+    body[j]=uint16_t(std::clamp(base+(j==1?-65535.f:65535.f)*offset,0.f,65535.f));
+  }
+  const auto* settings=PhysicalModulation::workspace().settings;
+  output->body.resolve(body,settings[PhysicalPitch::kCustomBody]?settings+PhysicalPitch::kBodyModes:nullptr);
+  const auto active=PhysicalModel::beginBlock();
   const uint32_t settledAt=clockUs();
   outputGain+=.25f*(SynthRack::outputGain()-outputGain);
   SynthRender::job.start(renderUpperStrings);
+  const auto lowerStart=clockUs();
   PhysicalModel::render(0,split,0);
+  const auto beforeJoin=clockUs();
   SynthRender::job.join();
   const uint32_t renderedAt=clockUs();
-  physicalOutput(PhysicalModel::mix());
-  const uint32_t finishedAt=clockUs(),elapsed=finishedAt-profileStart;PhysicalModel::renderTime(elapsed);
-  if(elapsed>stats.stagePeakUs){stats.stagePeakUs=elapsed;stats.stagePeakBlock=stats.modulationBlocks;stats.settleAtPeakUs=settledAt-profileStart;stats.physicsAtPeakUs=renderedAt-settledAt;stats.mixAtPeakUs=finishedAt-renderedAt;}
+  uint32_t bodyUs,rackUs;
+  physicalOutput(PhysicalModel::mix(),bodyUs,rackUs);
+  const uint32_t finishedAt=clockUs(),elapsed=finishedAt-profileStart;
+  const bool reduced=PhysicalModel::renderTime(elapsed);
+  // Muted preparation calls block() directly, before the first public render.
+  if(!blocks)return output->wide;
+  stats.activePeak=std::max<uint32_t>(stats.activePeak,active);
+  stats.sampleTierBlocks+=reduced;
+  if(blocks==1 || elapsed>stats.stagePeakUs){
+    stats.stagePeakUs=elapsed;
+    stats.stagePeakBlock=blocks;
+    stats.settleAtPeakUs=settledAt-profileStart;
+    stats.physicsAtPeakUs=renderedAt-settledAt;
+    stats.mixAtPeakUs=finishedAt-renderedAt;
+    stats.lowerUs=beforeJoin-lowerStart;
+    stats.upperUs=upperUs;
+    stats.joinUs=renderedAt-beforeJoin;
+    stats.bodyUs=bodyUs;
+    stats.rackUs=rackUs;
+  }
   return output->wide;
 }
 // A strike, or the release of a string that was struck.
@@ -182,14 +228,19 @@ void wireNote(unsigned slot, double logHz, float velocity) {
 float physicalAmplitude(float level) { return 0.28f * powf(10.0f, (-12 + 36 * level) / 20); }
 void applyPhysicalLevel() { PhysicalModel::level(physicalAmplitude(PhysicalModel::outputLevel())); }
 
+// Allocate the extended delay for the selected register. Per-note modulation
+// never changes voice ownership or steals another held string.
+bool stringBass(double logHz,float bend){
+ return MusicalSpi::physicalBass(logHz,bend+int(PhysicalModulation::workspace().settings[PhysicalPitch::kCoarse])-int(PhysicalPitch::kSemitones));
+}
 int bassSlot(int except=-1){
  int result=-1;
- for(unsigned i=0;i<slots;++i)if(int(i)!=except&&owners[i].id&&(owners[i].held||PhysicalModel::audible(i))&&MusicalSpi::physicalBass(owners[i].pitch,stats.bendSemitones))
+ for(unsigned i=0;i<slots;++i)if(int(i)!=except&&owners[i].id&&(owners[i].held||PhysicalModel::audible(i))&&stringBass(owners[i].pitch,stats.bendSemitones))
   if(result<0||(owners[i].held&&!owners[result].held)||(owners[i].held==owners[result].held&&int32_t(owners[i].started-owners[result].started)>0))result=i;
  return result;
 }
 void keepBass(int keep,bool fresh=false){
- for(unsigned i=0;i<slots;++i)if(int(i)!=keep&&owners[i].id&&MusicalSpi::physicalBass(owners[i].pitch,stats.bendSemitones)){
+ for(unsigned i=0;i<slots;++i)if(int(i)!=keep&&owners[i].id&&stringBass(owners[i].pitch,stats.bendSemitones)){
   PhysicalModel::retireVoice(i);owners[i]={};sustained[i]=0;
  }
  PhysicalModel::bassVoice(keep,fresh);
@@ -227,7 +278,7 @@ void memoryForNextBegin(unsigned taps){memoryTaps=std::min(taps,16u);}
 void effectsForNextBegin(unsigned mask) { effectsMask=mask&63; }
 bool begin(void (*refill)()) {
   const uint32_t began=clockUs();
-  prep={};stats={};
+  prep={};stats={};blocks=0;
   EngineMemory::construct<PhysicalOutput,EngineMemory::kEffectsOffset,EngineMemory::kEffectsBytes>();output=&EngineMemory::view<PhysicalOutput,EngineMemory::kEffectsOffset>();
   if(!SampleExciter::reset()){output=nullptr;return false;}
 #ifndef HEXBOARD_HOST_TEST
@@ -331,6 +382,18 @@ void event(const MusicalSpi::Event& e) {
   }
   if(e.kind==MusicalSpi::Tilt){SynthRack::event(e);PhysicalModel::motion(float(e.value)/32767,(int(e.pressure)-32767)/32767.f);return;}
   if(e.kind==MusicalSpi::Rock){SynthRack::event(e);return;}
+  if(e.kind==MusicalSpi::MatrixWords){
+    if(PhysicalModel::presetStaging()&&e.id%4==0&&e.id<MusicalSpi::kMatrixStart+PhysicalMatrix::kWords){
+      auto& w=PhysicalModulation::workspace();
+      for(unsigned j=0;j<4;++j){
+        unsigned id=e.id+j;
+        uint16_t v=uint16_t((j<2?uint32_t(e.value):e.generation)>>(16*(j&1)));
+        if(id<MusicalSpi::kModSettings)PhysicalModel::modSetting(id,v);
+        else if(id>=MusicalSpi::kMatrixStart){w.incoming.words[id-MusicalSpi::kMatrixStart]=v;w.dirty=true;}
+      }
+    }
+    return;
+  }
   if(e.kind==MusicalSpi::ModSettingsPair){
     if(PhysicalModel::presetStaging()){
       PhysicalModel::modSetting(e.id,uint32_t(e.value)&65535);
@@ -397,7 +460,7 @@ void event(const MusicalSpi::Event& e) {
   }
   if (e.kind == MusicalSpi::Pressure) {
     if (found >= 0 && owners[found].held) {
-      PhysicalModel::pressure(found, e.pressure);
+      PhysicalModel::pressure(found, e.pressure, e.reserved == MusicalSpi::kLandingPressure);
       ++stats.pressures;
     }
     return;
@@ -406,7 +469,7 @@ void event(const MusicalSpi::Event& e) {
     const double pitch=double(e.value)/MusicalSpi::kPitchScale;
     if(monoConfig.mode()!=MonoSynth::Legato||found<0||!owners[found].held||!supportedPitch(pitch,stats.bendSemitones)){++stats.rejected;return;}
     PhysicalModel::glide(found,owners[found].pitch+PhysicalModel::glideOffset(found),pitch,monoConfig,false);
-    wireNote(found,pitch,NAN);owners[found].pitch=monoLastPitch=pitch;if(MusicalSpi::physicalBass(pitch,stats.bendSemitones))keepBass(found);
+    wireNote(found,pitch,NAN);owners[found].pitch=monoLastPitch=pitch;if(stringBass(pitch,stats.bendSemitones))keepBass(found);
     if(monoConfig.followVelocity())PhysicalModel::velocity(found,e.velocity/127.f);
     PhysicalModel::pressure(found,e.pressure);++stats.retunes;return;
   }
@@ -418,14 +481,14 @@ void event(const MusicalSpi::Event& e) {
       ++stats.rejected; return;
     }
     PhysicalModel::retune(found,float(owners[found].pitch),float(pitch),e.pressure);
-    wireNote(found, pitch, NAN); owners[found].pitch = pitch;if(owners[found].held&&MusicalSpi::physicalBass(pitch,stats.bendSemitones))keepBass(found);if(monoConfig.mode())monoLastPitch=pitch; ++stats.retunes; return;
+    wireNote(found, pitch, NAN); owners[found].pitch = pitch;if(owners[found].held&&stringBass(pitch,stats.bendSemitones))keepBass(found);if(monoConfig.mode())monoLastPitch=pitch; ++stats.retunes; return;
   }
   if (e.kind != MusicalSpi::On || found >= 0) return;
   for(const auto& p:stealPending)if(p.matches(e.id,e.generation)){++stats.rejected;return;}
   const double pitch = double(e.value) / MusicalSpi::kPitchScale;
   if (e.value < -MusicalSpi::kLogHzLimitQ24 || e.value > MusicalSpi::kLogHzLimitQ24 || !supportedPitch(pitch, stats.bendSemitones)) { ++stats.rejected; return; }
   settleExciter(true);
-  const int bass=MusicalSpi::physicalBass(pitch,stats.bendSemitones)?bassSlot():-1;
+  const int bass=stringBass(pitch,stats.bendSemitones)?bassSlot():-1;
   if(!monoConfig.mode()&&held()>=heldLimit&&bass<0)return;
   int slot = monoConfig.mode()?0:bass;
   const bool chosen=slot<0;
@@ -466,14 +529,14 @@ void startNote(unsigned slot,const MusicalSpi::Event& e,double pitch){
     }else if(float from;polyGlide.start(slot,float(pitch),monoConfig,from)){
       // One string at a time has the memory for the lowest notes; another
       // slides up from the lowest pitch it can hold.
-      if(!MusicalSpi::physicalBass(pitch,stats.bendSemitones))from=std::max(from,float(MusicalSpi::kPhysicalBassLogHz)-stats.bendSemitones/12);
+      if(!stringBass(pitch,stats.bendSemitones))from=std::max(from,float(MusicalSpi::kPhysicalBassLogHz)-PhysicalModulation::workspace().coarse-stats.bendSemitones/12);
       PhysicalModel::glide(slot,from,float(pitch),monoConfig,true);
     }
     PhysicalModel::reuseVoice(slot);
   }
   sustained[slot]=0;
   owners[slot] = {e.id, e.generation, 0, true, pitch,++age};
-  if(MusicalSpi::physicalBass(pitch,stats.bendSemitones))keepBass(slot,true);
+  if(stringBass(pitch,stats.bendSemitones))keepBass(slot,true);
   stats.heldPeak=std::max<uint32_t>(stats.heldPeak,held());
   wireNote(slot, pitch, float(e.velocity) / 127);
 }
@@ -495,7 +558,7 @@ void serviceSteals(){
 }
 
 #ifdef HEXBOARD_HOST_TEST
-const int32_t* outputForTest(float* samples){physicalOutput(samples);return output->wide;}
+const int32_t* outputForTest(float* samples){uint32_t bodyUs,rackUs;physicalOutput(samples,bodyUs,rackUs);return output->wide;}
 #endif
 const int32_t* render() { ++blocks;return initialized ? block() : nullptr; }
 }

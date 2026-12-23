@@ -55,7 +55,10 @@ uint32_t g_animation_output_count=0,g_animation_output_last=0,g_animation_output
 bool g_animation_output_contiguous=false;
 uint32_t g_animation_bench_end=0,g_animation_bench_next=0;
 unsigned g_animation_bench_seed=0;
-bool animated(){return !g_power_sample && g_config.animation!=LedAnimation::Mode::Off && g_allow_animation && !g_calibration_colors && (g_web_colors||g_sampler_colors||g_config.pattern==LedDiagnostics::Pattern::Off);}
+bool g_incoming_lights=false;
+// Lighting the keys for MIDI In needs an animation: Glow, when the player has none.
+LedAnimation::Mode animation(){return g_incoming_lights&&g_config.animation==LedAnimation::Mode::Off?LedAnimation::Mode::Glow:g_config.animation;}
+bool animated(){return !g_power_sample && animation()!=LedAnimation::Mode::Off && g_allow_animation && !g_calibration_colors && (g_web_colors||g_sampler_colors||g_config.pattern==LedDiagnostics::Pattern::Off);}
 HexBoardContent::Color g_calibration_palette[kLedCount];
 uint8_t g_sampler_palette[kLedCount][4]={};
 bool g_rendering=false;
@@ -541,6 +544,18 @@ void setCalibrationColors(const HexBoardContent::Color* colors){
   g_rendering=false;g_dirty=true;
 }
 
+uint16_t keyColor565(unsigned key){
+  if(key>=kLedCount)return 0;
+  LedColor color;
+  if(g_sampler_colors){
+    // Sampler colours are RGB at their own strength: bring the brightest channel to full.
+    const auto* c=g_sampler_palette[key];const unsigned top=std::max<unsigned>({c[0],c[1],c[2]});
+    if(!top)return 0;
+    color={uint16_t(c[0]*65535u/top),uint16_t(c[1]*65535u/top),uint16_t(c[2]*65535u/top)};
+  }else if(g_web_colors){const auto c=g_web_palette[key];if(!c.value)return 0;color=LedColorMath::hsv(c.hue,c.saturation,255);}
+  else color=LedTransport::Color(80,180,255);
+  return uint16_t((color.r>>11)<<11|(color.g>>10)<<5|color.b>>11);
+}
 void setSamplerColors(const uint8_t* colors){
   if(g_sampler_colors&&!memcmp(g_sampler_palette,colors,sizeof(g_sampler_palette)))return;
   g_rendering=false;g_sampler_colors=false;
@@ -551,7 +566,12 @@ void clearSamplerColors(){if(!g_sampler_colors)return;g_rendering=false;g_sample
 void setAnimation(LedAnimation::Mode mode){
   if(unsigned(mode)>unsigned(LedAnimation::Mode::Splash)||mode==g_config.animation)return;
   LedPower::idle.activity(millis());
-  g_config.animation=mode;g_animation_contiguous=g_animation_output_contiguous=false;LedAnimation::engine.mode(mode);g_rendering=false;g_dirty=true;
+  g_config.animation=mode;g_animation_contiguous=g_animation_output_contiguous=false;LedAnimation::engine.mode(animation());g_rendering=false;g_dirty=true;
+}
+void setIncomingLights(bool on){
+  if(on==g_incoming_lights)return;
+  const auto was=animation();g_incoming_lights=on;if(animation()==was)return;
+  g_animation_contiguous=g_animation_output_contiguous=false;LedAnimation::engine.mode(animation());g_rendering=false;g_dirty=true;
 }
 void setOverlay(const uint8_t* levels){if(levels!=g_overlay)g_dirty=true;g_overlay=levels;}
 uint8_t keyRadius(unsigned key){return key<kLedCount?g_key_radius[key]:255;}
@@ -611,7 +631,7 @@ void clearWebColors() {
 void begin() {
   pinMode(kPinLedSwitchEnable, OUTPUT);
   digitalWrite(kPinLedSwitchEnable, LOW);
-  LedAnimation::engine.mode(g_config.animation);
+  LedAnimation::engine.mode(animation());
   g_strip.begin();
   clearStrip();
   LedPower::idle.activity(millis());

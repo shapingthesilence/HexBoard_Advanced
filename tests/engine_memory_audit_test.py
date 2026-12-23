@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 from check_engine_memory import audit, entries, PLACEMENT, SHARED, DATA_PLACEMENT, HEAP_FLOOR_PAGES, HEAP_PAGE
 
-IMAGES = [(e, f'render{name}<false, false>') for e, name in (('strike', 'Strike'), ('sample', 'Sample'), ('clean', 'CleanBow'), ('natural', 'NaturalBow'))]
+IMAGES = [(e, f'render{name}()') for e, name in (('strike', 'Strike'), ('sample', 'Sample'), ('clean', 'CleanBow'), ('natural', 'NaturalBow'))]
 BEGIN = 0x20001000
 
 def layout(kernel_sizes=None, rack=0x400, common=0x800, wavetable=0x1000, sampler=0xc00, heap=336428):

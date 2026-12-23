@@ -17,7 +17,7 @@ ROOTS = ('PhysicalModel::render(', 'PhysicalModel::mix()',
          '(anonymous namespace)::physicalOutput(', 'WavetableEngine::renderWorker()',
          'SamplerEngine::renderWorker()', '(anonymous namespace)::renderUpperStrings()',
          'SynthRack::process(float*', 'WavetableEngine::rackScale(', 'WavetableEngine::rackLfo()',
-         *(f'float (anonymous namespace)::render{exciter}<' for exciter in ('Strike', 'Sample', 'CleanBow', 'NaturalBow')))
+         *(f'(anonymous namespace)::render{exciter}(' for exciter in ('Strike', 'Sample', 'CleanBow', 'NaturalBow')))
 BRANCH = re.compile(r'\b(?:blx?|cbn?z\s+\w+,|b(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?)(?:\.[nw])?\s+([0-9a-f]+)\s+<')
 INDIRECT = re.compile(r'\btb[bh]\s+|\b(?:blx|bx)\s+(?!lr\b)\w+|\b(?:ldr(?:\.w)?|mov)\s+pc,')
 INSTRUCTION = re.compile(r'^\s*([0-9a-f]+):\s+([0-9a-f]{4,8}(?: [0-9a-f]{4})?)\s+([^\s]+)\s*(.*)$')
@@ -105,6 +105,11 @@ def inspect(disassembly, symbols, roots=ROOTS, required_ram=REQUIRED_RAM):
         def follow(dest, origin_section=section, veneers=()):
             choices = owners.get(dest, {})
             targets = [choices[origin_section]] if origin_section in choices else choices.values()
+            # The four Physical kernels call their resident common code.
+            # In this address range other engines can have an unrelated
+            # instruction (even the literal half of a veneer) at the same PC.
+            if origin_section in {'.hb_physical_natural', '.hb_physical_clean', '.hb_physical_sample', '.hb_physical_strike'} and ('.hb_physical_code', dest) in functions:
+                targets = [('.hb_physical_code', dest)]
             if not targets:
                 errors.add(f'unresolved branch {name} -> {dest:#x}')
             for target in targets:

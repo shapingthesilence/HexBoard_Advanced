@@ -35,6 +35,11 @@ int main(){
  {auto& bytes=LittleFS.files["/user-settings.bin"];bytes[4]=2;bytes[5]=0;
   const size_t n=bytes.size()-4;const uint32_t crc=AudioUpdateProtocol::crc32(bytes.data(),n);memcpy(bytes.data()+n,&crc,4);
   UserSettings::begin();assert(UserSettings::get().engine==0xff&&UserSettings::get().arp[Latch]==1);}
+ // The byte for Split ideas was spare, and zero, in release 1.0.3: it loads as 2.5 s.
+ {UserSettings::set(&UserSettings::Values::sketchGap,9);assert(UserSettings::save());UserSettings::begin();assert(UserSettings::get().sketchGap==9);
+  auto& bytes=LittleFS.files["/user-settings.bin"];bytes[8+offsetof(UserSettings::Values,sketchGap)]=0;
+  const size_t n=bytes.size()-4;const uint32_t crc=AudioUpdateProtocol::crc32(bytes.data(),n);memcpy(bytes.data()+n,&crc,4);
+  UserSettings::begin();assert(UserSettings::get().sketchGap==UserSettings::kDefaultSketchGap&&UserSettings::get().arp[Latch]==1);}
  // Chord delivery yields between voices; clear cancels every queued note.
  config.values[Mode]=5;assert(Performance::configure(config));
  e.type=HallVelocityEventType::NoteOn;MidiOutput::handleVelocityEvent(e);

@@ -4,11 +4,12 @@
 #include "physical_model.h"
 #include "contact.h"
 #include "impact.h"
-#include "drive_level.h"
+#include "pickup_drive.h"
 #include "rack_input_gain.h"
 #include "render_quality.h"
 #include "bow.h"
 #include "natural_bow.h"
+#include "sustained_contact.h"
 #include "modulation_sources.h"
 #ifdef HEXBOARD_HOST_TEST
 #include "../../../../../src/synth/voice_steal.h"
@@ -36,7 +37,6 @@ constexpr float kPitchSmoothing = .75f;
 constexpr float kSilence = .001f, kQuietest = .0011f;
 // Smoothed pressure moves every block; recompute coefficients at once only
 // for a step as large as the scanner used to send, else at the usual cadence.
-const float kPressureStep = PressureStep::coefficient(kBlock, kRate);
 constexpr float kPressureImmediate = 1.f / 256;
 constexpr unsigned mask = PhysicalModel::kDelaySamples - 1;
 constexpr float pi = 3.14159265358979323846f;
@@ -55,8 +55,10 @@ struct State {
   unsigned rampBlocks=1,releaseBlocks=0;float tailFade=1;bool shedding=false;
   float cachedPickup[2]={-1,-1},cachedPickupPhase=-1,cachedDecayControl=-1;
   bool cachedDecayPhase=false;
-  float cachedDriveAmount=-1,cachedDriveFrequency=-1,cachedDriveVelocity=-1;
-  unsigned cachedDriveCharacter=99;bool cachedDriveBow=false,cachedDriveNatural=false;
+  float driveAmount=0;
+  PickupDrive::State pickupDrive;
+  StringTools::Motion motion;
+  StringTools::Kind tool=StringTools::Friction;
   float cachedMass=-1,cachedGravity=-1,cachedContactHardness=-1,cachedContactDamping=-1,cachedContactFrequency=-1;
   unsigned cachedContactMode=99;
   uint32_t noise = 1, bounds = 0,pinHits=0,wanderBlocks=0,sampleBlocks=0;
@@ -72,14 +74,18 @@ struct State {
   float pressure = 0, release = 0, cachedHardness=-1, cachedResonance=-1, cachedMarbleHardness=-1, cachedMarbleResonance=-1;
   float drive=0,targetDrive=0,preparation=0,driveLevel=1,targetDriveLevel=1;
   float wander=0,wanderTarget=0;unsigned wanderCountdown=0;uint32_t wanderRandom=0x183a9f21;
-  unsigned driveCharacter=0,targetDriveCharacter=0;float transferWet=-1;float transfer[4]={};
-  float delay = 100, pole = 0, gain = 0.99f, dispersion = 0;
+  unsigned driveCharacter=0,targetDriveCharacter=0;
+  float delay = 100, pole = 0, gain = 0.99f, dispersion = 0, dispersionB = 0;
   uint32_t cachedRevision = 0;
   float cachedVelocity = -1, cachedPressure = -1, cachedRelease = -1;
   bool cachedReleased = false;
   bool pressureFresh = false;  // The first value after note-on applies at once.
+  bool unstarted = false;  // Nothing of this note has been rendered yet.
+  bool startOver = false;  // Set only while pressure() starts the note over.
+  // The note before String's Offset and Fine, for a partner that keeps its own pitch.
+  float noteLog = 0;
   float cachedRenderLog = 100, cachedFrequency = 0, cachedDecay = 0, cachedLoss = 0, cachedStiffness = -1;
-  float targetDelay = 100, targetPole = 0, targetGain = 0.99f, targetDispersion = 0;
+  float targetDelay = 100, targetPole = 0, targetGain = 0.99f, targetDispersion = 0, targetB = 0, cachedContour = -1;
   float pickup[4] = {25, 75, 25, 75}, targetPickup[4] = {25, 75, 25, 75};
   float pickupGain[2] = {1, 1}, targetPickupGain[2] = {1, 1};
   float width = 0, targetWidth = 0, panStart = .5f, panEnd = .5f;
@@ -87,6 +93,13 @@ struct State {
   StringContact::Coefficients contactCoefficients;
   float clearance = .18f;
   float marbleCenter=.5f, marbleSpread=.15f;
+  unsigned pairValid=0;
+  float felt=0, surface=0, balance=.5f;
+  float pairLoss=0, coupling=0, partnerDelay=0;
+  float pairAM=0, pairFeed=0, returnGain=1, power=0, freeze=0;
+  unsigned ageBlocks=0;
+  float sweep[2]={},sweepRate=1;
+  float sensorLow[2]={},sensorFast[2]={};
   float bridge = 0;
   float allpass[2] = {};
   // The last sample each side put out and its step from the one before: a
@@ -150,9 +163,9 @@ void* smallRings[PhysicalModel::kObjects]={};
 void* bassRing=nullptr;int bassOwner=-1;uint32_t bassLoans=0,exciterLoads=0;
 unsigned ringMask(unsigned osc){return unsigned(int(osc)==bassOwner?PhysicalModel::kBassDelaySamples:PhysicalModel::kDelaySamples)-1;}
 
-static_assert(MusicalSpi::kPhysicalParameters <= 64);
 // The sources that are fresh every block, whatever the control rate.
 inline __attribute__((always_inline)) void readTouch(Modulation::Sources& in,unsigned osc){
+  in.value[Modulation::KeyTracking]=WavetableSynth::keyTracking(voices[osc].pitch);
   in.value[Modulation::Velocity]=voices[osc].velocity;in.value[Modulation::Pressure]=objects[osc].pressure;in.value[Modulation::ReleaseVelocity]=objects[osc].release;
   in.value[Modulation::TiltX]=tilt[0];in.value[Modulation::TiltY]=tilt[1];
 }
@@ -187,6 +200,7 @@ HB_PHYSICAL_HOT __attribute__((noinline)) float directControl(unsigned osc){
 HB_PHYSICAL_HOT float levelTerm(unsigned mask,const Modulation::Sources& in){
   constexpr unsigned gates=1u<<5|1u<<8|1u<<PhysicalPitch::kSecondSource,id=MusicalSpi::OutputLevel;
   const auto& c=PhysicalModulation::workspace().connections;float total=PhysicalModulation::sum(id,mask,in);
+  if(PhysicalModulation::workspace().shaped[id]&mask)return total;
   for(unsigned bits=c.used[id]&mask&gates;bits;bits&=bits-1){
     const int32_t word=c.words[id][__builtin_ctz(bits)];
     if(Modulation::wordRange(word)!=Modulation::Bipolar)total-=float(Modulation::wordDepth(word))*(1.f/Modulation::kDepthLimit);
@@ -197,26 +211,37 @@ HB_PHYSICAL_HOT __attribute__((noinline)) float levelGain(unsigned osc){
   if(!PhysicalModulation::used(MusicalSpi::OutputLevel))return 1.f;
   Modulation::Sources in;readAll(in,osc);
   const float generated=std::clamp(1+levelTerm(PhysicalModulation::kGenerated,in),0.f,2.f);
-  return std::clamp(generated+levelTerm(PhysicalModulation::kControllers,in),0.f,2.f);
+  return std::clamp(generated+levelTerm(PhysicalModulation::kControllers|(1u<<Modulation::kPhysicalKey),in),0.f,2.f);
 }
-// Pitch in octaves: the knob plus its routes, +/-200 cents at full scale. A
-// bouncing spring may overshoot to twice that.
+// Resolve both rows from one source snapshot and retune once per gesture.
 __attribute__((noinline)) float pitchTarget(unsigned osc){
- const auto& w=PhysicalModulation::workspace();float pitch=w.pitch;
- if(w.pitchRouted()){Modulation::Sources in;readAll(in,osc);pitch+=PhysicalModulation::sum(PhysicalModulation::kPitchRow,~0u,in);}
- return std::clamp(pitch,-2.f,2.f)*(PhysicalPitch::kCents/1200);
+ using namespace PhysicalModulation;
+ const auto& w=PhysicalModulation::workspace();
+ if(!w.pitchRouted())return w.staticPitch;
+ Modulation::Sources in;readAll(in,osc);
+ const float fine=w.pitch+sum(kPitchRow,~0u,in);
+ const float coarse=w.coarse+sum(kCoarseRow,~0u,in)*(PhysicalPitch::kSemitones/12.f);
+ return std::clamp(coarse,-2.f,2.f)+std::clamp(fine,-2.f,2.f)*(PhysicalPitch::kCents/1200);
 }
+constexpr unsigned pairSamples=PhysicalModel::kDelaySamples;
+float* partner[PhysicalModel::kObjects]={};
 void deinit() {
+  for(auto& line:partner){SynthMemory::release(line);line=nullptr;}
   if(delayPool)SynthMemory::release(delayPool);
   else {for(auto* ring:smallRings)SynthMemory::release(ring);SynthMemory::release(bassRing);}
   delayPool=nullptr;bassRing=nullptr;bassOwner=-1;
   std::fill_n(delayRings,PhysicalModel::kObjects,nullptr);std::fill_n(smallRings,PhysicalModel::kObjects,nullptr);
 }
+// Which connections play follows the exciter, its recording and Contact.
+void settleControls(){
+  const auto& sample=SampleExciter::buffer();
+  if(PhysicalModulation::rest(MusicalSpi::idleControls(parameters[MusicalSpi::ExcitationMode]>.5f,sample.enabled&&sample.length,
+     unsigned(parameters[MusicalSpi::ContactMode]*4+.5f),PhysicalModulation::workspace().settings[PhysicalPitch::kPartner]!=0)))++revision;
+}
 bool init() {
   PhysicalModulation::reset();
   tilt[0]=tilt[1]=0;
   staging=false;++revision;normalization=previousNormalization=1;bassOwner=-1;bassLoans=0;
-  static_assert(sizeof(float)==sizeof(float));
   delayPool=static_cast<float*>(SynthMemory::allocateZeroed(PhysicalModel::kObjects*PhysicalModel::kDelaySamples+PhysicalModel::kBassDelaySamples,sizeof(float)));
   bool ok=true;
   for(unsigned i=0;i<PhysicalModel::kObjects;++i){
@@ -224,6 +249,10 @@ bool init() {
     ok &= smallRings[i]!=nullptr;
   }
   bassRing=delayPool?delayPool+PhysicalModel::kObjects*PhysicalModel::kDelaySamples:SynthMemory::allocateZeroed(PhysicalModel::kBassDelaySamples,sizeof(float));
+  for(auto& line:partner){
+    line=static_cast<float*>(SynthMemory::allocateZeroed(pairSamples,sizeof(float)));
+    ok &= line!=nullptr;
+  }
   if(!ok||!bassRing){deinit();return false;}
   for (unsigned i = 0; i < PhysicalModel::kObjects; ++i) {
     objects[i] = {}; objects[i].noise = 0x9e3779b9u * (i + 1);
@@ -233,6 +262,7 @@ bool init() {
     for (unsigned source = 0; source < MusicalSpi::kPhysicalSources; ++source)
       PhysicalModulation::connect(p, source, MusicalSpi::kPhysicalRoutes[p][source]);
   }
+  settleControls();
   return true;
 }
 
@@ -241,11 +271,19 @@ struct Tap { unsigned delay; float c[4]; };
 #pragma GCC push_options
 #pragma GCC optimize ("O3")
 #endif
+// Split 1/6 into the float just below it and a positive residual.
+// Both products preserve the sign of zero at integer delays. Fusing
+// the high product with the correction preserves division rounding for
+// these normal-range cubic weights, including during pitch ramps.
+inline float sixth(float x) {
+  constexpr float high=0x1.555554p-3f, low=float(1.0/6.0-double(high));
+  return __builtin_fmaf(x,high,x*low);
+}
 inline Tap tap(float delay) {
   const unsigned whole = unsigned(delay);
   const float f = delay - whole, a = 1 - f, b = 2 - f;
-  return {whole, {-f * a * b / 6, (1 + f) * a * b / 2,
-                 (1 + f) * f * b / 2, -(1 + f) * f * a / 6}};
+  return {whole, {sixth(-f * a * b), (1 + f) * a * b / 2,
+                 (1 + f) * f * b / 2, sixth(-(1 + f) * f * a)}};
 }
 HB_PHYSICAL_PART("targets") float tuneDelay(float wanted, float omega, float sine, float cosine,unsigned mask) {
   const float sine2=2*sine*cosine,cosine2=2*cosine*cosine-1;
@@ -265,124 +303,214 @@ HB_PHYSICAL_PART("targets") float tuneDelay(float wanted, float omega, float sin
 HB_PHYSICAL_PART("targets") void targets(unsigned osc, float frequency) {
   auto& s = objects[osc];
   const float velocity = voices[osc].velocity;const float* in = s.control.value;
-  // Only the supported per-object sources, pitch and published coefficient
-  // revision can change physical targets. The envelopes and the level still run each block.
-  if ((!PhysicalModulation::maskLow() || (s.cachedEnv==in[Modulation::Envelope1] && s.cachedLfo==in[Modulation::Lfo1] && s.cachedSpring==in[Modulation::Spring]&&s.cachedEnv2==in[Modulation::Envelope2]&&s.cachedLfo2==in[Modulation::Lfo2])) && s.cachedJoystick==in[Modulation::Joystick] && s.cachedExpression==in[Modulation::Pedal] && frequency == s.cachedFrequency && revision == s.cachedRevision && velocity == s.cachedVelocity && s.pressure == s.cachedPressure && s.release == s.cachedRelease && s.released == s.cachedReleased) return;
+  // Patch publication, tilt edits, note transitions and velocity changes
+  // invalidate all groups. Otherwise follow only the routed sources that
+  // moved at this voice's control rate. Pitch also drives contact and gain.
+  const bool all=revision!=s.cachedRevision || velocity!=s.cachedVelocity || s.released!=s.cachedReleased;
+  const bool retune=frequency!=s.cachedFrequency;
+  unsigned changed=0;
+  const auto track=[&](unsigned id, float cached){
+    if(cached!=in[Modulation::fromPhysical(id)])changed|=1u<<id;
+  };
+  track(1,s.cachedPressure);
+  track(2,s.cachedRelease);
+  track(7,s.cachedJoystick);
+  track(8,s.cachedExpression);
+  if(PhysicalModulation::modulatesTargets()){
+    track(5,s.cachedEnv);
+    track(6,s.cachedLfo);
+    track(PhysicalPitch::kSpringSource,s.cachedSpring);
+    track(PhysicalPitch::kSecondSource,s.cachedEnv2);
+    track(PhysicalPitch::kSecondSource+1,s.cachedLfo2);
+  }
+  if(!all && !retune && !changed)return;
+  const auto& t=PhysicalModulation::workspace().targets;
   s.cachedEnv=in[Modulation::Envelope1];s.cachedLfo=in[Modulation::Lfo1];s.cachedEnv2=in[Modulation::Envelope2];s.cachedLfo2=in[Modulation::Lfo2];s.cachedSpring=in[Modulation::Spring];s.cachedJoystick=in[Modulation::Joystick];s.cachedExpression=in[Modulation::Pedal];
   s.cachedRevision = revision; s.cachedVelocity = velocity; s.cachedPressure = s.pressure; s.cachedRelease = s.release; s.cachedReleased = s.released;
-  const float drive=control(MusicalSpi::Drive,osc);s.targetDrive=drive*drive;
-  s.targetDriveCharacter=unsigned(std::round(2*control(MusicalSpi::DriveCharacter,osc)));
-  const float loss = control(MusicalSpi::Loss, osc);
-  const float decayControl=control(s.released?MusicalSpi::ReleaseTime:MusicalSpi::Decay,osc);
-  const bool decayChanged=loss!=s.cachedLoss||decayControl!=s.cachedDecayControl||s.released!=s.cachedDecayPhase;
-  const float decay=decayChanged?std::max(.03f,(s.released?MusicalSpi::releaseSeconds(decayControl):.15f*expf(4.38202663f*decayControl))*expf(-2.5f*loss)):s.cachedDecay;
-  s.cachedDecayControl=decayControl;s.cachedDecayPhase=s.released;
-  const float stiffness = control(MusicalSpi::Stiffness, osc);
-  if (frequency != s.cachedFrequency || decay != s.cachedDecay || loss != s.cachedLoss || stiffness != s.cachedStiffness) {
-    s.cachedFrequency = frequency; s.cachedDecay = decay; s.cachedLoss = loss; s.cachedStiffness = stiffness;
-    const float omega = 2 * pi * frequency / kRate;
-    const float sine=sinf(omega),cosine=cosf(omega);
-    const float logGain = -6.90775528f / (frequency * decay);
-    const float share = 0.02f + loss * 0.88f;
-    const float h2 = expf(2 * logGain * share);
-    const float ratio = 1 + h2 * (1 - cosine) / (1 - h2);
-    s.targetPole = 1 / (ratio + sqrtf(std::max(0.0f, ratio * ratio - 1)));
-    s.targetGain = expf(logGain * (1 - share));
-    const float dampingDelay = atan2f(s.targetPole * sine, 1 - s.targetPole * cosine) / omega;
-    // Two first-order allpasses: higher partials see less delay than the
-    // fundamental. Limit phase consumption in the upper register so a full
-    // bend can still fit a realizable loop; compensate fundamental phase.
-    const float tangent = tanf(omega * 0.5f);
-    const float phaseBudget = std::max(omega, (2 * pi - omega * (dampingDelay + 4)) * 0.5f);
-    const float ratioMax = tanf(std::min(phaseBudget, pi - 0.01f) * 0.5f) / tangent;
-    const float minimumA = (1 - ratioMax) / (1 + ratioMax);
-    const float extreme=std::max(0.f,(stiffness-.65f)/.35f);
-    s.targetDispersion = std::max(-0.85f * stiffness-.11f*extreme*extreme, minimumA);
-    const float dispersionDelay = 4 * atanf((1 - s.targetDispersion) / (1 + s.targetDispersion) * tangent) / omega;
-    s.targetDelay = tuneDelay(float(kRate) / frequency - dampingDelay - dispersionDelay, omega,sine,cosine,ringMask(osc));
-  }
-  const float pickupFundamentalPhase = pi * frequency * s.targetDelay / kRate;
-  for (unsigned channel = 0; channel < 2; ++channel) {
-    const float pickup = 0.05f + 0.9f * control(channel ? MusicalSpi::RightPickupPosition : MusicalSpi::PickupPosition, osc);
-    if(pickup==s.cachedPickup[channel]&&pickupFundamentalPhase==s.cachedPickupPhase)continue;
-    s.cachedPickup[channel]=pickup;
-    s.targetPickup[channel * 2] = (1 - pickup) * s.targetDelay * 0.5f;
-    s.targetPickup[channel * 2 + 1] = (1 + pickup) * s.targetDelay * 0.5f;
-    // Normalize the actual traveling-wave pickup, including the propagation
-    // delay removed by bridge loss/dispersion, rather than an ideal sine shape.
-    s.targetPickupGain[channel] = 1 / std::max(.02f, sinf(pickupFundamentalPhase * pickup));
-  }
-  s.cachedPickupPhase=pickupFundamentalPhase;
-  s.targetWidth = control(MusicalSpi::StereoWidth, osc);
-  // Excitation mode: Strike below one half, Natural bow up to three quarters,
-  // then the Clean bow (the value presets stored before Natural bow existed).
-  const float exciter=control(MusicalSpi::ExcitationMode,osc);
-  s.bowed=exciter>.5f;
-  const bool naturalBow=s.bowed&&exciter<.75f;
-  if(naturalBow!=s.naturalBow){NaturalBow::begin(s.bow);s.naturalBow=naturalBow;}
-  s.targetBowForce=s.bowed && !s.released ? control(MusicalSpi::BowForce,osc) : 0;
-  s.targetBowForce*=s.targetBowForce; // Spread usable force over the controller travel.
-  s.targetBowSpeed=control(MusicalSpi::BowSpeed,osc);
-  auto& c = s.contactCoefficients;
-  const unsigned mode = control(MusicalSpi::ContactStart,osc)>.5f && !s.released ? 0 : unsigned(std::round(control(MusicalSpi::ContactMode, osc) * 4));
-  if (c.mode != mode) { const auto collisions = s.contact.collisions, sampleBlocks = s.sampleBlocks; s.contact = {}; s.contact.collisions = collisions;s.sampleBlocks=sampleBlocks; s.contact.position = s.clearance; s.contact.random = s.noise ^ 0xa511e9b3u; }
-  c.mode = mode;
-  c.strength = control(MusicalSpi::ContactStrength, osc);
-  const float marbles = control(MusicalSpi::MarbleRate, osc);
-  const float rateExtreme=std::max(0.f,(marbles-.8f)/.2f);
-  const float newRate = mode == 4 && marbles > 0 ? .5f + 29.5f * marbles+30*rateExtreme*rateExtreme : 0;
-  if (newRate != c.marbleRate) {
-    s.contact.dropCountdown = newRate > 0 && c.marbleRate > 0 ? uint32_t(s.contact.dropCountdown * (c.marbleRate / newRate)) : 0;
-    c.marbleRate = newRate;
-  }
-  s.marbleCenter=.05f+.9f*control(MusicalSpi::MarbleCenter,osc);
-  s.marbleSpread=.45f*control(MusicalSpi::MarbleSpread,osc);
-  const float impactHardness=control(MusicalSpi::Hardness,osc), impactResonance=control(MusicalSpi::StrikerResonance,osc);
-  if(impactHardness!=s.cachedHardness || impactResonance!=s.cachedResonance) {
-    s.material=StringImpact::resolve(impactHardness,impactResonance);
-    s.cachedHardness=impactHardness; s.cachedResonance=impactResonance;
-  }
-  const float mh=control(MusicalSpi::MarbleHardness,osc), mr=control(MusicalSpi::MarbleResonance,osc);
-  if(mh!=s.cachedMarbleHardness || mr!=s.cachedMarbleResonance) {
-    s.marbleMaterial=StringImpact::resolve(mh,mr);s.cachedMarbleHardness=mh;s.cachedMarbleResonance=mr;
-  }
-  s.timingRandomness=control(MusicalSpi::TimingRandomness,osc);
-  if (mode && mode < 4) {
-    // Keep travel in the useful contact region; only the final part lifts clear.
-    const float clearance=control(MusicalSpi::Clearance, osc);
-    c.clearance = -.04f + .10f * clearance*clearance;
-    // These are normalized displacement units. The earlier light mass range
-    // launched the object far above the string for most of a pluck's decay.
-    const float mass=control(MusicalSpi::ContactMass,osc),gravity=control(MusicalSpi::Gravity,osc),hardness=control(MusicalSpi::Hardness,osc),damping=control(MusicalSpi::ContactDamping,osc);
-    if(mass!=s.cachedMass||gravity!=s.cachedGravity||hardness!=s.cachedContactHardness||damping!=s.cachedContactDamping||frequency!=s.cachedContactFrequency||mode!=s.cachedContactMode){
-      c.mass=3*expf(4.605170f*mass);c.gravity=.5f+120*gravity*gravity;
-      const float angular=2*pi*(80+2420*hardness*hardness);c.spring=c.mass*angular*angular;
-      c.damping=2*c.mass*angular*(mode==3?1.f:.02f+.98f*damping);
-      c.compliance=1/(std::max(2.f,2*pi*frequency*.03f)*kRate);
-      s.cachedMass=mass;s.cachedGravity=gravity;s.cachedContactHardness=hardness;s.cachedContactDamping=damping;s.cachedContactFrequency=frequency;s.cachedContactMode=mode;
+  if(all || retune || (changed&t.tuning)){
+    const float loss = control(MusicalSpi::Loss, osc);
+    const float decayControl=control(s.released?MusicalSpi::ReleaseTime:MusicalSpi::Decay,osc);
+    const bool decayChanged=loss!=s.cachedLoss||decayControl!=s.cachedDecayControl||s.released!=s.cachedDecayPhase;
+    // The last fifth lengthens both time scales and reduces the fundamental
+    // loss. Keep the release loop alive longer than its output envelope.
+    const float stretch=MusicalSpi::ringStretch(decayControl);
+    float decay=s.cachedDecay;
+    if(decayChanged){
+      const float time=s.released?MusicalSpi::releaseSeconds(decayControl):.15f*expf(4.38202663f*decayControl);
+      decay=std::max(.03f,time*expf(-2.5f*loss*(1-stretch)+stretch*(s.released?2.08f:1.61f)));
     }
-    c.restitution=s.material.restitution*(1-damping);
-
+    s.cachedDecayControl=decayControl;s.cachedDecayPhase=s.released;
+    const float stiffness = control(MusicalSpi::Stiffness, osc);
+    constexpr unsigned row=PhysicalModulation::kContourRow;
+    const float base=PhysicalModulation::workspace().settings[PhysicalPitch::kContour]/65535.f;
+    const float contour=PhysicalModulation::used(row)?
+        std::clamp(base+PhysicalModulation::sum(row,~0u,s.control),0.f,1.f):base;
+    if (contour!=s.cachedContour || frequency != s.cachedFrequency || decay != s.cachedDecay || loss != s.cachedLoss || stiffness != s.cachedStiffness) {
+      s.cachedContour=contour; s.cachedFrequency = frequency; s.cachedDecay = decay; s.cachedLoss = loss; s.cachedStiffness = stiffness;
+      const float omega = 2 * pi * frequency / kRate;
+      const float sine=sinf(omega),cosine=cosf(omega);
+      const float logGain = -6.90775528f / (frequency * decay);
+      // Keep upper partials of long low notes from aliasing on large retunes.
+      const float share = std::max((0.02f + loss * 0.88f)*(1-.87f*stretch),
+          .16f*stretch*std::clamp((320.f-frequency)/80.f,0.f,1.f));
+      const float h2 = expf(2 * logGain * share);
+      const float ratio = 1 + h2 * (1 - cosine) / (1 - h2);
+      s.targetPole = 1 / (ratio + sqrtf(std::max(0.0f, ratio * ratio - 1)));
+      s.targetGain = expf(logGain * (1 - share));
+      const float dampingDelay = atan2f(s.targetPole * sine, 1 - s.targetPole * cosine) / omega;
+      // Two first-order allpasses: higher partials see less delay than the
+      // fundamental. Limit phase consumption in the upper register so a full
+      // bend can still fit a realizable loop; compensate fundamental phase.
+      const float tangent = tanf(omega * 0.5f);
+      const float phaseBudget = std::max(omega, (2 * pi - omega * (dampingDelay + 4)) * 0.5f);
+      const float ratioMax = tanf(std::min(phaseBudget, pi - 0.01f) * 0.5f) / tangent;
+      const float minimumA = (1 - ratioMax) / (1 + ratioMax);
+      const float extreme=std::max(0.f,(stiffness-.65f)/.35f);
+      s.targetDispersion = std::max(-0.85f * stiffness-.11f*extreme*extreme, minimumA);
+      // Allocate phase before placing the excitation and pickup taps. A
+      // late change in read delay can skip most of the initial impulse.
+      if(stiffness>.8f){
+        const float u=5*stiffness-4;
+        const float fraction=.37f*u+.16f*u*u*u*u;
+        const float d=tanf(fraction*(pi*.5f))/tangent;
+        s.targetDispersion=std::max(minimumA,std::min(s.targetDispersion,(1-d)/(1+d)));
+      }
+      // Offset the second all-pass in units of the played note's period.
+      // This gives soft strings audible stretch too. The eighth power leaves
+      // the lower half of the knob gentle, then moves both stages past
+      // anything Stiffness reaches. Keep the original pair at zero, and
+      // respect the same upper pitch bound.
+      s.targetB=s.targetDispersion;
+      if(contour>0){
+        const float square=contour*contour,fourth=square*square,extreme8=fourth*fourth;
+        const float d=(1-s.targetDispersion)/(1+s.targetDispersion);
+        const float b=d+(.70f*square+5*extreme8)/tangent,a=d+.80f*extreme8/tangent;
+        s.targetB=std::max(minimumA,(1-b)/(1+b));
+        s.targetDispersion=std::max(minimumA,(1-a)/(1+a));
+        // Spreading the partials shortens each trip at the fundamental. Lose
+        // proportionally less per trip so Ring time still means what it says.
+        const auto stage=[](float x){return atanf(x)-x/(1+x*x);};
+        const auto argument=[tangent](float x){return (1-x)/(1+x)*tangent;};
+        const float trip=(pi-stage(argument(s.targetDispersion))-stage(argument(s.targetB)))/(pi-2*stage(d*tangent));
+        s.targetGain=expf(logGain*(1-share)*std::min(1.f,trip));
+      }
+      const auto phase=[tangent](float a){return atanf((1-a)/(1+a)*tangent);};
+      const float first=phase(s.targetDispersion);
+      const float dispersionDelay=2*(first+(contour?phase(s.targetB):first))/omega;
+      s.targetDelay = tuneDelay(float(kRate) / frequency - dampingDelay - dispersionDelay, omega,sine,cosine,ringMask(osc));
+    }
   }
+  if(all || retune || (changed&t.pickups)){
+    const float pickupFundamentalPhase = pi * frequency * s.targetDelay / kRate;
+    for (unsigned channel = 0; channel < 2; ++channel) {
+      const float pickup = 0.05f + 0.9f * control(channel ? MusicalSpi::RightPickupPosition : MusicalSpi::PickupPosition, osc);
+      if(pickup==s.cachedPickup[channel]&&pickupFundamentalPhase==s.cachedPickupPhase)continue;
+      s.cachedPickup[channel]=pickup;
+      s.targetPickup[channel * 2] = (1 - pickup) * s.targetDelay * 0.5f;
+      s.targetPickup[channel * 2 + 1] = (1 + pickup) * s.targetDelay * 0.5f;
+      // Normalize the actual traveling-wave pickup, including the propagation
+      // delay removed by bridge loss/dispersion, rather than an ideal sine shape.
+      s.targetPickupGain[channel] = 1 / std::max(.02f, sinf(pickupFundamentalPhase * pickup));
+    }
+    s.cachedPickupPhase=pickupFundamentalPhase;
+    s.targetWidth = control(MusicalSpi::StereoWidth, osc);
+  }
+  if(all || (changed&t.bow)){
+    // Excitation mode: Strike below one half, Natural bow up to three quarters,
+    // then the Clean bow (the value presets stored before Natural bow existed).
+    const float exciter=control(MusicalSpi::ExcitationMode,osc);
+    s.bowed=exciter>.5f;
+    const bool naturalBow=s.bowed&&exciter<.75f;
+    const auto tool=StringTools::kind(unsigned(exciter*65535.f+.5f));
+    if(tool!=s.tool){
+      if(s.tool>=StringTools::Tremolo)s.motion={};
+      s.tool=tool;
+      s.bow.force=0;
+      NaturalBow::begin(s.bow);
+    }else if(naturalBow!=s.naturalBow)NaturalBow::begin(s.bow);
+    s.naturalBow=naturalBow;
+    s.targetBowForce=s.bowed && !s.released ? control(MusicalSpi::BowForce,osc) : 0;
+    s.targetBowForce*=s.targetBowForce; // Spread usable force over the controller travel.
+    s.targetBowSpeed=control(MusicalSpi::BowSpeed,osc);
+  }
+  if(all || retune || (changed&t.contact)){
+    auto& c = s.contactCoefficients;
+    const unsigned mode = control(MusicalSpi::ContactStart,osc)>.5f && !s.released ? 0 : unsigned(std::round(control(MusicalSpi::ContactMode, osc) * 4));
+    if (c.mode != mode) { const auto collisions = s.contact.collisions, sampleBlocks = s.sampleBlocks; s.contact = {}; s.contact.collisions = collisions;s.sampleBlocks=sampleBlocks; s.contact.position = s.clearance; s.contact.random = s.noise ^ 0xa511e9b3u; }
+    c.mode = mode;
+    c.strength = control(MusicalSpi::ContactStrength, osc);
+    const float marbles = control(MusicalSpi::MarbleRate, osc);
+    const float rateExtreme=std::max(0.f,(marbles-.8f)/.2f);
+    const float newRate = mode == 4 && marbles > 0 ? .5f + 29.5f * marbles+30*rateExtreme*rateExtreme : 0;
+    if (newRate != c.marbleRate) {
+      s.contact.dropCountdown = newRate > 0 && c.marbleRate > 0 ? uint32_t(s.contact.dropCountdown * (c.marbleRate / newRate)) : 0;
+      c.marbleRate = newRate;
+    }
+    s.marbleCenter=.05f+.9f*control(MusicalSpi::MarbleCenter,osc);
+    s.marbleSpread=.45f*control(MusicalSpi::MarbleSpread,osc);
+    const float impactHardness=control(MusicalSpi::Hardness,osc), impactResonance=control(MusicalSpi::StrikerResonance,osc);
+    if(impactHardness!=s.cachedHardness || impactResonance!=s.cachedResonance) {
+      s.material=StringImpact::resolve(impactHardness,impactResonance);
+      s.cachedHardness=impactHardness; s.cachedResonance=impactResonance;
+    }
+    const float mh=control(MusicalSpi::MarbleHardness,osc), mr=control(MusicalSpi::MarbleResonance,osc);
+    if(mh!=s.cachedMarbleHardness || mr!=s.cachedMarbleResonance) {
+      s.marbleMaterial=StringImpact::resolve(mh,mr);s.cachedMarbleHardness=mh;s.cachedMarbleResonance=mr;
+    }
+    s.timingRandomness=control(MusicalSpi::TimingRandomness,osc);
+    if (mode && mode < 4) {
+      // Keep travel in the useful contact region; only the final part lifts clear.
+      const float clearance=control(MusicalSpi::Clearance, osc);
+      c.clearance = mode==2 ? .0002f+.047f*clearance*clearance : -.04f+.10f*clearance*clearance;
+      // These are normalized displacement units. The earlier light mass range
+      // launched the object far above the string for most of a pluck's decay.
+      const float mass=control(MusicalSpi::ContactMass,osc),gravity=control(MusicalSpi::Gravity,osc),hardness=control(MusicalSpi::Hardness,osc),damping=control(MusicalSpi::ContactDamping,osc);
+      if(mass!=s.cachedMass||gravity!=s.cachedGravity||hardness!=s.cachedContactHardness||damping!=s.cachedContactDamping||frequency!=s.cachedContactFrequency||mode!=s.cachedContactMode){
+        c.mass=3*expf(4.605170f*mass);c.gravity=.5f+120*gravity*gravity;
+        const float angular=2*pi*(80+2420*hardness*hardness);c.spring=c.mass*angular*angular;
+        c.damping=2*c.mass*angular*(mode==3?1.f:.02f+.98f*damping);
+        c.compliance=1/(std::max(2.f,2*pi*frequency*.03f)*kRate);
+        s.cachedMass=mass;s.cachedGravity=gravity;s.cachedContactHardness=hardness;s.cachedContactDamping=damping;s.cachedContactFrequency=frequency;s.cachedContactMode=mode;
+      }
+      c.restitution=s.material.restitution*(1-damping);
 
-  const float driveAmount=control(MusicalSpi::Drive,osc);
-  if(driveAmount!=s.cachedDriveAmount||s.targetDriveCharacter!=s.cachedDriveCharacter||s.cachedFrequency!=s.cachedDriveFrequency||voices[osc].velocity!=s.cachedDriveVelocity||s.bowed!=s.cachedDriveBow||s.naturalBow!=s.cachedDriveNatural){
-    s.targetDriveLevel=s.bowed?StringDriveLevel::bow(driveAmount,s.targetDriveCharacter)*(s.naturalBow?NaturalBow::kOutputGain:1.f):StringDriveLevel::resolve(s.targetDriveCharacter,s.cachedFrequency,voices[osc].velocity,driveAmount);
-    s.cachedDriveAmount=driveAmount;s.cachedDriveCharacter=s.targetDriveCharacter;s.cachedDriveFrequency=s.cachedFrequency;s.cachedDriveVelocity=voices[osc].velocity;s.cachedDriveBow=s.bowed;s.cachedDriveNatural=s.naturalBow;
+    }
+  }
+  if(all || retune || (changed&t.drive)){
+    const float driveAmount=control(MusicalSpi::Drive,osc);
+    const unsigned model=MusicalSpi::stringDriveModel(unsigned(control(MusicalSpi::DriveCharacter,osc)*65535.f+.5f));
+    const float wet=driveAmount*driveAmount;
+    s.targetDriveCharacter=model;
+    s.driveAmount=driveAmount;
+    s.targetDrive=0;
+    s.targetDriveLevel=s.naturalBow?NaturalBow::kOutputGain:1.f;
+    if(model<6 && driveAmount>0){
+      // Approximate 1-exp(-loss/hz) once per update, with a passive upper bound.
+      const float loss=(2*driveAmount+14*wet)*(s.bowed&&!s.naturalBow?(model==5?.17f:.35f):1.f);
+      s.targetDrive=std::min(1.f,loss/(frequency+.5f*loss));
+      const float trim=s.tool==StringTools::Plectrum?.8f:s.naturalBow?.16f:s.bowed?.30f:model==5?1.065f:.8f;
+      s.targetDriveLevel*=1+wet*trim;
+    }
   }
 }
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
 #endif
-void startString(unsigned osc) {
+// With startOver set, this starts a note over at the pressure that arrived
+// before its first block: nothing was rendered, so its ring is still clear and
+// its glide is kept.
+// Out of line: with two callers the compiler would otherwise split it.
+__attribute__((noinline)) void startString(unsigned osc) {
   if (osc >= PhysicalModel::kObjects || !delayRings[osc]) return;
   auto& s = objects[osc];
+  const bool again = s.startOver; const float pressure = again ? s.pressure : 0;
   const uint32_t noise = s.noise, bounds = s.bounds, collisions = s.contact.collisions, sampleBlocks = s.sampleBlocks;
   const float from[2] = {s.replacementFrom[0], s.replacementFrom[1]};
   const float last[2]={s.lastMixed[0],s.lastMixed[1]},step[2]={s.replacementStep[0],s.replacementStep[1]};
   const bool replacing = s.replacing;
-  const auto glide=s.glide;const bool seedGlide=s.seedGlide;
-  s = {};if(seedGlide)s.glide=glide; s.replacing = replacing;s.pressureFresh = true;s.wanderRandom=noise^0x183a9f21u;
+  const auto glide=s.glide;const bool seedGlide=s.seedGlide||again;
+  s = {};if(seedGlide)s.glide=glide; s.replacing = replacing;s.pressureFresh = !again;s.unstarted = true;
+  s.pressure = pressure; s.pressureTarget = uint16_t(pressure * 65535 + .5f);s.wanderRandom=noise^0x183a9f21u;
   for (unsigned channel=0;channel<2;++channel) {s.replacementFrom[channel]=from[channel];s.replacementStep[channel]=step[channel];s.lastMixed[channel]=last[channel];}
   PhysicalModulation::start(osc,noise^osc);s.modGain=levelGain(osc);
   readAll(s.control,osc);
@@ -396,26 +524,28 @@ void startString(unsigned osc) {
 
   const float initialLog = s.pitchOffset + s.glide.offset + voices[osc].pitch + workspace.bend;
   const float frequency = std::clamp(kReferenceHz * exp2f(initialLog), PhysicalModel::kMinimumHz, PhysicalModel::kMaximumHz);
-  voices[osc].lastLogfreq = voices[osc].pitch + workspace.bend; s.cachedRenderLog = initialLog;
+  voices[osc].lastLogfreq = voices[osc].pitch + workspace.bend; s.cachedRenderLog = initialLog; s.noteLog = initialLog - s.pitchOffset;
   targets(osc, frequency);s.directMix=directControl(osc);
+  if(s.tool>=StringTools::Tremolo)s.bowSpeed=s.targetBowSpeed;
   s.drive=s.targetDrive;s.driveCharacter=s.targetDriveCharacter;
-  s.preparation=s.bowed?0:control(MusicalSpi::Preparation,osc); // Pin is already in place when a fresh string is struck.
+  s.preparation=control(MusicalSpi::Preparation,osc);
   s.delay = s.targetDelay;
-  s.pole = s.targetPole; s.gain = s.targetGain; s.dispersion = s.targetDispersion;
+  s.pole = s.targetPole; s.gain = s.targetGain; s.dispersion = s.targetDispersion; s.dispersionB=s.targetB;
   for (unsigned j = 0; j < 4; ++j) s.pickup[j] = s.targetPickup[j];
   for (unsigned j = 0; j < 2; ++j) s.pickupGain[j] = s.targetPickupGain[j];
   s.width = s.targetWidth; s.clearance = s.contactCoefficients.clearance; s.contact.position = s.clearance;
   s.contact.random = s.noise ^ 0xa511e9b3u;
   s.outputPeak=.5f*voices[osc].velocity;
   s.bow.random=(s.noise ^ (0x9e3779b9u+osc*0x85ebca6bu))|1u;
-  memset(delayRings[osc],0,(ringMask(osc)+1)*sizeof(float));
+  if(!again)memset(delayRings[osc],0,(ringMask(osc)+1)*sizeof(float));
   // Sample owns its attack and spectrum; do not add a synthetic striker ring.
   if(!s.bowed && SampleExciter::buffer().enabled && SampleExciter::buffer().length){
     StringImpact::beginSample(s.samplePulse,SampleExciter::buffer(),voices[osc].velocity,
       .05f+.9f*control(MusicalSpi::ExcitationPosition,osc),kRate/s.cachedFrequency);
   }else if(!s.bowed){
     StringImpact::beginNote(s.impact,s.material,voices[osc].velocity,
-      .05f+.9f*control(MusicalSpi::ExcitationPosition,osc),kRate/s.cachedFrequency,s.targetDelay*s.cachedFrequency/kRate,0);
+      .05f+.9f*control(MusicalSpi::ExcitationPosition,osc),kRate/s.cachedFrequency,s.targetDelay*s.cachedFrequency/kRate,
+      unsigned(parameters[MusicalSpi::ExcitationMode]*65535.f+.5f));
     const float texture=control(MusicalSpi::Irregularity,osc);
     s.impact.pulses[0].amplitude*=1+.2f*texture*(2*StringImpact::random(s.noise)-1);
   }
@@ -424,13 +554,16 @@ void startString(unsigned osc) {
 }
 // The string keeps its own physics after the key lifts; the level follows the
 // release envelope from wherever the attack had reached.
+float extendedRelease(float x){
+  return MusicalSpi::releaseSeconds(x)*expf(1.61f*MusicalSpi::ringStretch(x));
+}
 void releaseString(unsigned osc) {
   if (osc >= PhysicalModel::kObjects) return;
   objects[osc].released = true;StringImpact::releaseSample(objects[osc].samplePulse,SampleExciter::buffer());PhysicalModulation::off(osc);
   readTouch(objects[osc].control,osc);
   auto& v=voices[osc];
   v.releaseFrames=unsigned(std::round(kRate*
-      std::max(MusicalSpi::releaseSeconds(control(MusicalSpi::ReleaseTime,osc)),PhysicalModulation::any()?PhysicalModulation::config().release:0.f)));
+      std::max(extendedRelease(control(MusicalSpi::ReleaseTime,osc)),PhysicalModulation::any()?PhysicalModulation::config().release:0.f)));
   v.held=false;v.since=workspace.clock;v.releaseFrom=v.envelope;v.releaseTerm=1;
   v.releaseStep=v.releaseFrames?std::exp(-kEnvelopeRate*float(kBlock)/float(v.releaseFrames)):0.f;
 }
@@ -488,12 +621,17 @@ HB_PHYSICAL_HOT __attribute__((noinline)) void injectWave(float* ring,unsigned w
   ring[p]+=f-a.fraction*f;ring[(p-1)&mask]+=a.fraction*f;
   ring[q]-=f-b.fraction*f;ring[(q-1)&mask]-=b.fraction*f;
 }
+inline float sense(float x,float& low,float& fast,unsigned model){
+  low+=.076f*(x-low);
+  if(model==1)return .25f*x+1.65f*(x-low);
+  fast+=.33f*(x-fast);
+  const float v=16*(fast-1.25f*low)+.32f;
+  return .14f*x+.26f*(v/(1+std::abs(v))-.32f/1.32f);
+}
 using Exciter=EngineMemory::PhysicalExciter;
-template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __attribute__((always_inline)) inline float renderKernel(float* buffer, unsigned osc, bool movingPickup, bool movingDelay) {
-  // Each image compiles only its own exciter: bow images have no sample or
-  // pin path, Strike and Sample images have no friction junction.
+template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) inline float renderKernel(float* buffer, unsigned osc, bool movingPickup, bool movingDelay) {
   constexpr bool bowImage=exciter==Exciter::CleanBow||exciter==Exciter::NaturalBow;
-  static_assert(!(bowImage&&prepared),"bow images have no pin");
+  const bool driven=(objects[osc].drive>0||objects[osc].targetDrive>0);
   // render() validates the index before any kernel wrapper is called.
   // Tell the optimizer that the array cannot alias later workspace fields.
   if (osc >= PhysicalModel::kObjects) __builtin_unreachable();
@@ -503,12 +641,15 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
   const float blockDelay=s.delay+(effectiveDelay-s.delay)*blend;
   const float blockPole=s.pole+(s.targetPole-s.pole)*blend;
   const float blockGain=s.gain+(s.targetGain-s.gain)*blend;
+  const float blockB=s.dispersionB+(s.targetB-s.dispersionB)*blend;
   const float blockDispersion=s.dispersion+(s.targetDispersion-s.dispersion)*blend;
   const float blockBowForce=s.bowForce+(s.targetBowForce-s.bowForce)*blend;
-  const float blockBowSpeed=s.bowSpeed+(std::clamp(s.targetBowSpeed+s.wander*6,0.f,1.f)-s.bowSpeed)*blend;
+  const float blockBowSpeed=s.bowSpeed+(std::clamp(s.targetBowSpeed+(s.tool==StringTools::Plectrum?s.wanderTarget:s.wander)*6,0.f,1.f)-s.bowSpeed)*blend;
   // Released tails still render the string and contacts. Stop computing
   // friction once the fading bow force is below the audible range.
-  const bool activeBow=bowImage && (std::max(s.bowForce,blockBowForce)>1e-6f || std::abs(s.bow.force)>1e-7f);
+  // The pick only acts once. After the slip even the room checks can stop.
+  const bool spent=exciter==Exciter::NaturalBow && StringTools::spent(s.tool,s.bow);
+  const bool activeBow=bowImage && !spent && (std::max(s.bowForce,blockBowForce)>1e-6f || std::abs(s.bow.force)>1e-7f);
   if(!activeBow){s.bowForce=0;s.bow.force=0;}
   const float blockWidth=s.width+(s.targetWidth-s.width)*blend;
   const float blockDrive=s.drive+(s.targetDrive-s.drive)*blend;
@@ -544,7 +685,14 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
   // otherwise alias it.
   const bool naturalBow=exciter==Exciter::NaturalBow&&activeBow;
   NaturalBow::State natural=NaturalBow::load(s.bow);
-  const NaturalBow::Block naturalBlock=naturalBow ? NaturalBow::prepare(natural,s.bowForce,blockBowForce,s.bowSpeed,blockBowSpeed,control(MusicalSpi::Irregularity,osc),s.cachedFrequency) : NaturalBow::Block{};
+  const bool toolActive=(naturalBow && s.tool!=StringTools::Friction);
+  const bool sustained=(toolActive && s.tool>=StringTools::Tremolo);
+  StringTools::Sustained source;
+  if(naturalBow && sustained)source.prepare(s.tool,s.motion,s.bow.random,s.tool==StringTools::Tremolo?s.targetBowForce:blockBowForce,
+    blockBowSpeed,s.cachedFrequency,blockDelay,voices[osc].velocity);
+  StringTools::Contact tool;
+  if(toolActive&&!sustained)tool.prepare(s.tool,s.bow,blockBowForce,s.targetBowForce,blockBowSpeed);
+  const NaturalBow::Block naturalBlock=naturalBow && !toolActive ? NaturalBow::prepare(natural,s.bowForce,blockBowForce,s.bowSpeed,blockBowSpeed,control(MusicalSpi::Irregularity,osc),s.cachedFrequency) : NaturalBow::Block{};
   float naturalVb=naturalBlock.vb,naturalRho=naturalBlock.rho,naturalRoom=0,naturalForce=s.bow.force;
   Injection injections[3]={{blockDelay,s.impact.pulses[0].front,s.impact.pulses[0].back},
                           {blockDelay,s.impact.pulses[1].front,s.impact.pulses[1].back},
@@ -582,7 +730,8 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
   s.panStart = .5f + (voices[osc].pan - .5f) * s.width;
   s.panEnd = .5f + (voices[osc].pan - .5f) * blockWidth;
   float width = s.width, widthStep = (blockWidth - s.width) / kBlock;
-  float pole = s.pole, gain = s.gain, dispersion = s.dispersion;
+  float pole = s.pole, gain = s.gain, dispersion = s.dispersion, dispersionB=s.dispersionB;
+  const float stepB=(blockB-s.dispersionB)/kBlock;
   const float poleStep = (blockPole - s.pole) / kBlock;
   const float gainStep = (blockGain - s.gain) / kBlock;
   const float dispersionStep = (blockDispersion - s.dispersion) / kBlock;
@@ -601,57 +750,156 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
   float drive=s.drive,driveStep=(blockDrive-s.drive)/kBlock;
   float bridge = s.bridge, z0 = s.allpass[0], z1 = s.allpass[1];
 
-  const float requestedPreparation=s.bowed?0.f:control(MusicalSpi::Preparation,osc);
-  const float targetPreparation=s.preparation+(requestedPreparation-s.preparation)*blend;
-  const float pinPosition=.05f+.9f*control(MusicalSpi::PreparationPosition,osc);
-  const unsigned pinFront=std::max(1u,unsigned(std::round((1-pinPosition)*blockDelay*.5f)));
-  const unsigned pinBack=std::max(1u,unsigned(std::round((1+pinPosition)*blockDelay*.5f)));
-  float preparation=s.preparation,preparationStep=(targetPreparation-s.preparation)/kBlock;
+  const auto* modes=PhysicalModulation::workspace().settings;
+  const auto movement=[&](unsigned offset){
+    const unsigned row=PhysicalModulation::kDetailRow+offset;
+    return PhysicalModulation::used(row)?PhysicalModulation::sum(row,~0u,s.control):0.f;
+  };
+  const int material=modes[PhysicalPitch::kSurface];
+  const float targetSurface=std::clamp(.01f*(material>100?100-material:material)+movement(3),-1.f,1.f);
+  float surface=s.surface, felt=s.felt;
+  const float surfaceStep=(targetSurface-surface)/kBlock;
+  const bool nonlinear=surface!=0||targetSurface!=0;
+  float touch=s.preparation;
+  const auto ext=[&](unsigned index){
+    return std::clamp(modes[PhysicalPitch::extension(index)]*(1.f/65535)+
+        movement(PhysicalPitch::kDetailCount+index),0.f,1.f);
+  };
+  const unsigned node=modes[PhysicalPitch::kTouchNode];
+  // Contact strength and harmonic position are separate modulation lanes.
+  // Touch nodes 0-6 are the fixed fractions of sounds saved before Position.
+  const float harmonic=std::clamp((node<7?float(2+node):
+      2.f+modes[PhysicalPitch::extension(PhysicalPitch::Sweep)]*(6.f/65535))+
+      6.f*movement(PhysicalPitch::kDetailCount+PhysicalPitch::Sweep),2.f,8.f);
+  const float targetTouch=control(MusicalSpi::Preparation,osc);
+  const float touchStep=(targetTouch-touch)/kBlock;
+  const bool touching=touch>0||targetTouch>0;
+  const float forceScale=std::min(.16f,12.f/s.cachedFrequency);
+  const unsigned gap=std::max(1u,unsigned(.5f+kRate/(s.cachedFrequency*harmonic)));
+  const unsigned pinFront=unsigned(std::max(1.f,.5f+.5f*(blockDelay-float(gap))));
+  const unsigned pinBack=pinFront+gap;
 
-  // Extend only the upper quarter of Drive. Transfers use the same inner-loop
-  // operations; thresholds/cubic coefficient are derived once per block.
+  // Both waves meet at a passive two-port. Fade in the return so a newly
+  // assigned partner never adds a second full-level attack.
+  const unsigned interval=modes[PhysicalPitch::kPartner];
+  const float targetAM=interval?20*ext(PhysicalPitch::PairAM):0;
+  const float targetFeed=interval?ext(PhysicalPitch::PairFeed):0;
+  float feed=s.pairFeed,am=s.pairAM;
+  const float amStep=(targetAM-am)/kBlock,feedStep=(targetFeed-feed)/kBlock;
+  const bool feeding=feed>0||targetFeed>0;
+  const float ringTime=interval?ext(PhysicalPitch::PairRing):.5f;
+  // The centre retains the original loss. The longest setting stays passive.
+  const float pairGain=ringTime<.5f?.997f-.27f*(1-2*ringTime)*(1-2*ringTime):
+      .997f+.0028f*(2*ringTime-1);
+  const float targetCoupling=interval?control(MusicalSpi::PreparationPosition,osc):0;
+  float coupling=s.coupling,other=s.pairLoss;
+  const bool coupled=feeding||coupling>0||targetCoupling>0;
+  const float couplingStep=(targetCoupling-coupling)/kBlock;
+  float balance=s.balance;
+  const float mixTarget=std::clamp(.01f*modes[PhysicalPitch::kPartnerMix]+movement(1),0.f,1.f);
+  const float mixStep=(mixTarget-balance)/kBlock;
+  const float tone=std::clamp(.01f*modes[PhysicalPitch::kPartnerTone]+movement(2),0.f,1.f);
+  const float response=.35f+tone*(1.f-.4f*tone);
+  const float root=PhysicalPitch::ratio(interval)?float(1+((interval>>4)&15))/float(1+(interval&15)):
+      interval==1?1.004f:interval==2?1.5f:interval==3?2.001f:1.f;
+  const float offset=(int(modes[PhysicalPitch::kPartnerTune])-2400)/1200.f;
+  // Fine pitch adds to the ratio and coarse offset. Both use one delay retune.
+  const float fine=interval?std::clamp(PhysicalPitch::signedWord(modes[PhysicalPitch::extension(PhysicalPitch::PairPitch)])+
+      movement(PhysicalPitch::kDetailCount+PhysicalPitch::PairPitch),-1.f,1.f):0;
+  const float shift=std::clamp(offset+2*movement(0),-2.f,2.f)+fine*(PhysicalPitch::kCents/1200);
+  const float ratio=shift==0?root:root*exp2f(shift);
+  const float period=kRate/(interval&&modes[PhysicalPitch::kPartnerAlone]?std::clamp(
+      kReferenceHz*exp2f(s.noteLog),PhysicalModel::kMinimumHz,PhysicalModel::kMaximumHz):s.cachedFrequency);
+  // Octave-fold only an out-of-range bass partner. The primary retains
+  // the extended ring and the interval stays consonant.
+  float pairDelay=period/ratio;
+  // Keep extreme ratios within the delay line and below Nyquist.
+  while(pairDelay>pairSamples-2.f)pairDelay*=.5f;
+  while(pairDelay<4.f)pairDelay*=2.f;
+  pairDelay=std::max(2.f,pairDelay-(1-response)/response);
+  const PickupTap pairTap(pairDelay),oldTap(s.partnerDelay);
+  const bool movingPair=s.partnerDelay>0&&s.partnerDelay!=pairDelay;
+  float* line=partner[osc];
+  const float point=feeding?.025f+.455f*ext(PhysicalPitch::PairPoint):.25f;
+  const Injection pairInjection(pairDelay,point,1-point);
+  if(feeding&&s.pairValid<pairSamples){
+    // Direct excitation can write ahead of the travelling wave. Silence only
+    // history this note has not written, once when enabling that input.
+    for(unsigned j=s.pairValid;j<pairSamples;++j)line[(s.write-1-j)&(pairSamples-1)]=0;
+    s.pairValid=pairSamples;
+  }
+
+  // Follow the existing note gate, including the sustain pedal. A slow power
+  // estimate limits positive feedback. Never generate a signal from silence.
+  if(s.ageBlocks<56)++s.ageBlocks;
+  const float regen=s.released||s.ageBlocks<42?0:ext(PhysicalPitch::Regeneration);
+  const float goal=.085f*regen*regen;
+  const float gainTarget=1+std::clamp((16.f*regen/s.cachedFrequency)*
+      ((goal-s.power)/(goal+.001f)),-.006f,.045f);
+  const float freezeTarget=s.ageBlocks<56?0:std::clamp(10*regen-9,0.f,1.f);
+  const float freezeEnd=s.freeze+std::clamp(freezeTarget-s.freeze,-.125f,.125f);
+  const bool holding=freezeEnd>0||s.freeze>0;
+  const ReadTap loop(std::clamp(period,3.f,float(mask-2)));
+  float hold=s.freeze,restore=s.returnGain,blockPower=0;
+  const float holdStep=(freezeEnd-hold)/kBlock,restoreStep=(gainTarget-restore)/kBlock;
+
+  const unsigned sensor=modes[PhysicalPitch::kPickup];
+  const PickupTap coilLeft(blockPickup[0]*.8f),coilRight(blockPickup[2]*.8f);
+  const PickupTap coilBack(blockPickup[1]+blockPickup[0]*.2f),coilRightBack(blockPickup[3]+blockPickup[2]*.2f);
+  // Threshold follows the incoming wave range for each contact.
   float driveEdge={},foldLimit={},warmLimit={},driveCubic={};
-  if constexpr(driven){
-    if(blockDrive!=s.transferWet){
-      const float scale=1-.2f*std::clamp((blockDrive-.5625f)/.4375f,0.f,1.f);
-      const float values[]={.25f*scale,.75f*scale,.375f*scale,(64.f/27.f)/(scale*scale)};
-      memcpy(s.transfer,values,sizeof(values));
-      s.transferWet=blockDrive;
-    }
-    driveEdge=s.transfer[0];foldLimit=s.transfer[1];warmLimit=s.transfer[2];driveCubic=s.transfer[3];
+  if(driven){
+    const float scale=s.tool==StringTools::Brush?.035f:s.naturalBow?.08f:s.bowed?.8f:1.f;
+    driveEdge=scale*(.6f-.48f*s.driveAmount);
+    foldLimit=3*driveEdge;warmLimit=1.5f*driveEdge;driveCubic=(4.f/27)/(driveEdge*driveEdge);
   }
   const bool changingCharacter=s.driveCharacter!=s.targetDriveCharacter;
   const float bound = 4.f;
-  float peak = 0;
+  uint32_t peakBits=0;
   const bool sampling=exciter==Exciter::Sample&&s.samplePulse.length!=0;
   Injection sampleInjection(blockDelay,s.samplePulse.front,s.samplePulse.back);
   if(sampling){s.sampleReader.prepare(SampleExciter::buffer(),s.samplePulse.sampleIndex,s.samplePulse.looping,s.samplePulse.exitAfterWrap);++s.sampleBlocks;}
-  const bool movingPin=preparationStep!=0;
-  const float steadyPinClearance=.22f-.215f*preparation;
-  const float steadyPinGain=.5f*preparation;
   const bool movingDrive=driveStep!=0;
   const float nextDirect=directControl(osc);
   float directGain=s.directMix*3.5f*voices[osc].lastAmp*previousNormalization*s.modGain*fade;
   const float directEnd=nextDirect*3.5f*voices[osc].amp*normalization*modGainNext*s.tailFade;
   const float directStep=(directEnd-directGain)/kBlock;
+  // No other reader needs intermediate tap positions. Keep the running
+  // values local so ring writes cannot force them back to voice memory.
+  unsigned write=s.write;
+  float delay=s.delay;
+  float positions[4]={s.pickup[0],s.pickup[1],s.pickup[2],s.pickup[3]};
   for (unsigned i = 0; i < kBlock; ++i) {
     // Rebuilding moving cubic taps dominates dense texture/bend load. Hold
     // their coefficients for eight audio samples (5.5 kHz), retaining the full
     // delay trajectory and exact coefficients whenever the pitch is stationary.
     const bool refreshTaps=!workspace.denseSamples||(i&7)==0;
-    if (movingDelay) { s.delay += dl; if(refreshTaps)feedback = ReadTap(s.delay); }
+    if (movingDelay) { delay += dl; if(refreshTaps)feedback = ReadTap(delay); }
     if (pickupMode == 1 || (pickupMode == 2 && movingPickup)) {
-      s.pickup[0] += dp0; s.pickup[1] += dp1; s.pickup[2] += dp2; s.pickup[3] += dp3;
-      if(refreshTaps){front = PickupTap(s.pickup[0]); back = PickupTap(s.pickup[1]); rightFront = PickupTap(s.pickup[2]); rightBack = PickupTap(s.pickup[3]);}
+      positions[0] += dp0; positions[1] += dp1; positions[2] += dp2; positions[3] += dp3;
+      if(refreshTaps){front = PickupTap(positions[0]); back = PickupTap(positions[1]); rightFront = PickupTap(positions[2]); rightBack = PickupTap(positions[3]);}
     }
-    const float incoming = feedback.read(ring, s.write,mask);
+    const float incoming = feedback.read(ring, write,mask);
     bridge = incoming + pole*(bridge - incoming);
     const float stage0 = dispersion*bridge + z0;
     z0 = bridge - dispersion*stage0;
-    const float stage1 = dispersion*stage0 + z1;
-    z1 = stage0 - dispersion*stage1;
+    const float stage1 = dispersionB*stage0 + z1;
+    z1 = stage0 - dispersionB*stage1;
     float wave = gain*stage1;
-    if (contact.mode && contact.mode < 4) {
+    if(nonlinear){
+      surface+=surfaceStep;
+      // A one-sided yielding bridge adds buzz. Felt damps low-amplitude
+      // motion most strongly. Both updates are passive at full travel.
+      if(surface>0){
+        const float gap=.16f*(1-surface)*(1-surface);
+        wave-=1.5f*surface*std::max(0.f,wave-gap);
+      }else{
+        felt+=.22f*(wave-felt);
+        const float damping=-surface*std::max(.06f,1.f-6.f*fabsf(wave));
+        wave+=damping*(.95f*felt-wave);
+      }
+    }
+    if (contact.mode == 1 || contact.mode == 3) {
       contact.clearance += clearanceStep;
       const auto before=s.contact.collisions;
       wave = StringContact::step<false,false>(s.contact, contact, preparedContact, wave);
@@ -661,33 +909,47 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
         refreshInjections();
       }
     }
-    if constexpr(prepared) {
-      // Collocated passive pin: reflect differential motion at the selected
-      // point. Common motion is unchanged; the two-cell squared energy cannot
-      // grow. Integer taps avoid an extra interpolated read/write per sample.
-      const unsigned p=(s.write-pinFront)&mask,q=(s.write-pinBack)&mask;
-      const float local=ring[p]-ring[q];
-      const float clearance=movingPin?.22f-.215f*preparation:steadyPinClearance;
-      const float magnitude=local<0?-local:local;
-      if(magnitude>clearance) {
-        const float reflected=clearance-std::min(magnitude-clearance,clearance);
-        const float altered=local<0?-reflected:reflected;
-        const float force=(movingPin?.5f*preparation:steadyPinGain)*(altered-local);
-        ring[p]+=force;ring[q]-=force;++s.pinHits;
-      }
-      if(movingPin)preparation+=preparationStep;
+    if(touching){
+      // Equal and opposite forces remove differential motion at the node.
+      const unsigned p=(write-pinFront)&mask,q=(write-pinBack)&mask;
+      const float force=(ring[p]-ring[q])*touch*forceScale;
+      ring[p]-=force;ring[q]+=force;touch+=touchStep;
     }
-    if constexpr(driven) {
+    if(coupled){
+      // A new or re-enabled string sees silence in unwritten history.
+      // Avoid clearing 8 KiB on a note or an envelope crossing zero.
+      const unsigned valid=s.pairValid+i;
+      float v=valid>pairTap.delay?pairTap.read(line,write,(pairSamples-1)):0.f;
+      if(movingPair&&valid>oldTap.delay)v+=(oldTap.read(line,write,(pairSamples-1))-v)*(1-float(i+1)/kBlock);
+      other+=response*(v-other);
+      const float cross=.2f*coupling;
+      // The squared norm stays <= 1 throughout the 0..0.2 range.
+      const float keep=1-cross*cross*(.5f+.14f*cross*cross);
+      line[write&(pairSamples-1)]=pairGain*(keep*other+cross*wave);
+      wave=keep*wave-cross*other;
+      coupling+=couplingStep;
+    }
+    if(driven) {
       // All three shapes are bounded and never increase absolute loop energy.
-      float saturated=saturateWave(wave,s.targetDriveCharacter,driveEdge,foldLimit,warmLimit,driveCubic);
+      float saturated=saturateWave(wave,s.targetDriveCharacter%3,driveEdge,foldLimit,warmLimit,driveCubic);
       if(changingCharacter) {
-        const float old=saturateWave(wave,s.driveCharacter,driveEdge,foldLimit,warmLimit,driveCubic);
+        const float old=saturateWave(wave,s.driveCharacter%3,driveEdge,foldLimit,warmLimit,driveCubic);
         saturated=old+(float(i+1)/kBlock)*(saturated-old);
       }
       wave+=drive*(saturated-wave);if(movingDrive)drive+=driveStep;
     }
+    if(regen>0||restoreStep!=0){
+      blockPower+=wave*wave;
+      restore+=restoreStep;
+      wave*=restore;
+    }
+    if(holding){
+      // At full travel recirculate one pitched period in the existing ring.
+      hold+=holdStep;
+      wave+=hold*(loop.read(ring,write,mask)-wave);
+    }
     if (wave > bound || wave < -bound) { wave = std::clamp(wave, -bound, bound); ++s.bounds; }
-    ring[s.write] = wave;
+    ring[write] = wave;
     if(i==dropSample) {
       const float variation=(2*StringImpact::random(s.contact.random)-1)*.08f*s.timingRandomness;
       // Related hits lose energy, with bounded replenishment for sustained play.
@@ -696,23 +958,32 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
       refreshInjections();
       ++s.contact.collisions;
     }
-    const auto inject=[&](float force,const Injection& injection){injectWave(ring,s.write,force,injection,impactBudget,mask);};
+    float partnerForce=0;
+    const auto inject=[&](float force,const Injection& injection){
+      partnerForce+=force;
+      injectWave(ring,write,force*(1-hold),injection,impactBudget,mask);
+    };
     if constexpr(bowImage) if(activeBow) {
       // Collocated discrete contact: read and write the same lattice points.
       // Interpolating feedback here adds phase and pulls high-note tuning.
-      const unsigned p=(s.write-bowFront)&mask;
-      const unsigned q=(s.write-bowBack)&mask;
+      const unsigned p=(write-bowFront)&mask;
+      const unsigned q=(write-bowBack)&mask;
       if constexpr(exciter==Exciter::NaturalBow) {
         // Stick-slip junction every sample; safety room and rosin noise every fourth.
         if((i&3)==0) {
           naturalRoom=std::max(0.f,NaturalBow::kRoomLimit-std::max(std::abs(ring[p]),std::abs(ring[q])));
           if(naturalBlock.rough)NaturalBow::noise(natural);
         }
-        naturalVb+=naturalBlock.vbStep;naturalRho+=naturalBlock.rhoStep;
         const float history=ring[p]-ring[q];
-        naturalForce=naturalBlock.rough ? NaturalBow::step<true>(natural,history,naturalVb,naturalRho,naturalBlock,naturalRoom)
+        if(sustained)naturalForce=source.step(s.tool,s.motion,i,history,naturalRoom);
+        else if(toolActive)naturalForce=tool.step(s.tool,history,naturalRoom);
+        else {
+          naturalVb+=naturalBlock.vbStep;naturalRho+=naturalBlock.rhoStep;
+          naturalForce=naturalBlock.rough ? NaturalBow::step<true>(natural,history,naturalVb,naturalRho,naturalBlock,naturalRoom)
                                         : NaturalBow::step<false>(natural,history,naturalVb,naturalRho,naturalBlock,naturalRoom);
-        const float force=naturalForce;ring[p]+=force;ring[q]-=force;
+        }
+        partnerForce=naturalForce;
+        const float force=naturalForce*(1-hold);ring[p]+=force;ring[q]-=force;
       } else {
         // Clean bow: quarter-rate friction, interpolated force; full-rate string feedback.
         s.bowForce+=bowForceStep; s.bowSpeed+=bowSpeedStep;
@@ -723,43 +994,98 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
           bowDelta=(force-bowSample)*(bowStride==16?.0625f:bowStride==8?.125f:.25f);
         }
         bowSample+=bowDelta;
-        ring[p]+=bowSample;ring[q]-=bowSample;
+        partnerForce=bowSample;
+        const float force=bowSample*(1-hold);ring[p]+=force;ring[q]-=force;
       }
     }
     float sampleDirect=0;
     if(sampling){const float force=impactPulse(s.samplePulse,&s.sampleReader);sampleDirect=s.samplePulse.direct;inject(force,sampleInjection);directGain+=directStep;}
-    float ringing=s.impact.tail ? StringImpact::ring(s.impact) : 0;
-    for(unsigned j=0;j<2;++j) {
-      auto& pulse=s.impact.pulses[j];if(!pulse.length)continue;
-      float force=impactPulse(pulse);if(pulse.shape==4)sampleDirect+=pulse.direct;
-      if(pulse.front==s.impact.front && pulse.back==s.impact.back) { force+=ringing; ringing=0; }
-      inject(force,injections[j]);
+    {
+      float ringing=s.impact.tail ? StringImpact::ring(s.impact) : 0;
+      for(unsigned j=0;j<2;++j) {
+        auto& pulse=s.impact.pulses[j];if(!pulse.length)continue;
+        float force=impactPulse(pulse);if(pulse.shape==4)sampleDirect+=pulse.direct;
+        if(pulse.front==s.impact.front && pulse.back==s.impact.back) { force+=ringing; ringing=0; }
+        inject(force,injections[j]);
+      }
+      if(ringing!=0) inject(ringing,injections[2]);
     }
-    if(ringing!=0) inject(ringing,injections[2]);
-    float left = (front.read(ring, s.write,mask) - back.read(ring, s.write,mask))*amplitude;
-    float right = (rightFront.read(ring, s.write,mask) - rightBack.read(ring, s.write,mask))*rightAmplitude;
+    if(feeding){
+      feed+=feedStep;
+      if(partnerForce!=0)injectWave(line,write,partnerForce*feed,pairInjection,impactBudget,pairSamples-1);
+    }
+    float left = (front.read(ring, write,mask) - back.read(ring, write,mask))*amplitude;
+    float right = (rightFront.read(ring, write,mask) - rightBack.read(ring, write,mask))*rightAmplitude;
     if(sampling){const float direct=sampleDirect*directGain;left+=direct;right+=direct;}
+    if(sensor==2){
+      // Opposed coils. Each original pickup and its offset coil move together.
+      left-=.75f*amplitude*(coilLeft.read(ring,write,mask)-coilBack.read(ring,write,mask));
+      right-=.75f*rightAmplitude*(coilRight.read(ring,write,mask)-coilRightBack.read(ring,write,mask));
+    }
+    if(coupled){
+      balance+=mixStep;
+      const float companion=other*std::min(1.f,5*coupling+feed)*std::min(1.f,2*balance);
+      const float direct=std::min(1.f,2-2*balance);
+      left=left*direct+companion*amplitude;
+      right=right*direct+companion*rightAmplitude;
+    }
+    if(sensor && sensor!=2){
+      left=sense(left,s.sensorLow[0],s.sensorFast[0],sensor);
+      right=sense(right,s.sensorLow[1],s.sensorFast[1],sensor);
+    }
+    if(coupled&&(targetAM>0||amStep!=0)){
+      am+=amStep;
+      const float factor=1+std::clamp(other*am,-1.f,1.f);
+      left*=factor;right*=factor;
+    }
     const float middle = .5f*(left + right);
     const float value = (std::clamp(middle + width*(left - middle),-8.f,8.f));
     const float rightValue = (std::clamp(middle + width*(right - middle),-8.f,8.f));
     rightOutput[i] = rightValue;
-    buffer[i] += value; peak = std::max(peak, std::max(value < 0 ? -value : value, rightValue < 0 ? -rightValue : rightValue));
-    s.write = (s.write + 1) & mask;
-    amplitude += ampStep; rightAmplitude += rightAmpStep; width += widthStep; pole += poleStep; gain += gainStep; dispersion += dispersionStep;
+    buffer[i] = value;
+    peakBits=std::max(peakBits,std::max(PickupDrive::magnitude(value),PickupDrive::magnitude(rightValue)));
+    write = (write + 1) & mask;
+    amplitude += ampStep; rightAmplitude += rightAmpStep; width += widthStep; pole += poleStep; gain += gainStep; dispersion += dispersionStep; dispersionB+=stepB;
   }
+  if(touching)s.pinHits+=kBlock;
+  s.surface=targetSurface;s.felt=targetSurface<0?felt:0;s.balance=mixTarget;
+  s.returnGain=gainTarget;s.freeze=freezeEnd;
+  s.power+=.12f*(blockPower/kBlock-s.power);
+  s.pairAM=targetAM;s.pairFeed=targetFeed;
+  const bool pairOn=targetCoupling>0||targetFeed>0;
+  s.pairLoss=pairOn?other:0;s.coupling=targetCoupling;s.partnerDelay=pairDelay;
+  s.pairValid=pairOn?std::min(pairSamples,s.pairValid+unsigned(kBlock)):0;
+  s.write=write;
   s.bridge = bridge; s.allpass[0] = z0; s.allpass[1] = z1;
   if constexpr(exciter==Exciter::NaturalBow) if(naturalBow) {
     natural.last=naturalForce;
-    NaturalBow::store(s.bow,natural);
+    if(sustained){s.bow.force=naturalForce;s.bow.random=source.seed;}
+    else if(toolActive)tool.store(s.bow,naturalForce);
+    else NaturalBow::store(s.bow,natural);
     s.bowForce=blockBowForce;
     s.bowSpeed=blockBowSpeed;
   }
-  s.delay = blockDelay; s.pole = blockPole; s.gain = blockGain; s.dispersion = blockDispersion;
+  // A large pitch jump can scan dozens of history cells per sample.
+  // Band-limit that sweep, returning to full bandwidth on the next block.
+  if (fabsf(dl)>1.f || s.sweepRate<1) {
+    const float rate=std::max(.04f,1.f/std::max(1.f,fabsf(dl)));
+    float a=std::min(rate,s.sweepRate);
+    const float step=(rate-a)/kBlock;
+    s.sweepRate=rate;
+    for (unsigned i=0;i<kBlock;i++) {
+      buffer[i]=s.sweep[0]+=a*(buffer[i]-s.sweep[0]);
+      rightOutput[i]=s.sweep[1]+=a*(rightOutput[i]-s.sweep[1]);
+      a+=step;
+    }
+  }
+  s.sweep[0]=buffer[kBlock-1];s.sweep[1]=rightOutput[kBlock-1];
+  s.delay = blockDelay; s.pole = blockPole; s.gain = blockGain; s.dispersion = blockDispersion; s.dispersionB=blockB;
   for (unsigned j = 0; j < 4; ++j) s.pickup[j] = blockPickup[j];
   for (unsigned j = 0; j < 2; ++j) s.pickupGain[j] = blockPickupGain[j];
-  s.width = blockWidth; s.clearance = endClearance;s.drive=blockDrive;s.driveCharacter=s.targetDriveCharacter;s.preparation=targetPreparation;s.driveLevel=driveLevelNext;
+  s.width = blockWidth; s.clearance = endClearance;s.drive=blockDrive;s.driveCharacter=s.targetDriveCharacter;s.preparation=targetTouch;s.driveLevel=driveLevelNext;
   s.directMix=nextDirect;s.modGain=modGainNext;if(s.rampBlocks>1)--s.rampBlocks;
-  s.outputPeak=(peak)/std::min(normalization,previousNormalization);
+  float peak;memcpy(&peak,&peakBits,sizeof(peak));
+  s.outputPeak=peak/std::min(normalization,previousNormalization);
   voices[osc].lastAmp = voices[osc].amp;
   // The string's own peak, before shared headroom attenuation, decides when
   // it has fallen silent: a loud chord cannot prematurely erase a quiet tail.
@@ -770,13 +1096,14 @@ template<unsigned pickupMode, bool driven, bool prepared, Exciter exciter> __att
 // Inline the arithmetic body into each wrapper, but never inline a wrapper
 // into the common hook: that duplicates a kernel outside the reusable slot.
 #define HB_PHYSICAL_KERNEL(NAME,EXCITER,SECTION) \
-  template<bool driven, bool prepared> HB_PHYSICAL_IMAGE(SECTION) __attribute__((noinline)) float NAME(float* buffer, unsigned osc, bool movingPickup, bool movingDelay) { \
-    return renderKernel<2,driven,prepared,Exciter::EXCITER>(buffer,osc,movingPickup,movingDelay); }
+  HB_PHYSICAL_IMAGE(SECTION) __attribute__((noinline)) float NAME(float* buffer, unsigned osc, bool movingPickup, bool movingDelay) { \
+    return renderKernel<2,Exciter::EXCITER>(buffer,osc,movingPickup,movingDelay); }
 HB_PHYSICAL_KERNEL(renderStrike,Strike,".hb_physical_strike")
 HB_PHYSICAL_KERNEL(renderSample,Sample,".hb_physical_sample")
 HB_PHYSICAL_KERNEL(renderCleanBow,CleanBow,".hb_physical_clean")
 HB_PHYSICAL_KERNEL(renderNaturalBow,NaturalBow,".hb_physical_natural")
 #undef HB_PHYSICAL_KERNEL
+
 // Mod Spring for this note, then Pitch. A Pressure spring is the note's own;
 // a motion spring is the rack's, shared by every note.
 __attribute__((noinline)) void updatePitchGesture(unsigned osc){
@@ -792,10 +1119,16 @@ HB_PHYSICAL_HOT float renderString(float* buffer, unsigned osc) {
   auto& s = objects[osc];const unsigned mask=ringMask(osc);
   float* const pickup=workspace.pickup[osc<coreSplit?0:1];
   if(s.retiring){memset(buffer,0,kBlock*sizeof(float));memset(pickup,0,kBlock*sizeof(float));return std::max(std::abs(s.lastMixed[0]),std::abs(s.lastMixed[1]));}
-  if((s.shedding||workspace.exciterFade)&&s.tailFade==0){memset(pickup,0,kBlock*sizeof(float));s.outputPeak=0;return 0;}
+  if((s.shedding||workspace.exciterFade)&&s.tailFade==0){
+    memset(buffer,0,kBlock*sizeof(float));memset(pickup,0,kBlock*sizeof(float));
+    s.outputPeak=0;return 0;
+  }
   if(s.released)++s.releaseBlocks;
-  PressureStep::follow(s.pressure,s.pressureTarget*(1.f/65535),kPressureStep);
+  s.unstarted=false;
+  PressureStep::follow(s.pressure,s.pressureTarget*(1.f/65535),PressureStep::soundStep);
+  const float previousKey=s.control.value[Modulation::KeyTracking];
   readTouch(s.control,osc);
+  if(previousKey!=s.control.value[Modulation::KeyTracking])s.cachedRevision=revision-1;
   const unsigned qualityInterval=std::max(workspace.denseControls?2u:1u,workspace.quality.interval(s.released));
   const bool gliding=s.glide.left!=0;
   // About 86 Hz, independent of polyphony quality shedding. Delay targets
@@ -803,16 +1136,17 @@ HB_PHYSICAL_HOT float renderString(float* buffer, unsigned osc) {
   const auto& pitchControls=PhysicalModulation::workspace();
   const bool pitchMoving=pitchControls.pitchRouted(),gestureDue=(pitchMoving||pitchControls.springUsed()||RackInputGain::controls.reads(SynthFx::kSpringSource))&&((controlFrame+osc)&3)==0;
   if(gestureDue)updatePitchGesture(osc);
-  else if(!pitchMoving)s.pitchOffset=pitchControls.pitch*(PhysicalPitch::kCents/1200);
-  const float log = voices[osc].logfreq+s.glide.advance()+s.pitchOffset;
+  else if(!pitchMoving)s.pitchOffset=pitchControls.staticPitch;
+  const float note = voices[osc].logfreq+s.glide.advance();
+  const float log = note+s.pitchOffset;
   const bool edited=s.cachedRevision!=revision||s.released!=s.cachedReleased||voices[osc].velocity!=s.cachedVelocity;
   const bool controlDue=(pitchMoving&&gestureDue)||gliding||qualityInterval==1||edited||((controlFrame+osc)&(qualityInterval-1))==0;
   const float frequency = !controlDue||log == s.cachedRenderLog ? s.cachedFrequency : std::clamp(
       kReferenceHz * exp2f(log), PhysicalModel::kMinimumHz, PhysicalModel::kMaximumHz);
-  if(controlDue)s.cachedRenderLog = log;
+  if(controlDue){s.cachedRenderLog = log;s.noteLog = note;}
   PhysicalModulation::advance(osc,float(kBlock)/kRate,!s.released);
   const auto& source=PhysicalModulation::state(osc);const auto& config=PhysicalModulation::config();
-  const bool physicalMod=(PhysicalModulation::maskLow()&~(1u<<MusicalSpi::OutputLevel))!=0;
+  const bool physicalMod=PhysicalModulation::modulatesTargets();
   const bool immediate=frequency!=s.cachedFrequency||s.cachedRevision!=revision||s.released!=s.cachedReleased||std::abs(s.pressure-s.cachedPressure)>=kPressureImmediate||s.release!=s.cachedRelease||voices[osc].velocity!=s.cachedVelocity;
   const auto& second=PhysicalModulation::secondState(osc);
   const auto& secondConfig=PhysicalModulation::workspace().secondControls;
@@ -848,21 +1182,17 @@ HB_PHYSICAL_HOT float renderString(float* buffer, unsigned osc) {
   }else{s.wanderTarget=0;s.wander*=.9f;if(std::abs(s.wander)<1e-7f)s.wander=0;}
   const bool movingDelay = fabsf(std::clamp(s.targetDelay*(1+(s.bowed?0:s.wander)),4.f,float(mask-3)) - s.delay) > .00001f;
   const bool movingPickup = fabsf(s.targetPickup[0] - s.pickup[0]) > .00001f || fabsf(s.targetPickup[1] - s.pickup[1]) > .00001f || fabsf(s.targetPickup[2] - s.pickup[2]) > .00001f || fabsf(s.targetPickup[3] - s.pickup[3]) > .00001f;
-  const bool driven=s.drive>0 || s.targetDrive>0;
-  const bool prepared=!s.bowed && (s.preparation>0 || control(MusicalSpi::Preparation,osc)>0);
   const bool moving=movingDelay||movingPickup;
   // Call only the resident image. Its exciter matches the patch except while a
   // replacement fades out, when the old image simply omits the new exciter.
-#define HB_RUN(NAME) (prepared ? (driven ? NAME<true,true>(buffer,osc,moving,movingDelay) : NAME<false,true>(buffer,osc,moving,movingDelay)) \
-                               : (driven ? NAME<true,false>(buffer,osc,moving,movingDelay) : NAME<false,false>(buffer,osc,moving,movingDelay)))
-#define HB_RUN_BOW(NAME) (driven ? NAME<true,false>(buffer,osc,moving,movingDelay) : NAME<false,false>(buffer,osc,moving,movingDelay))
+#define HB_RUN(NAME) NAME(buffer,osc,moving,movingDelay)
   const auto image=Exciter(workspace.exciter);
-  if(image==Exciter::NaturalBow) return HB_RUN_BOW(renderNaturalBow);
-  if(image==Exciter::CleanBow) return HB_RUN_BOW(renderCleanBow);
+  if(image==Exciter::NaturalBow) return HB_RUN(renderNaturalBow);
+  if(image==Exciter::CleanBow) return HB_RUN(renderCleanBow);
   if(image==Exciter::Sample) return HB_RUN(renderSample);
   return HB_RUN(renderStrike);
 #undef HB_RUN
-#undef HB_RUN_BOW
+
 }
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
@@ -879,14 +1209,23 @@ bool begin(unsigned split) {
 }
 void end() { deinit(); }
 void effectsBusy(bool busy){if(busyEffects!=busy)++revision;busyEffects=busy;}
-void renderTime(uint32_t us){workspace.previousRenderUs=us;}
+bool renderTime(uint32_t us){workspace.previousRenderUs=us;return workspace.quality.tier!=0;}
 unsigned qualityTier(){return workspace.quality.tier;}
 uint32_t shedTails(){return workspace.shedCount;}
-void beginBlock() {
+unsigned beginBlock() {
   ++controlFrame; // Read-only on both audio cores throughout this render block.
   for(unsigned i=0;i<kObjects;++i)if(objects[i].retiring==2){voices[i].audible=false;objects[i].retiring=0;objects[i].samplePulse.length=0;objects[i].outputPeak=0;}
-  float energy=0; unsigned audible=0,samples=0,osc=0;
-  for(auto& s:objects) { if(!voices[osc].audible)s.outputPeak=0;energy+=s.outputPeak*s.outputPeak;audible+=s.outputPeak>0;samples+=s.samplePulse.length!=0&&voices[osc].audible;++osc; }
+  float energy=0; unsigned activeVoices=0,audible=0,samples=0,osc=0;
+  // Count the slots the workers will visit, including quiet attacks and
+  // tails. The quality and normalization decisions still use output peaks.
+  for(auto& s:objects){
+    const bool active=voices[osc++].audible;
+    activeVoices+=active;
+    if(!active)s.outputPeak=0;
+    energy+=s.outputPeak*s.outputPeak;
+    audible+=s.outputPeak>0;
+    samples+=s.samplePulse.length!=0 && active;
+  }
   denseBow=busyEffects && audible>=7;
   workspace.denseControls=busyEffects&&audible>=6;
   // Long textures add continuous excitation work. Stagger expensive physical
@@ -907,6 +1246,7 @@ void beginBlock() {
   const float target=audible>1 ? 1/std::sqrt(std::max(1.f,energy/.5f)) : 1;
   previousNormalization=normalization;
   normalization+=(target-normalization)*(target<normalization ? .025f : .006f);
+  return activeVoices;
 }
 float normalizationGain() { return normalization; }
 // The exciter the committed patch needs: parameter 21 (discrete, never
@@ -983,16 +1323,22 @@ int bassVoice(){return bassOwner;}
 uint32_t bassTransfers(){return bassLoans;}
 float pitchOffset(unsigned osc){return osc<kObjects?objects[osc].pitchOffset:0;}
 float springValue(unsigned osc){return osc<kObjects?objects[osc].springValue:0;}
-void pressure(unsigned osc, uint16_t value) {
+void pressure(unsigned osc, uint16_t value, bool landing) {
   if (osc >= kObjects) return;
   auto& s = objects[osc]; s.pressureTarget = value;
-  if (s.pressureFresh) { s.pressure = float(value) / 65535; s.pressureFresh = false; }
+  // A later part of the landing skips the step ramp, as its first value does.
+  if (!s.pressureFresh) { if (landing) s.pressure = float(value) / 65535; return; }
+  // A landing that arrives with its note-on, before the first block: the note
+  // starts there instead of ramping to it across that block.
+  if (s.unstarted && value) { s.pressure = float(value) / 65535; s.startOver = true; startString(osc); s.startOver = false; s.pressureTarget = value; return; }
+  s.pressure = float(value) / 65535; s.pressureFresh = !value;  // The zero sent with a note-on is not its landing.
 }
 void releaseVelocity(unsigned osc, uint8_t velocity) { if (osc < kObjects) { objects[osc].release = float(velocity) / 127; objects[osc].pressure = objects[osc].pressureTarget = 0; objects[osc].pressureFresh = false; } }
 
 void modSetting(unsigned id,uint16_t value){
  if(!MusicalSpi::validModSetting(id,value))return;
- PhysicalModulation::setting(id,value);if(!staging)++revision;
+ PhysicalModulation::setting(id,value);
+ if(!staging){++revision;if(id==PhysicalPitch::kPartner)settleControls();}
 }
 void connect(unsigned id,unsigned source,int32_t word){
  if(!MusicalSpi::validPhysicalRoute(id,source,word))return;
@@ -1000,15 +1346,15 @@ void connect(unsigned id,unsigned source,int32_t word){
 }
 void controller(float joystick,float expression){workspace.joystick=joystick;workspace.expression=expression;}
 void motion(float x,float y){if(x!=tilt[0]||y!=tilt[1]){tilt[0]=x;tilt[1]=y;if(PhysicalModulation::workspace().parameterSources&PhysicalModulation::kTilts)++revision;}}
-void parameter(unsigned id, float value) { if (id < MusicalSpi::kPhysicalParameters) { (staging ? staged : parameters)[id] = value; if (!staging) ++revision; } }
+void parameter(unsigned id, float value) { if (id < MusicalSpi::kPhysicalParameters) { (staging ? staged : parameters)[id] = value; if (!staging) { ++revision; settleControls(); } } }
 void resetControls(){
  PhysicalModulation::reset();
  for(unsigned p=0;p<MusicalSpi::kPhysicalParameters;++p)parameters[p]=float(MusicalSpi::kPhysicalDefaults[p])/65535;
- workspace.mono=false;staging=false;++revision;
+ workspace.mono=false;staging=false;++revision;settleControls();
 }
 void beginPreset() { PhysicalModulation::begin(); memcpy(staged, parameters, sizeof(staged)); staging = true; }
 void commitPreset() {
-  if (staging) { PhysicalModulation::commit(); memcpy(parameters, staged, sizeof(parameters)); ++revision; }
+  if (staging) { PhysicalModulation::commit(); memcpy(parameters, staged, sizeof(parameters)); ++revision; settleControls(); }
   staging = false;
 }
 bool presetStaging() { return staging; }
@@ -1049,12 +1395,16 @@ HB_PHYSICAL_PART("output") void mixString(unsigned osc,const float* left,unsigne
   auto& state=objects[osc];
   const float* right=workspace.pickup[core];float* output=workspace.bus[core];
   float next=RackInputGain::controls.unmodulated;
-  if(RackInputGain::controls.used){Modulation::Sources in;readAll(in,osc);next=RackInputGain::controls.gain(in);}
+  if(RackInputGain::controls.used){Modulation::Sources in;readAll(in,osc);next=PhysicalModulation::workspace().inputMask?PhysicalModulation::inputGain(in):RackInputGain::controls.gain(in);}
   const float start=state.panStart,end=state.panEnd;
   float gainL=std::sqrt(1-start)*state.rackInputGain,gainR=std::sqrt(start)*state.rackInputGain;
   const float stepL=(std::sqrt(1-end)*next-gainL)*(1.f/kBlock),stepR=(std::sqrt(end)*next-gainR)*(1.f/kBlock);
   state.rackInputGain=next;
   const bool fading=state.stealFade.active(),replacing=state.replacing;
+  // Only the last two post-fade samples seed a replacement. Keep them
+  // local and calculate the outgoing slope once per block.
+  static_assert(kBlock>=2);
+  float prevL=0,prevR=0,lastL=0,lastR=0;
   for(unsigned i=0;i<unsigned(kBlock);++i){
     float l=gainL*left[i],r=gainR*right[i];
     if(fading){const float g=state.stealFade.gain(i);l*=g;r*=g;}
@@ -1067,11 +1417,12 @@ HB_PHYSICAL_PART("output") void mixString(unsigned osc,const float* left,unsigne
       const float oldL=state.replacementFrom[0]+state.replacementStep[0]*coast,oldR=state.replacementFrom[1]+state.replacementStep[1]*coast;
       l=oldL+blend*(l-oldL);r=oldR+blend*(r-oldR);
     }
-    state.lastStep[0]=l-state.lastMixed[0];state.lastStep[1]=r-state.lastMixed[1];
-    state.lastMixed[0]=l;state.lastMixed[1]=r;
+    prevL=lastL;prevR=lastR;lastL=l;lastR=r;
     output[i]+=l;output[kBlock+i]+=r;
     gainL+=stepL;gainR+=stepR;
   }
+  state.lastStep[0]=lastL-prevL;state.lastStep[1]=lastR-prevR;
+  state.lastMixed[0]=lastL;state.lastMixed[1]=lastR;
   state.stealFade.advance(kBlock);
   state.replacing=false;if(state.retiring)state.retiring=2;
 }
@@ -1094,21 +1445,59 @@ bool audible(unsigned osc){return osc<kObjects&&voices[osc].audible;}
 bool anyAudible(){for(const auto& v:voices)if(v.audible)return true;return false;}
 void silence(){for(auto& v:voices){v.audible=v.held=false;v.amp=v.lastAmp=v.envelope=0;}}
 Voice voice(unsigned osc){const auto& v=voices[osc<kObjects?osc:0];return {v.velocity,v.pitch,v.logfreq,v.amp,v.since,v.releaseFrames,v.held,v.audible};}
+// A captive bead follows the stronger pickup. Radiate each impact into
+// the output, never back into the delay, so it cannot re-excite a quiet note.
+HB_PHYSICAL_HOT __attribute__((noinline)) void rattle(State& s,float* l,float* r){
+  auto& bead=s.contact;
+  const auto& c=s.contactCoefficients;
+  // Track the mass at 11 kHz, but let its short metallic ring run at
+  // sample rate. A block peak makes glancing hits audible without a
+  // velocity floor that would keep rattling after the string dies.
+  const StringContact::Prepared p(c,4.f/kRate);
+  const float mass=s.cachedMass;
+  const float angle=.22f+.39f*(1-mass)+.18f*s.cachedContactHardness;
+  const float decay=.995f-.022f*s.cachedContactDamping;
+  const float a=decay*std::cos(angle),b=decay*std::sin(angle);
+  const float hit=std::min(.42f,s.outputPeak*normalization)*c.strength*(.86f+.68f*mass);
+  float x=bead.impact,y=bead.ringY;
+  for(unsigned i=0;i<kBlock;++i){
+    if((i&3)==0){
+      const float wave=std::max(std::abs(l[i]),std::abs(r[i]));
+      const auto before=bead.collisions;
+      StringContact::step<false,false>(bead,c,p,wave);
+      if(before!=bead.collisions&&!bead.impactCooldown){
+        bead.impactCooldown=unsigned(24+42*mass);
+        x=std::min(.32f,x+hit);
+      }
+    }
+    const float next=a*x-b*y;
+    y=b*x+a*y;x=next;
+    l[i]+=y;r[i]+=y;
+  }
+  bead.impact=x;bead.ringY=y;
+}
 HB_PHYSICAL_HOT void render(unsigned first,unsigned last,unsigned core){
   float* const bus=workspace.bus[core];float* const mono=workspace.left[core];
   memset(bus,0,sizeof(workspace.bus[core]));
   for(unsigned osc=first;osc<last&&osc<kObjects;++osc){
     auto& v=voices[osc];if(!v.audible)continue;
-    memset(mono,0,sizeof(workspace.left[core]));
+    // Every render path writes both scratch channels, including silent fades.
     hold(osc);
     const float peak=renderString(mono,osc);
+    auto& s=objects[osc];
+    if(s.contactCoefficients.mode==2 && !s.retiring)
+      rattle(s,mono,workspace.pickup[core]);
+    const float amount=s.driveCharacter>=6?s.driveAmount:0.f;
+    if(amount>0||s.pickupDrive.mix>0)
+      PickupDrive::process<kBlock>(s.pickupDrive,mono,workspace.pickup[core],s.driveCharacter,amount);
     // A released string that has died away stops here; its last block still mixes.
     if(!v.held&&peak<kSilence){v.audible=false;v.amp=v.lastAmp=v.envelope=0;}
     mixString(osc,mono,core);
   }
 }
 #ifdef HEXBOARD_HOST_TEST
-void renderForTest(unsigned osc){const unsigned core=osc<coreSplit?0:1;memset(workspace.left[core],0,sizeof(workspace.left[core]));hold(osc);renderString(workspace.left[core],osc);}
+float sixthForTest(float x){return sixth(x);}
+void renderForTest(unsigned osc){const unsigned core=osc<coreSplit?0:1;hold(osc);renderString(workspace.left[core],osc);}
 const float* mixForTest(unsigned osc,const float* left){const unsigned core=osc<coreSplit?0:1;memset(workspace.bus[core],0,sizeof(workspace.bus[core]));mixString(osc,left,core);return workspace.bus[core];}
 #endif
 HB_PHYSICAL_PART("output") float* mix(){
@@ -1120,8 +1509,8 @@ HB_PHYSICAL_PART("output") float* mix(){
 uint32_t collisions() { uint32_t count = 0; for (const auto& s : objects) count += s.contact.collisions; return count; }
 uint32_t pinHits(){uint32_t total=0;for(const auto& s:objects)total+=s.pinHits;return total;}
 uint32_t wanderBlocks(){uint32_t total=0;for(const auto& s:objects)total+=s.wanderBlocks;return total;}
-uint32_t memoryBytes() { return delayRings[0] ? (kObjects*kDelaySamples+kBassDelaySamples)*sizeof(float) : 0; }
-unsigned delayAllocations(){return delayPool?1:delayRings[0]?kObjects+1:0;}
+uint32_t memoryBytes() { return delayRings[0] ? (2*kObjects*kDelaySamples+kBassDelaySamples)*sizeof(float) : 0; }
+unsigned delayAllocations(){return delayRings[0]?kObjects+(delayPool?1:kObjects+1):0;}
 uint32_t sampleBlocks() { uint32_t count=0;for(const auto& s:objects)count+=s.sampleBlocks;return count;}
 uint32_t boundedSamples() { uint32_t count = 0; for (const auto& s : objects) count += s.bounds; return count; }
 }

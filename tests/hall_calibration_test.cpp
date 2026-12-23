@@ -41,7 +41,7 @@ int main() {
   assert(summary().valid_keys == 2 && !summary().active);
   assert(setRawPeak(0, 1200)); assert(revision() == beforeRevision+2);
   const auto endpoint = key(0).firm_raw_delta;
-  assert(save()); auto& stored = LittleFS.files[kCalibrationPath]; stored = releaseFile("calibration.bin", stored);
+  assert(save()); LittleFS.files[kCalibrationPath] = releaseFile("calibration.bin");
   clear(); assert(load()); assert(key(0).baseline == positiveBase && key(1).firm_raw_delta == 1100 && key(1).polarity == -1);
   assert(summary().valid_keys == 2); assert(key(0).firm_raw_delta == endpoint);
   auto saved = LittleFS.files[kCalibrationPath];

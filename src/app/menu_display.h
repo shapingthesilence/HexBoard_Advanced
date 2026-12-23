@@ -4,6 +4,16 @@ namespace SketchbookCore { struct RollNote; }
 namespace MenuDisplay {
 constexpr unsigned kRows=12,kRowHeight=10,kVisibleOptions=10,kFooter=11;
 constexpr unsigned lineY(unsigned line){return line?12+(line-1)*kRowHeight:0;}
+// The status icons own the right of the header, even during page slides.
+constexpr int kStatusX=90;
+struct HeaderLayout { bool bold,crumb; int end; };
+constexpr HeaderLayout headerLayout(int title,int parent){
+  const int bold=title*7-1,plain=title*6-1,crumb=parent?parent*6+8:0;
+  if(1+crumb+bold<kStatusX)return {true,parent>0,1+crumb+bold};
+  if(parent&&1+crumb+plain<kStatusX)return {false,true,1+crumb+plain};
+  const bool strong=1+bold<kStatusX;
+  return {strong,false,1+(strong?bold:plain)};
+}
 constexpr unsigned kFooterY=120; // Bottom eight pixels, independent of row spacing.
 constexpr unsigned kStripRows=8,kStrips=128/kStripRows; // One 2 KiB DMA strip per visit.
 constexpr uint32_t kSpiHz=20000000; // 150 MHz clk_peri yields 18.75 MHz, inside the SSD1351 20 MHz limit.
@@ -50,7 +60,7 @@ struct Scene { char lines[kRows][22]={},values[kRows][13]={}; int8_t loadProgres
   uint8_t chargeLimit=0;           // Charge-limit marker on the battery icon; 0 or 100 hides it.
   uint8_t power=0;                 // kPower* artwork drawn with this page's text.
   uint8_t saverLevel=0;            // Power saver percentage for the gauge tick; 0 hides it.
-  uint8_t powerFlags=0;            // kPower* flags for the gauge's status chip and sweep.
+  uint8_t powerFlags=0;            // kPower* flags for the status chip, sweep and battery icon.
   int16_t chargeRate=-32768;       // Gauge rate, 0.1 %/hr; -32768 unknown.
   bool headphones=false;           // Sound preview marker: headphones, else speaker.
   uint8_t art=0;                   // Nonzero: the page shows the sound editor's art (setArt).
@@ -73,7 +83,11 @@ struct Scene { char lines[kRows][22]={},values[kRows][13]={}; int8_t loadProgres
   uint8_t turn[kRows]={};
   // Nonzero: the whole screen shows how to turn the board (kTurn*), from turnSince.
   // turnFrom is how it is held now: quarter turns clockwise.
-  uint8_t turnCard=0,turnFrom=0,turnSpare[2]={};
+  uint8_t turnCard=0,turnFrom=0;
+  // Nonzero: the page draws where the status icons sit, so they are left out
+  // (Performance while the played notes show).
+  uint8_t noStatus=0;
+  uint8_t alert=0;                 // Nonzero: an error pop-up (Alerts::Code).
   uint32_t turnSince=0;
 };
 // Scenes are compared bytewise at frame boundaries; keep the layout padding-free.
@@ -101,7 +115,7 @@ void setTape(const SketchbookCore::RollNote* notes); // Kept current with each S
 // together and redraws only the rows of the items that changed. Pixels, with
 // the page's slide applied by the renderer.
 struct Art {
-  static constexpr unsigned kTraces=10,kBoxes=56,kLabels=14,kGlyphs=6,kLines=6,kPoints=640;
+  static constexpr unsigned kTraces=10,kBoxes=56,kLabels=24,kGlyphs=6,kLines=6,kPoints=640;
   // One y per x from x0, joined into a line. A nonzero fill colours each
   // column from the line to base, either side. top and bottom bound the rows it covers.
   struct Trace { uint8_t x0,count,top,bottom; uint16_t first,color,fill; uint8_t base,spare; };
@@ -122,10 +136,14 @@ void setArt(const Art* art); // Kept current with each Scene whose art is set.
 constexpr uint32_t kSketchOpenMs=280,kSketchRevealMs=600;
 // Power artwork. The gauge sits between the Power page's settings and its rate
 // rows (lines 8-9); cards keep their text on lines 5-9 below a battery glyph.
-constexpr uint8_t kPowerGauge=1,kPowerWarning=2,kPowerSaver=3,kPowerShutdown=4,kPowerOff=5,kPowerHold=6;
+constexpr uint8_t kPowerGauge=1,kPowerWarning=2,kPowerSaver=3,kPowerShutdown=4,kPowerOff=5,kPowerHold=6,kPowerDrain=7;
 constexpr uint8_t kPowerCharging=1,kPowerHeld=2,kPowerSaving=4,kPowerBattery=8;
 // kPowerOff after a completed button hold: the collapse starts at once.
 constexpr uint8_t kPowerLocked=16;
+// The battery lost charge on USB and charging is stopped: every page marks the battery icon.
+constexpr uint8_t kPowerDraining=32;
+// No battery is fitted: every page crosses out the battery icon.
+constexpr uint8_t kPowerAbsent=64;
 // Card and shutdown timing from powerSince, milliseconds.
 constexpr uint32_t kPowerLockMs=280,kPowerLedFadeMs=1500;
 // Power-button hold: the ring fills and brackets close over this, ending at the

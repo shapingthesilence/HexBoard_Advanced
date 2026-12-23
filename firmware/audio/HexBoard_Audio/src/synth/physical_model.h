@@ -32,6 +32,7 @@ void render(unsigned first, unsigned last, unsigned core);
 // Both cores' buses summed: planar stereo, left then right. Ends the block.
 float* mix();
 #ifdef HEXBOARD_HOST_TEST
+float sixthForTest(float x);
 void renderForTest(unsigned osc);                    // One string's block, not mixed.
 const float* mixForTest(unsigned osc, const float* left);  // That block's pan and transitions over a given left pickup.
 #endif
@@ -52,17 +53,17 @@ void modSetting(unsigned id,uint16_t value);
 void connect(unsigned id,unsigned source,int32_t word);
 void motion(float x,float y);
 void controller(float joystick,float expression);
-void pressure(unsigned osc, uint16_t value);
+void pressure(unsigned osc, uint16_t value, bool landing = false);
 void releaseVelocity(unsigned osc, uint8_t velocity);
 void parameter(unsigned id, float value);
 void beginPreset();
 void commitPreset();
 bool presetStaging();
 void effectsBusy(bool busy);
-void renderTime(uint32_t microseconds);
+bool renderTime(uint32_t microseconds);  // True if the block used the reduced sample tier.
 unsigned qualityTier();
 uint32_t shedTails();
-void beginBlock(); // Prepare shared attenuation before either render worker.
+unsigned beginBlock(); // Prepare shared attenuation and report active voice slots.
 // Kernel image for the selected exciter (see EngineMemory::PhysicalExciter).
 // Core 0, between render jobs: exciterDue() fades sounding voices when the
 // patch needs another image and reports when to silence them and load it.

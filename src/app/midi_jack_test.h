@@ -43,6 +43,7 @@ struct Checker {
 void send(uint32_t count);   // Queue a run on MIDI OUT (paced; see service()).
 void listen();               // Start checking MIDI IN from zero.
 void stop();
+bool listening();            // The test has MIDI IN to itself.
 void service();              // Main core 0: pace sending, drain and check MIDI IN.
 struct Status {bool listening;uint32_t queued,sent,uartErrors,dropped;Checker checker;};
 Status status();

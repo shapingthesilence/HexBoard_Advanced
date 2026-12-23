@@ -33,17 +33,16 @@ struct Host {
   virtual bool edit(unsigned id,uint32_t value)=0;
   virtual bool route(unsigned slot,unsigned key,int32_t depth)=0;
   // Route slots in use: one past the highest one that holds a route, and at
-  // least the first sixteen. The table has room for hundreds, so the editor
-  // reads only this many.
+  // least the first sixteen. The editor skips unused trailing slots.
   virtual unsigned routes()=0;
-  virtual uint16_t fx(unsigned row,unsigned column)=0;
+  // One live view for a draw. Mutations always go through the validated setters.
+  virtual const MusicalSpi::FxRack& rack()=0;
+  uint16_t fx(unsigned row,unsigned column){return row<MusicalSpi::kFxRows&&column<MusicalSpi::kFxParameters?rack().values[row][column]:0;}
   virtual bool setFx(unsigned row,unsigned column,uint16_t value)=0;
   // The rack's connections are Modulation depth words: a depth and its range.
-  virtual int32_t fxRoute(unsigned target,unsigned source)=0;
+  int32_t fxRoute(unsigned target,unsigned source){return target<SynthFx::kTargets&&source<SynthFx::kSources?rack().routes[target][source]:0;}
   virtual bool setFxRoute(unsigned target,unsigned source,int32_t word)=0;
-  virtual unsigned fxSlot(unsigned slot)=0;            // Effect in a rack slot, 0 past the end.
   virtual bool setFxOrder(const uint8_t* order)=0;     // SynthFx::kSlots ids, 0 past the end.
-  virtual void rack(MusicalSpi::FxRack& out)=0;
   virtual bool setRack(const MusicalSpi::FxRack& rack)=0;
   // True once after an edit was refused because the sound would not fit the DSP estimate.
   virtual bool budgetRejected()=0;

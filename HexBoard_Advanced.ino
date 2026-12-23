@@ -3,7 +3,9 @@
 #include "src/app/device_menu.h"
 #include "src/app/led_diagnostics.h"
 #include "src/app/midi_output.h"
+#include "src/app/midi_in.h"
 #include "src/app/synth_output.h"
+#include "src/app/main_storage.h"
 #include "src/scanner/hall_scanner.h"
 #include "src/config/hardware.h"
 #include "src/app/board_bringup.h"
@@ -11,6 +13,7 @@
 #include "src/app/power_control.h"
 #include "src/app/web_control.h"
 #include "src/app/main_scheduler.h"
+#include "src/app/profiles.h"
 #include "src/app/sketchbook.h"
 #include "src/app/fault_guard.h"
 #ifdef HEXBOARD_TWO_BOARD_BENCH
@@ -30,6 +33,7 @@ void setup() {
   BoardBringup::begin();
   MidiOutput::begin();
   MidiOutput::setEnabled(false);
+  MidiIn::begin();
   LedDiagnostics::begin();
   PowerControl::begin();
   SerialConsole::begin();
@@ -37,11 +41,13 @@ void setup() {
   AudioUpdate::automatic(Serial);
   WebControl::begin();
   Sketchbook::begin();
+  Profiles::begin();
   Motion::begin();
   // Key animations need sensing even before an instrument is selected.
   // Complete firmware maintenance before starting acquisition on core 1.
   BoardBringup::requestScannerStart();
   MainScheduler::begin();
+  MainStorage::beforeWrite = SynthOutput::holdLease;
 }
 
 void loop() {

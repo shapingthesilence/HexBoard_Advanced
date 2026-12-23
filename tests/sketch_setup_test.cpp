@@ -25,7 +25,7 @@ unsigned previews=0,restores=0,selects=0,releases=0,confirms=0,starts=0,stops=0;
 SoundChoice loadedIdentity; // What a finished preview reports it loaded.
 int previewResult=1;unsigned setupPreviews=0,contentEnds=0,recalls=0;bool applying=false,recallOk=true;WebControl::Setup lastSetup,previewed;
 bool sameSetup(const WebControl::Setup& a,const WebControl::Setup& b){
-  return !memcmp(a.tuning,b.tuning,16)&&!memcmp(a.layout,b.layout,16)&&!memcmp(a.scale,b.scale,16)&&a.key==b.key&&a.color==b.color&&a.lock==b.lock;
+  return !memcmp(a.tuning,b.tuning,16)&&!memcmp(a.layout,b.layout,16)&&!memcmp(a.scale,b.scale,16)&&a.key==b.key&&a.color==b.color&&a.lock==b.lock&&a.transpose==b.transpose;
 }
 }
 namespace SynthOutput {
@@ -41,6 +41,7 @@ bool confirmSamplerPreview(SoundChoice c){++confirms;selected=c;return true;}
 bool pending(){return synthPending;}
 bool requestStart(MusicalSpi::Instrument){if(refuse)return false;++starts;synthPending=true;return true;}
 void requestStop(){++stops;running=false;}
+bool faultStop=false;bool faultStopped(){return faultStop&&!running;}
 bool active(){return running;}
 bool playable(){return running&&ready;}
 uint32_t soundSignature(){return signature;}
@@ -133,6 +134,9 @@ int main(){
   SketchSetup::service(++now);assert(starts==1&&SketchSetup::loading(now)); // Still starting.
   synthPending=false;running=true;applying=false;SketchSetup::service(++now);SketchSetup::service(++now);assert(!SketchSetup::loading(now));
   SketchSetup::restore(now);assert(stops==1&&!running&&!SketchSetup::held());
+  // One a fault stopped stays on after the Sketchbook: the player never turned it off.
+  reset();running=false;SynthOutput::faultStop=true;prepare(own);SynthOutput::faultStop=false;synthPending=false;running=true;applying=false;
+  SketchSetup::service(++now);SketchSetup::service(++now);SketchSetup::restore(now);assert(starts==1&&!stops&&running);
   // Recall keeps a synth started for the idea running.
   reset();running=false;prepare(own);synthPending=false;running=true;applying=false;SketchSetup::service(++now);
   keep(own);SketchSetup::restore(now);assert(starts==1&&!stops&&running);

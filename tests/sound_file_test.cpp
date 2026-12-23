@@ -74,7 +74,7 @@ namespace SettingIds {
   using namespace Arpeggio;
   constexpr Setting ids[]={
     Enabled, Mode, Division, Timing, Range, Gate, Swing, Latch, Restart, Quantize, VelocityMode,
-    Velocity, PressureMode, Pressure, Destination, Clock, FormerFollow, Bpm10, PeriodMode, Length,
+    Velocity, PressureMode, Pressure, Destination, FormerClock, FormerFollow, Bpm10, PeriodMode, Length,
     VolumeSync, LfoSync, LfoDivision, Reserved
   };
   static_assert(consecutive(ids));
@@ -142,9 +142,28 @@ int main(){
   assert(again.patch.routes[5].depth==-30000&&WavetableSynth::routeRange(again.patch,5)==Modulation::Bipolar&&WavetableSynth::connection(again.patch.modifiers[7])==WavetableSynth::connection(w.patch.modifiers[7])&&!strcmp(again.names.table,"Glass"));
   auto p=strings();const auto stringBytes=bytesOf(p);auto back=loaded<Physical>(stringBytes);assert(back.valid(64000)&&bytesOf(back)==stringBytes&&!memcmp(back.settings,p.settings,sizeof(p.settings)));
 
+  {using namespace PhysicalPitch;
+   auto tuned=p;assert(tuned.settings[kCoarse]==kSemitones);
+   tuned.settings[kTouchNode]=2;tuned.settings[kPartner]=3;tuned.settings[kPickup]=1;tuned.settings[kSurface]=188;tuned.settings[kPartnerTune]=3111;
+   tuned.settings[kPartner]=289;
+   tuned.settings[detailStart(0)+1]=34000;
+   tuned.settings[detailStart(7)+11]=42000;
+   tuned.settings[kContour-1]=Modulation::Bipolar<<6;
+   tuned.settings[kContour]=40000;tuned.settings[kCustomBody]=1;
+   tuned.settings[kBodyModes]=1760;tuned.settings[kContourRoutes-1]=0x9080;
+   tuned.settings[kContourRoutes+5]=46500;tuned.settings[kKeyRoutes-1]=Modulation::Bipolar<<6;
+   tuned.settings[kKeyRoutes+43]=51400;tuned.settings[kExtensions-1]=Modulation::Bipolar<<6;
+   tuned.settings[extension(PairFeed)]=26000;
+   tuned.settings[extension(Sweep)]=16500;tuned.settings[extension(Sweep)+7]=45000;
+   tuned.settings[extension(PairPitch)]=29200;tuned.settings[extension(PairPitch)+12]=35200;
+   tuned.settings[extension(Regeneration)+9]=60000;tuned.settings[kPartnerAlone-1]=Modulation::Bipolar;tuned.settings[kPartnerAlone]=1;
+   tuned.settings[kCoarse]=36;setDepth(tuned,kCoarseControl,11,{-12000,Modulation::Bipolar});
+   auto result=loaded<Physical>(bytesOf(tuned));
+   assert(result.valid(64000)&&!memcmp(result.settings,tuned.settings,sizeof(tuned.settings)));
+  }
   // Release 1.0's own files load as the same sounds.
-  {auto s=loaded<Wavetable>(releaseFile("lunawave-sound.bin",waveBytes));assert(s.valid()&&bytesOf(s)==waveBytes);}
-  {auto s=loaded<Physical>(releaseFile("skybow-sound.bin",stringBytes));assert(s.valid(64000)&&bytesOf(s)==stringBytes);}
+  {auto s=loaded<Wavetable>(releaseFile("lunawave-sound.bin"));assert(s.valid()&&bytesOf(s)==waveBytes);}
+  {auto s=loaded<Physical>(releaseFile("skybow-sound.bin"));assert(s.valid(64000)&&bytesOf(s)==stringBytes);}
 
   // Reject lossy replacement, while leaving the same files playable.
   const auto writable=[](const auto& bytes,auto& state){
@@ -190,7 +209,17 @@ int main(){
    assert(find(header,unsigned(waveBytes.size()),Tag::AssetNames,at,size)&&size==sizeof(SynthOutput::AssetNames)&&reads==2&&!strcmp(reinterpret_cast<const char*>(waveBytes.data()+at+8),"Glass"));
    assert(!find(header,unsigned(waveBytes.size()),Tag::Pitch,at,size));}
   // The bound holds with every connection in use.
-  {Physical full=strings();for(unsigned c=0;c<33;++c)for(unsigned s=0;s<12;++s)setDepth(full,c,s,{100,0});for(unsigned s=0;s<12;++s)setDepth(full,kPitchControl,s,{100,0});for(auto& row:full.effects.routes)for(auto& v:row)v=1;assert(write(full,nullptr)<=kMaxBytes);}
+  {Physical full=strings();
+   assert(full.matrix.empty());
+   auto* m=full.matrix.words;
+   for(unsigned i=0;i<4;++i)WavetableSynth::straightCurve(m+PhysicalMatrix::kCurveBase+25*i);
+   m[0]=1024+23*12+5;m[48]=23*12+6;m[49]=1+2*16;m[50]=uint16_t(-20000);
+   const auto saved=bytesOf(full);auto restored=loaded<Physical>(saved);
+   assert(restored.matrix.valid()&&bytesOf(restored)==saved);
+   m[1]=m[0];assert(!full.matrix.valid());m[1]=0;
+   m[49]=15;assert(!full.matrix.valid());m[49]=1;
+   m[48]=PhysicalMatrix::kRack+1;assert(!full.matrix.valid());m[49]=3;assert(full.matrix.valid());
+   for(unsigned c=0;c<33;++c)for(unsigned s=0;s<12;++s)setDepth(full,c,s,{100,0});for(unsigned s=0;s<12;++s)setDepth(full,kPitchControl,s,{100,0});for(auto& row:full.effects.routes)for(auto& v:row)v=1;assert(write(full,nullptr)<=kMaxBytes);}
   {Wavetable full=wave();for(auto& r:full.patch.routes)r={Modulation::Velocity,WavetableSynth::Cutoff,1};for(unsigned i=0;i<16;++i)full.patch.modifiers[i]=WavetableSynth::Modifier(i,Modulation::Pressure,0,1);for(auto& row:full.effects.routes)for(auto& v:row)v=1;assert(write(full,nullptr)<=kMaxBytes);}
   std::cout<<"Sound files keep everything, fill in what older ones lack, skip what newer ones add and refuse damage ("<<waveBytes.size()<<" and "<<stringBytes.size()<<" bytes)\n";
 }

@@ -38,7 +38,10 @@ int main(){
   c.accept(withVolume(encode(2,true,false),6,9),21);assert(!c.sample(21).depleted);}
  assert(!valid(kUnknown|kDepleted));
  c.accept(withVolume(encode(2,true,false)|kDepleted,6,9),22);assert(c.sample(22).depleted);
- c.accept(withVolume(50,6,3,true),21);assert(c.sample(21).muted&&c.sample(21).volumeStep==6);
+ // No battery: percentage unknown, carried beside the volume.
+ assert(!valid(50|kAbsent)&&valid(kUnknown|kChargeKnown|kAbsent));
+ c.accept(withVolume(kUnknown|kChargeKnown|kAbsent,6,9),22);assert(c.sample(22).absent&&c.sample(22).percent==-1&&c.sample(22).volumeStep==6&&!c.sample(6000).absent);
+ c.accept(withVolume(50,6,3,true),21);assert(!c.sample(21).absent);assert(c.sample(21).muted&&c.sample(21).volumeStep==6);
  assert(!valid(50|kMuted));
  c.accept(encode(50,true,false),22);assert(c.sample(22).volumeStep==-1); // Existing audio image has no volume field.
  c.accept(withVolume(50,6,255),23);assert(c.sample(5023).volumeStep==-1);

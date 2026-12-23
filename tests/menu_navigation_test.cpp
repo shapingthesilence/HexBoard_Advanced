@@ -45,10 +45,19 @@ int main(){
   send(1800,0);assert(s.sector==-1);send(0,0);send(1800,0);assert(s.sector==1);
   send(0,0,false,false);send(0,0);assert(s.page==Page::Quick); // No stale release commit.
   send(0,0,true);send(0,0,true,true,500);assert(s.page==Page::Performance);
+  // The player's hold time, from a quarter of a second to one. A short hold
+  // shortens a click with it, so letting go of a hold early is still not a click.
+  for(const uint16_t ms:{uint16_t(250),uint16_t(300),uint16_t(500),uint16_t(1000)}){
+    State h;h.holdMs=ms;uint32_t at=0;const auto go=[&](bool button,uint32_t dt){at+=dt;return h.update({0,0,button,true},at);};
+    go(false,1);go(true,1);go(true,ms-1);assert(h.page==Page::Performance);go(true,1);assert(h.page==Page::Quick);go(false,10);
+    assert(h.clickMs()<ms&&h.clickMs()>=200&&h.clickMs()<=300);
+    go(true,1);assert(go(false,h.clickMs())==Action::None&&h.page==Page::Quick);
+    go(true,1);go(false,h.clickMs()-1);assert(h.page==Page::Sketchbook);
+  }
   State scale;scale.page=Page::Content;scale.category=3;scale.contentRows=20;scale.update({0,0,false,true},0);scale.update({1800,0,false,true},1);assert(scale.editing);
   scale.update({0,0,false,true},2);assert(scale.update({0,-1800,false,true},3)==Action::Increase);scale.update({0,0,false,true},4);scale.update({-1800,0,false,true},5);assert(!scale.editing&&scale.row==0);
-  // Scale lists start with Key and Scale Lock, Tuning lists with Dynamic JI; layouts have neither.
-  for(auto list:{Page::Content,Page::ContentFolders})assert(State::kind(list,0,3)==Kind::Value&&State::kind(list,1,3)==Kind::Switch&&State::kind(list,2,3)==Kind::Action&&
+  // Scale lists start with Transpose, Key and Scale Lock, Tuning lists with Dynamic JI; layouts have neither.
+  for(auto list:{Page::Content,Page::ContentFolders})assert(State::kind(list,0,3)==Kind::Value&&State::kind(list,1,3)==Kind::Value&&State::kind(list,2,3)==Kind::Switch&&State::kind(list,3,3)==Kind::Action&&
     State::kind(list,0,2)==Kind::Switch&&State::kind(list,1,2)==Kind::Action&&State::kind(list,0,1)==Kind::Action);
   State binary;binary.page=Page::Midi;binary.update({0,0,false,true},0);
   assert(binary.update({1800,0,false,true},1)==Action::Toggle&&!binary.editing);

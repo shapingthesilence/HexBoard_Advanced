@@ -188,7 +188,7 @@ unsigned contentKeyFromHall(unsigned key) {
 }
 
 void Preview::defaults() {
-  tuning_.clear();keyDegree_=0;scaleLock_=false;keyLabelsSize_=0;ratiosSize_=0;
+  tuning_.clear();keyDegree_=0;scaleLock_=false;transpose_=0;keyLabelsSize_=0;ratiosSize_=0;
   memset(tuningId_,0,16);memset(layoutId_,0,16);memset(scaleId_,0,16);
   center_ = 65;
   across_ = 2;
@@ -221,6 +221,7 @@ bool Preview::apply(uint8_t type, const uint8_t* body, size_t size) {
     ratiosSize_ = f.size[0x2d];
     if (ratiosSize_) memcpy(ratios_, f.data[0x2d], ratiosSize_);
     keyDegree_=sameTuning?keyDegree_%tuning_.divisions():tuning_.defaultKeyDegree();keyLabelsSize_=0;
+    transpose(sameTuning?transpose_:0);
     if(f.data[0x28]){keyLabelsSize_=size_t(f.size[0x28])<sizeof(keyLabels_)?f.size[0x28]:sizeof(keyLabels_);memcpy(keyLabels_,f.data[0x28],keyLabelsSize_);}
     memcpy(tuningId_, f.data[2], 16);
     colorCycle_=scaleCycle_=tuning_.divisions();colorMode_=0;
@@ -405,16 +406,60 @@ int32_t Preview::stepsFor(unsigned index) const {
   return int32_t(result < INT32_MIN ? INT32_MIN : result > INT32_MAX ? INT32_MAX : result);
 }
 
-void Preview::keyLabel(char* out,unsigned size)const {
+void Preview::degreeLabel(unsigned wanted,char* out,unsigned size)const {
   if(!size)return;
   unsigned at=0;
-  for(unsigned degree=0;degree<=keyDegree_&&at<keyLabelsSize_;++degree){
+  for(unsigned degree=0;degree<=wanted&&at<keyLabelsSize_;++degree){
     const unsigned n=keyLabels_[at++];if(at+n>keyLabelsSize_)break;
-    if(degree==keyDegree_){const unsigned copy=std::min(n,size-1);memcpy(out,keyLabels_+at,copy);out[copy]=0;return;}at+=n;
+    if(degree==wanted){const unsigned copy=std::min(n,size-1);memcpy(out,keyLabels_+at,copy);out[copy]=0;return;}at+=n;
   }
   // Default shared labels are C-first for twelve degrees, numeric otherwise.
   static const char* names[]={"C","C#","D","Eb","E","F","F#","G","G#","A","Bb","B"};
-  if(divisions()==12)std::snprintf(out,size,"%s",names[keyDegree_]);else std::snprintf(out,size,"%u",keyDegree_);
+  if(divisions()==12&&wanted<12)std::snprintf(out,size,"%s",names[wanted]);else std::snprintf(out,size,"%u",wanted);
+}
+bool Preview::twelveEqual()const {
+  if(!tuning_.valid())return true;
+  if(tuning_.divisions()!=12)return false;
+  const double base=tuning_.centsFromReference(0);
+  for(int step=1;step<=12;++step)if(std::fabs(tuning_.centsFromReference(step)-base-100.0*step)>0.01)return false;
+  return true;
+}
+bool Preview::fixedNote(const Override& edit)const {
+  if(!(edit.fields&8))return false;
+  if(edit.mode==1)return true;
+  if(edit.mode==2)for(const auto& chord:chords_)if(chord.id==edit.action)return chord.mode==1;
+  return false;
+}
+double Preview::pitchAt(int64_t steps) const {
+  if (!tuning_.valid()) return 60.0 + steps;
+  // Current firmware evaluates StepsFromC relative to the reference degree.
+  steps -= tuning_.referenceDegree();
+  return steps < INT32_MIN || steps > INT32_MAX ? double(NAN) : tuning_.midiPitch(int32_t(steps));
+}
+// Each tone carries its degree and period for the note display.
+Tone Preview::tone(int64_t steps, uint8_t channel) const {
+  const int cycle = divisions();
+  Tone t{pitchAt(steps), channel};
+  t.degree = uint16_t(modulo(steps, cycle));
+  const int64_t period = (steps - t.degree) / cycle + 4;
+  t.octave = int8_t(period < -128 ? -128 : period > 127 ? 127 : period);
+  return t;
+}
+int32_t Preview::stepForNote(unsigned note, bool everyStep) const {
+  if (!tuning_.valid()) return int32_t(note) - 60;
+  if (everyStep) return int32_t(note) - stepZeroNote();
+  const double root = pitchAt(keyDegree_), wanted = root + (int(note) - rounded(root));
+  const int cycle = divisions();
+  int32_t best = 0;
+  double least = INFINITY;
+  // One look at each degree, in the period where it comes closest.
+  for (int degree = 0; degree < cycle; ++degree) {
+    const int periods = rounded((wanted - pitchAt(degree)) * 100 / tuning_.periodCents());
+    const int32_t steps = degree + periods * cycle;
+    const double apart = std::abs(pitchAt(steps) - wanted);
+    if (apart < least - 1e-9) { least = apart; best = steps; }
+  }
+  return best;
 }
 Key Preview::resolve(unsigned hallKey) const {
   Key key;
@@ -422,6 +467,10 @@ Key Preview::resolve(unsigned hallKey) const {
     return key;
   const auto& edit = overrides_[hallKey];
   int32_t steps = edit.fields & 2 ? edit.steps : stepsFor(contentKeyFromHall(hallKey));
+  if (transpose_ && !fixedNote(edit)) {
+    const int64_t moved = int64_t(steps) + transpose_;
+    steps = int32_t(moved < INT32_MIN ? INT32_MIN : moved > INT32_MAX ? INT32_MAX : moved);
+  }
   unsigned cycle = tuning_.valid() ? tuning_.divisions() : 12;
   int64_t colorSteps = int64_t(steps) - keyDegree_;
   int degree = modulo(colorSteps, cycle);
@@ -431,23 +480,12 @@ Key Preview::resolve(unsigned hallKey) const {
     key.color = edit.color;
   if (!scale_[degree])
     key.color.value /= 4;
-  if(scaleLock_&&!scale_[degree])return key;
   if ((edit.fields & 1) && edit.role == 0) {
     key.color.value = 0;
     return key;
   }
-  auto pitch = [&](int64_t value) -> double {
-    // Current firmware evaluates StepsFromC relative to the reference degree.
-    if (tuning_.valid()) {
-      value -= tuning_.referenceDegree();
-      if (value < INT32_MIN || value > INT32_MAX)
-        return NAN;
-      return tuning_.midiPitch(int32_t(value));
-    }
-    return 60.0 + value;
-  };
   key.count = 1;
-  key.tones[0] = {pitch(steps), 0};
+  key.tones[0] = tone(steps, 0);
   if (edit.fields & 8) {
     if (edit.mode == 1)
       key.tones[0] = {double(edit.note), edit.channel};
@@ -456,18 +494,21 @@ Key Preview::resolve(unsigned hallKey) const {
         if (chord.id == edit.action) {
           key.count = chord.count;
           for (unsigned i = 0; i < key.count; ++i)
-            key.tones[i] = {chord.mode == 1 ? double(edit.note) + chord.intervals[i]
-                                            : pitch(int64_t(steps) + chord.intervals[i]),
-                            chord.channel};
+            key.tones[i] = chord.mode == 1 ? Tone{double(edit.note) + chord.intervals[i], chord.channel}
+                                           : tone(int64_t(steps) + chord.intervals[i], chord.channel);
           break;
         }
     }
   }
   for (unsigned i = 0; i < key.count; ++i)
     if (!std::isfinite(key.tones[i].pitch) || key.tones[i].pitch < 0 || key.tones[i].pitch > 127) {
+      // No MIDI note this low or high: the key is silent, and dark to say so.
       key.count = 0;
+      key.color.value = 0;
       break;
     }
+  if (scaleLock_ && !scale_[degree])
+    key.count = 0;
   return key;
 }
 }  // namespace HexBoardContent

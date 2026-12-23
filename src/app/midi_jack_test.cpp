@@ -3,7 +3,7 @@
 
 namespace MidiJackTest {
 namespace {
-bool listening=false;
+bool reading=false;
 uint32_t toSend=0,sent=0;
 uint32_t errorsAtStart=0,droppedAtStart=0;
 Checker checker;
@@ -17,10 +17,11 @@ void listen() {
   uint8_t b;while(WiredIo::readMidi(b)){}       // Whatever arrived before the test is not part of it.
   const auto io=WiredIo::status();
   errorsAtStart=io.rxErrors;droppedAtStart=io.rxDropped;
-  checker.reset();listening=true;
+  checker.reset();reading=true;
 }
 
-void stop(){listening=false;toSend=sent;}
+bool listening(){return reading;}
+void stop(){reading=false;toSend=sent;}
 
 void service() {
   while(sent<toSend&&WiredIo::midiAvailable()>kHeadroom){
@@ -28,7 +29,7 @@ void service() {
     if(!WiredIo::midi(m,3))break;
     ++sent;
   }
-  if(!listening)return;                          // MIDI IN stays unread outside the test.
+  if(!reading)return;                            // MidiIn reads the jack outside the test.
   uint8_t b;
   for(unsigned i=0;i<64&&WiredIo::readMidi(b);++i)checker.feed(b);
 }
@@ -36,6 +37,6 @@ void service() {
 Status status() {
   const auto io=WiredIo::status();
   // The UART error counter is shared with the link jacks; report the change since listen().
-  return {listening,toSend,sent,io.rxErrors-errorsAtStart,io.rxDropped-droppedAtStart,checker};
+  return {reading,toSend,sent,io.rxErrors-errorsAtStart,io.rxDropped-droppedAtStart,checker};
 }
 }

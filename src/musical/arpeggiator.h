@@ -8,9 +8,10 @@
 namespace Arpeggio {
 constexpr unsigned kPool=64,kVoices=8,kSteps=32,kSettings=24,kWords=kSettings+kSteps;
 // FormerFollow held Follow preset velocity, which the player's velocity engine
-// choice replaced; sounds still carry it, unused.
+// choice replaced, and FormerClock whether to follow USB clock, now the player's
+// Clock setting (MIDI In). Sounds still carry both, unused.
 enum Setting { Enabled,Mode,Division,Timing,Range,Gate,Swing,Latch,Restart,Quantize,
- VelocityMode,Velocity,PressureMode,Pressure,Destination,Clock,FormerFollow,Bpm10,
+ VelocityMode,Velocity,PressureMode,Pressure,Destination,FormerClock,FormerFollow,Bpm10,
  PeriodMode,Length,VolumeSync,LfoSync,LfoDivision,Reserved };
 struct Step { bool on=true,tie=false;uint8_t velocity=100,probability=100,ratchets=1; };
 struct Config {
@@ -37,16 +38,29 @@ class Engine {
  Voice voices_[kVoices];uint8_t sounding_=0;
  uint32_t next_=0,off_=0,subNext_=0,stepEnd_=0,lastClock_=0,clockPeriod_=0,origin_=0,random_=0x48584152;
  unsigned position_=0,stepPosition_=0,pattern_=0,ratchet_=0,ratchets_=1,pulses_=0;
- bool started_=false,offPending_=false,externalPlaying_=false,haveClock_=false,tied_=false;
+ bool started_=false,offPending_=false,tied_=false;
+ // MIDI clock, while one arrives: its tempo replaces Bpm10. Start waits for the
+ // next clock, which is beat one. After Stop, or a clock that ends, what was
+ // playing stays silent until Start, Continue or newly pressed keys.
+ bool haveClock_=false,starting_=false,stopped_=false,transportStopped_=false,downbeat_=false;uint32_t startAt_=0,beats_=0;
+ static constexpr uint32_t kClockLostUs=500000,kFastTickUs=10416,kSlowTickUs=62500; // 240 and 40 BPM.
+ // Following, steps keep their place in the beat rather than add up durations,
+ // which a jittery clock would walk away from it. Positions count beats in units
+ // that every division, dot, triplet and swing divides evenly.
+ static constexpr uint32_t kBeat=614400;uint32_t place_=0,beatUs_=0;
  double period_=12;int32_t periodMidi_=12*(1<<24),periodLog_=1<<24;
  Status status_;
  static bool due(uint32_t now,uint32_t target){return int32_t(now-target)>=0;}
  uint32_t random(){random_^=random_<<13;random_^=random_>>17;random_^=random_<<5;return random_;}
  unsigned held()const{unsigned n=0;for(unsigned i=0;i<count_;++i)n+=pool_[i].down;return n;}
  void sort(){for(unsigned i=0;i<count_;++i)order_[i]=i;std::sort(order_,order_+count_,[this](unsigned a,unsigned b){return pool_[a].pitch<pool_[b].pitch;});status_.notes=count_;}
- uint32_t beat()const{return config_.values[Clock]&&clockPeriod_?clockPeriod_*24:600000000u/config_.values[Bpm10];}
- uint32_t rawDuration(unsigned index)const{
-  uint32_t value=beat()>>config_.values[Division];
+ uint32_t beat()const{return following()?clockBeat():600000000u/config_.values[Bpm10];}
+ // The last whole beat's length, which jitter hardly touches, unless the tempo has moved since.
+ uint32_t clockBeat()const{const uint32_t now=std::max(kFastTickUs,std::min(kSlowTickUs,clockPeriod_))*24;return beatUs_&&uint32_t(std::abs(int32_t(now-beatUs_)))<beatUs_/50?beatUs_:now;}
+ uint32_t placeAt(uint32_t time)const{return beats_*kBeat+uint32_t(int64_t(int32_t(time-origin_))*kBeat/int32_t(beat()));}
+ uint32_t rawDuration(unsigned index)const{return stepOf(beat(),index);}
+ uint32_t stepOf(uint32_t beat,unsigned index)const{
+  uint32_t value=beat>>config_.values[Division];
   if(config_.values[Timing]==1)value=value*3/2;else if(config_.values[Timing]==2)value=value*2/3;
   value=value*(index&1?100-config_.values[Swing]:100+config_.values[Swing])/100;
   return uint32_t(value);
@@ -59,6 +73,7 @@ class Engine {
  template<class Sink>void release(Sink& sink){for(unsigned i=0;i<sounding_;++i)sink.off(i,voices_[i]);sounding_=0;offPending_=false;tied_=false;}
  void arm(uint32_t now){position_=pattern_=0;next_=now;started_=true;
   if(config_.values[Quantize]){const auto d=duration(0);next_=origin_+((uint32_t(now-origin_)/d)+1)*d;}
+  place_=placeAt(next_);
  }
  template<class Sink>void trigger(uint32_t now,uint32_t until,const Step& step,Sink& sink){
   release(sink);if(!count_||!step.on||!step.velocity||random()%100>=step.probability)return;
@@ -72,7 +87,7 @@ class Engine {
    const int64_t offset=int64_t(octave)*(config_.values[PeriodMode]?periodMidi_:12*(1<<24));
    const int64_t pitch=int64_t(tone.midiQ24)+offset;
    if(pitch<0||pitch>127LL*(1<<24))continue;
-   Voice voice{tone,{tone.pitch,int32_t(pitch),int32_t(offset)},uint8_t(std::max<uint32_t>(1u,std::min<uint32_t>(127u,(config_.values[VelocityMode]?config_.values[Velocity]:tone.velocity)*step.velocity/100))),tone.logHzQ24+int32_t(octave)*(config_.values[PeriodMode]?periodLog_:1<<24)};
+   Voice voice{tone,{tone.pitch,int32_t(pitch),int32_t(offset)},uint8_t(std::max<uint32_t>(1u,std::min<uint32_t>(127u,((config_.values[VelocityMode]?config_.values[Velocity]:tone.velocity)*step.velocity+50)/100))),tone.logHzQ24+int32_t(octave)*(config_.values[PeriodMode]?periodLog_:1<<24)};
    if(config_.values[PressureMode])voice.tone.pressure=config_.values[Pressure];
    if(sink.on(sounding_,voice,now))voices_[sounding_++]=voice;
   }
@@ -81,22 +96,21 @@ class Engine {
  public:
  const Config& config()const{return config_;}
  // The tones it holds, latched ones included (Dynamic JI tunes them as a chord).
- unsigned poolCount()const{return count_;}const Tone& poolTone(unsigned i)const{return pool_[i];}Status status()const{auto s=status_;s.running=started_&&count_&&(!config_.values[Clock]||(externalPlaying_&&haveClock_));s.external=config_.values[Clock]&&haveClock_;s.bpm10=clockPeriod_&&config_.values[Clock]?std::min<uint32_t>(2400u,600000000u/(clockPeriod_*24)):config_.values[Bpm10];return s;}
+ unsigned poolCount()const{return count_;}const Tone& poolTone(unsigned i)const{return pool_[i];}Status status()const{auto s=status_;s.running=started_&&count_&&!stopped_&&!starting_;s.external=following();s.bpm10=following()?std::min<uint32_t>(2400u,(600000000u+clockBeat()/2)/clockBeat()):config_.values[Bpm10];return s;}
  uint32_t phaseUs(uint32_t now)const{return (now-origin_)%beat();}
  uint32_t beatUs()const{return beat();}
  void period(double semitones){if(std::isfinite(semitones)&&semitones>0&&semitones<=120){period_=semitones;periodMidi_=MusicalPitch::midiQ24(semitones);periodLog_=int32_t(std::round(semitones/12*(1<<24)));}}
  template<class Sink>void clear(Sink& sink){release(sink);count_=0;started_=false;status_.notes=0;}
  template<class Sink>void configure(const Config& c,uint32_t now,Sink& sink){
-  const bool clockChanged=c.values[Clock]!=config_.values[Clock];
-  const bool reset=c.values[Enabled]!=config_.values[Enabled]||c.values[Destination]!=config_.values[Destination]||c.values[Clock]!=config_.values[Clock];
+  const bool reset=c.values[Enabled]!=config_.values[Enabled]||c.values[Destination]!=config_.values[Destination];
   release(sink);
   if(config_.values[Latch]&&!c.values[Latch]){unsigned kept=0;for(unsigned i=0;i<count_;++i)if(pool_[i].down)pool_[kept++]=pool_[i];count_=kept;sort();if(!count_)started_=false;}
-  config_=c;if(reset){count_=0;started_=false;status_.notes=0;if(clockChanged){externalPlaying_=false;haveClock_=false;clockPeriod_=0;}if(clockChanged||!c.values[Clock])origin_=now;}
-  else if(started_){next_=now+duration(pattern_);ratchet_=ratchets_=1;}
+  config_=c;if(reset){count_=0;started_=false;status_.notes=0;if(!haveClock_)origin_=now;}
+  else if(started_){next_=now+duration(pattern_);place_=placeAt(next_);ratchet_=ratchets_=1;}
  }
  template<class Sink>void on(uint16_t key,const double* pitches,const uint8_t* channels,unsigned n,uint8_t velocity,uint32_t now,Sink& sink){
   if(!config_.values[Enabled]||!n||n>4)return;
-  if(config_.values[Latch]&&!held())clear(sink);
+  if(!held()){stopped_=false;if(config_.values[Latch])clear(sink);}
   unsigned existing=0;for(unsigned i=0;i<count_;++i)existing+=pool_[i].key==key;
   if(count_-existing+n>kPool){++status_.full;return;}
   for(unsigned i=0;i<n;++i)if(!std::isfinite(pitches[i])||pitches[i]<0||pitches[i]>127)return;
@@ -108,28 +122,52 @@ class Engine {
   for(unsigned i=0;i<count_;)if(pool_[i].key==key){if(config_.values[Latch]){pool_[i++].down=false;}else{for(unsigned j=i+1;j<count_;++j)pool_[j-1]=pool_[j];--count_;}}else ++i;
   sort();if(!count_){release(sink);started_=false;}
  }
- template<class Sink>void removeLinked(Sink& sink){for(unsigned i=0;i<count_;)if(pool_[i].key>=133){for(unsigned j=i+1;j<count_;++j)pool_[j-1]=pool_[j];--count_;}else ++i;release(sink);sort();if(!count_)started_=false;}
+ template<class Sink>void removeLinked(unsigned first,unsigned end,Sink& sink){for(unsigned i=0;i<count_;)if(pool_[i].key>=first&&pool_[i].key<end){for(unsigned j=i+1;j<count_;++j)pool_[j-1]=pool_[j];--count_;}else ++i;release(sink);sort();if(!count_)started_=false;}
  template<class Sink>void pressure(uint16_t key,uint16_t value,Sink& sink){for(unsigned i=0;i<count_;++i)if(pool_[i].key==key)pool_[i].pressure=value;
   if(!config_.values[PressureMode])for(unsigned i=0;i<sounding_;++i)if(voices_[i].tone.key==key){voices_[i].tone.pressure=value;sink.pressure(i,voices_[i]);}}
+ bool following()const{return haveClock_&&clockPeriod_;}
+ // A clock is arriving, or due after Start, though its tempo may not be known yet.
+ bool clocked()const{return haveClock_||starting_;}
+ bool transportStopped()const{return transportStopped_;}
+ // Counts the followed clock's beats; downbeat: the last one followed Start.
+ uint32_t beats()const{return beats_;}
+ bool downbeat()const{return downbeat_;}
+ // No clock to follow any more, or another one: back to Bpm10.
+ template<class Sink>void unfollow(Sink& sink){
+  if(haveClock_&&started_)stopped_=true;
+  release(sink);haveClock_=starting_=transportStopped_=false;clockPeriod_=beatUs_=0;
+ }
  template<class Sink>void realtime(uint8_t byte,uint32_t now,Sink& sink){
-  if(!config_.values[Clock])return;
-  if(byte==0xfa){release(sink);externalPlaying_=true;pulses_=0;origin_=now;position_=pattern_=0;next_=now;}
-  else if(byte==0xfb)externalPlaying_=true;
-  else if(byte==0xfc){externalPlaying_=false;release(sink);}
-  else if(byte==0xf8){if(haveClock_){const uint32_t elapsed=now-lastClock_;if(elapsed>=10416&&elapsed<=62500)clockPeriod_=clockPeriod_?(clockPeriod_*7+elapsed)/8:elapsed;}lastClock_=now;haveClock_=true;
-   if(externalPlaying_&&++pulses_%24==0){const int32_t error=int32_t(now-(origin_+beat()));origin_=now;if(started_)next_+=std::max<int32_t>(-2000,std::min<int32_t>(2000,error));}}
+  if(byte==0xfa){release(sink);starting_=true;startAt_=now;stopped_=transportStopped_=false;position_=pattern_=0;ratchet_=ratchets_=1;}
+  else if(byte==0xfb){if(stopped_&&started_){next_=now;place_=placeAt(now);}stopped_=transportStopped_=false;}
+  else if(byte==0xfc){release(sink);starting_=false;stopped_=started_;transportStopped_=true;}
+  else if(byte==0xf8){
+   const uint32_t elapsed=now-lastClock_;
+   // A late tick leaves a short gap after it. Count both, or an uneven clock reads slow.
+   if(haveClock_&&(clockPeriod_?elapsed<=2*kSlowTickUs:elapsed>=kFastTickUs*9/10&&elapsed<=kSlowTickUs*11/10))
+    clockPeriod_=clockPeriod_?std::max(1u,unsigned(clockPeriod_*7+elapsed+4)/8):elapsed;
+   const bool first=!haveClock_||starting_;lastClock_=now;haveClock_=true;
+   if(first){downbeat_=starting_;if(starting_)next_=now;starting_=false;origin_=now;pulses_=0;++beats_;place_=placeAt(next_);}
+   else if(++pulses_%24==0){
+    const uint32_t length=now-origin_;if(length>=24*kFastTickUs/50*49&&length<=24*kSlowTickUs/50*51)beatUs_=length;
+    origin_=now;downbeat_=false;++beats_;
+    if(started_){const int32_t limit=int32_t(beat()/8),off=int32_t(now+uint32_t(int64_t(int32_t(place_-beats_*kBeat))*int32_t(beat())/int32_t(kBeat))-next_);next_+=std::max(-limit,std::min(limit,off));}
+   }
+  }
  }
  template<class Sink>void service(uint32_t now,Sink& sink){
+  if(haveClock_&&uint32_t(now-lastClock_)>kClockLostUs)unfollow(sink);
+  if(starting_&&uint32_t(now-startAt_)>kClockLostUs)starting_=false; // Start, and no clock after it.
   if(!config_.values[Enabled])return;
-  if(config_.values[Clock]&&(!externalPlaying_||!haveClock_||uint32_t(now-lastClock_)>500000)){if(sounding_)release(sink);if(haveClock_&&uint32_t(now-lastClock_)>500000){externalPlaying_=false;haveClock_=false;}return;}
+  if(starting_||stopped_){if(sounding_)release(sink);return;}
   if(!started_||!count_)return;
   if(offPending_&&due(now,off_)&&!tied_)release(sink);
   if(due(now,next_)){
    const auto& step=config_.steps[pattern_%config_.values[Length]];
-   const uint32_t d=duration(pattern_);if(uint32_t(now-next_)>d){++status_.skipped;next_=now;}
+   const uint32_t d=duration(pattern_);if(uint32_t(now-next_)>d){++status_.skipped;next_=now;place_=placeAt(now);}
    status_.step=pattern_%config_.values[Length];++status_.steps;
    status_.limited=d!=rawDuration(pattern_);
-   stepEnd_=next_+d;ratchets_=std::min<uint32_t>(unsigned(step.ratchets),std::max<uint32_t>(1u,d/(4000u*(config_.values[Mode]==5?std::min(unsigned(count_),kVoices):1u))));ratchet_=1;status_.limited=status_.limited||ratchets_<step.ratchets;
+   stepEnd_=next_+d;place_=status_.limited?placeAt(stepEnd_):place_+stepOf(kBeat,pattern_);ratchets_=std::min<uint32_t>(unsigned(step.ratchets),std::max<uint32_t>(1u,d/(4000u*(config_.values[Mode]==5?std::min(unsigned(count_),kVoices):1u))));ratchet_=1;status_.limited=status_.limited||ratchets_<step.ratchets;
    if(!tied_||!step.on){stepPosition_=config_.values[Mode]==4?random():position_;trigger(now,now+d/ratchets_,step,sink);++position_;}
    tied_=step.tie&&step.on&&sounding_;if(tied_){offPending_=false;}else if(sounding_&&ratchets_==1){off_=now+uint32_t(d*config_.values[Gate]/100);offPending_=true;}
    subNext_=next_+d/ratchets_;next_=stepEnd_;++pattern_;

@@ -33,6 +33,10 @@ static constexpr uint8_t kVelocityFlagFastClamp = 0x02;
 static constexpr uint8_t kVelocityFlagSlowClamp = 0x04;
 static constexpr uint8_t kVelocityCurveMax = 8;
 static constexpr uint32_t kPressureMinIntervalUs = 8000;
+// While a hold's landing window is open only deeper values are sent, and they
+// may follow each other every third frame: a strike that lands in two stages
+// reaches the sound as it happens.
+static constexpr uint32_t kPressureLandingIntervalUs = 2600;
 static constexpr uint16_t kPressureTraceCapacity = 256;  // About 230 ms of frames.
 
 std::atomic<uint16_t> g_runtime_settle_us{kHallSettleUs};
@@ -56,6 +60,7 @@ enum class VelocityKeyState : uint8_t {
 struct VelocityKeyProcessState {
   VelocityEngineState alternate;
   VelocityKeyState state = VelocityKeyState::Idle;
+  uint8_t landing_frames = 0;  // Left of this hold's landing window.
   uint16_t previous_travel16 = 0;
   uint32_t previous_t_us = 0;
   uint32_t low_t_us = 0;
@@ -80,6 +85,8 @@ std::atomic<uint32_t> g_pressure_alpha_request{kHallPressureSmoothingAlphaQ16};
 std::atomic<uint16_t> g_pressure_threshold_request{kHallPressureThreshold16};
 uint32_t g_pressure_alpha_q16 = kHallPressureSmoothingAlphaQ16;  // Core 1 only, latched per frame.
 uint16_t g_pressure_threshold16 = kHallPressureThreshold16;
+std::atomic<uint8_t> g_pressure_landing_request{kHallPressureLandingFrames};
+uint8_t g_pressure_landing_frames = kHallPressureLandingFrames;
 std::atomic<int16_t> g_pressure_watch{-1};
 // Claimed by core 0 when a tool first watches a key, and kept until reboot:
 // core 1 may still be writing the record it started.
@@ -624,6 +631,7 @@ void __not_in_flash_func(clearPressureState)(VelocityKeyProcessState& key) {
   key.last_pressure_t_us = 0;
   key.pressure_sent = false;
   key.pressure_smoothing = false;
+  key.landing_frames = 0;
   key.smoothed_q16 = 0;
   key.pressure_input16 = 0;
   key.last_linear16 = 0;
@@ -642,18 +650,33 @@ void __not_in_flash_func(maybePublishPressure)(uint16_t key_id,
     return;
   }
 
-  // The sensor filter sees every frame of the hold. A new hold starts from
-  // its first sample rather than ramping up from zero.
+  // A hold starts from its first sample rather than ramping up from zero.
+  // During its landing window the value is the deepest point reached, with no
+  // filter delay: a strike lands in the damper within a few frames and may
+  // bounce, and the filter would spread that over the note's first 50 ms.
+  // After the window the sensor filter takes over from there, every frame.
   const uint16_t input16 = linearPressure16(key_id, raw, travel16);
   key.pressure_input16 = input16;
-  key.smoothed_q16 = key.pressure_smoothing
-      ? hallPressureSmooth(key.smoothed_q16, input16, g_pressure_alpha_q16)
-      : static_cast<uint32_t>(input16) << 16;
-  key.pressure_smoothing = true;
+  if (!key.pressure_smoothing) {
+    key.pressure_smoothing = true;
+    key.smoothed_q16 = static_cast<uint32_t>(input16) << 16;
+    key.landing_frames = g_pressure_landing_frames;
+    if (key.landing_frames) return;  // The next frame says whether it is still climbing.
+  } else if (key.landing_frames) {
+    --key.landing_frames;
+    const uint16_t deepest16 = static_cast<uint16_t>(key.smoothed_q16 >> 16);
+    if (input16 > deepest16) key.smoothed_q16 = static_cast<uint32_t>(input16) << 16;
+    // The first value sent is the landing itself, not the first touch of it:
+    // a value sent on the way down would hold the 8 ms gate shut.
+    if (!key.pressure_sent && key.landing_frames &&
+        input16 > deepest16 && input16 - deepest16 > kHallPressureLandingRise16) return;
+  } else {
+    key.smoothed_q16 = hallPressureSmooth(key.smoothed_q16, input16, g_pressure_alpha_q16);
+  }
 
   // Once a pressure value was sent, no update can pass the rate gate yet.
   if (key.pressure_sent &&
-      (sample_t_us - key.last_pressure_t_us) < kPressureMinIntervalUs) {
+      (sample_t_us - key.last_pressure_t_us) < (key.landing_frames ? kPressureLandingIntervalUs : kPressureMinIntervalUs)) {
     return;
   }
 
@@ -897,6 +920,7 @@ void __not_in_flash_func(pushPressureTrace)(const HallScanFrame& frame) {
 void __not_in_flash_func(latchVelocityControl)() {
   g_pressure_alpha_q16 = g_pressure_alpha_request.load(std::memory_order_relaxed);
   g_pressure_threshold16 = g_pressure_threshold_request.load(std::memory_order_relaxed);
+  g_pressure_landing_frames = g_pressure_landing_request.load(std::memory_order_relaxed);
   const bool requested_reset = g_velocity_reset_requested.exchange(false, std::memory_order_acq_rel);
   bool restart = requested_reset || g_velocity_recovery_pending;
   if (g_config_mailbox.acquireLatest()) {
@@ -1562,6 +1586,8 @@ void setPressureSmoothing(const HallPressureSmoothing& smoothing) {
   const uint32_t alpha = smoothing.alpha_q16 < 1u ? 1u : smoothing.alpha_q16 > 65536u ? 65536u : smoothing.alpha_q16;
   g_pressure_alpha_request.store(alpha, std::memory_order_relaxed);
   g_pressure_threshold_request.store(smoothing.threshold16, std::memory_order_relaxed);
+  g_pressure_landing_request.store(smoothing.landing_frames > kHallPressureLandingMaxFrames
+      ? kHallPressureLandingMaxFrames : smoothing.landing_frames, std::memory_order_relaxed);
 }
 
 bool watchPressure(int16_t key) {

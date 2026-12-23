@@ -9,7 +9,7 @@ const sounds=JSON.parse(readFileSync(process.argv[2],'utf8')),rows=(v,n)=>Array.
 let wrong=0;
 for(const [i,s] of sounds.entries()){
  const effects={order:s.order,values:rows(s.values,4),routes:s.rackRoutes,steps:[]};
- const us=s.words?wavetableCost({...wavetableFromWords(s.words),effects}).us:physicalCost({parameters:s.parameters,routes:s.routes,tiltRoutes:s.tilt,controllerRoutes:s.controllers,
+ const us=s.words?wavetableCost({...wavetableFromWords(s.words),effects}).us:physicalCost({parameters:s.parameters,routes:s.routes,tiltRoutes:s.tilt,controllerRoutes:s.controllers,matrix:s.matrix,
   modulation:{settings:s.settings,routes:s.modulation},effects,mono:{flags:s.mono?2:0,glideMs:0},sample:{enabled:!!s.sample,frames:s.sample?[0]:[]}}).us;
  if(us!==s.us&&++wrong<=5)console.error(`${s.words?'Wavetable':'Physical Strings'} sound ${i}: the board says ${s.us} µs, Sync ${us}`);
 }

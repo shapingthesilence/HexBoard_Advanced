@@ -1,9 +1,10 @@
 import sys
 import json
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from scanner_regression import assess, assess_snapshot
+from scanner_regression import assess, assess_snapshot, query_fields
 
 class RegressionGateTests(unittest.TestCase):
     def setUp(self):
@@ -17,6 +18,23 @@ class RegressionGateTests(unittest.TestCase):
         self.last = dict(self.first, frame=3520, window_frames=3501, jitter_samples=3501)
     def check(self):
         return assess([self.first, self.last], 2, self.limits, 3)
+    def test_audio_update_during_startup(self):
+        device = Mock()
+        stream = iter(['updater,stage=transferring', 'updater,stage=programming_and_rebooting',
+                       'board,firmware=p2-main-web-1', 'cal,status=loaded'])
+        def query(command, done, timeout):
+            return [next(line for line in stream if done(line))]
+        device.query.side_effect = query
+        self.assertEqual(query_fields(device, 'cal status', 'cal,status=', startup=True), {'status': 'loaded'})
+        self.assertEqual([call.args[2] for call in device.query.call_args_list], [5, 120])
+
+    def test_no_retry_on_silent_board(self):
+        device = Mock()
+        device.query.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            query_fields(device, 'board status', 'board,firmware=', startup=True)
+        device.query.assert_called_once()
+
     def test_valid(self): self.assertEqual(self.check(), [])
     def test_bad_unsampled_frame(self):
         self.last['window_overruns'] = 1

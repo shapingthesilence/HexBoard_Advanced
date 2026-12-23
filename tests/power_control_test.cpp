@@ -32,6 +32,8 @@ namespace BoardBringup {
 void setPowerHold(bool on) { held = on; }
 void resetAudio() { ++audioResets; }
 }
+static MidiIn::Config midiInSettings;static unsigned midiInConfigured=0;static const HexBoardContent::Preview* midiInTuning=nullptr;
+namespace MidiIn {void configure(const Config& c){midiInSettings=c;++midiInConfigured;}void tuning(const HexBoardContent::Preview* p){midiInTuning=p;}}
 namespace LedDiagnostics {
 void setWebColors(const HexBoardContent::Color* colors, bool) { for(unsigned key=0;key<HexBoardHardware::kLedCount;++key){const auto n=HexBoardLayout::noteForKey(key);assert(colors[key].hue==((n.steps_from_c%12+12)%12)*300);assert(colors[key].value==(n.valid?255:0));} }
 void setPowerLeaseMs(uint32_t) {}
@@ -71,8 +73,8 @@ namespace Calibration {CalibrationSummary summary(){return {};}}
 namespace Performance {Arpeggio::Status status(){return {};}}
 static bool notesHeld=false;
 static bool usbMidi=true,trsMidi=true;
-namespace MidiOutput { void setUsb(bool on) {usbMidi=on;} void setTrs(bool on) {trsMidi=on;} void setEnabled(bool on) {midiEnabled=on;} void restoreDefaultLayout() {++defaultLayouts;HexBoardLayout::rebuildWickiHayden();} bool anyHeld(){return notesHeld;} bool enabled(){return midiEnabled;} void panic(){notesHeld=false;} }
-bool glidePedal=false;namespace PerformanceControls { void useForGlide(bool on){glidePedal=on;} }
+namespace MidiOutput { void setUsb(bool on) {usbMidi=on;} void setTrs(bool on) {trsMidi=on;} Config midiConfig; void configure(const Config& c) {midiConfig=c;} void setEnabled(bool on) {midiEnabled=on;} void restoreDefaultLayout() {++defaultLayouts;HexBoardLayout::rebuildWickiHayden();} bool anyHeld(){return notesHeld;} bool enabled(){return midiEnabled;} void panic(){notesHeld=false;} }
+bool glidePedal=false;static StickJobs::Config stickPlays;namespace PerformanceControls { void configureStick(const StickJobs::Config& c){stickPlays=c;} void useForGlide(bool on){glidePedal=on;} }
 namespace ThresholdStrike { Config config(){return {};} void configure(const Config& c){assert(c.engine.kind==VelocityEngine::Fixed);velocityRecalled=true;} }
 #include "host_stubs/engine_switch.h"
 namespace AudioUpdate { void diagnostic(const char* cmd, Stream&) { commands.emplace_back(cmd); } }
@@ -88,6 +90,7 @@ MusicalSpi::Instrument selectedInstrument(){return MusicalSpi::Instrument::Physi
 bool loadStartup(ThresholdStrike::Config& c) {if(recallAvailable)c.engine.kind=VelocityEngine::Fixed;return recallAvailable;}
 void start(Stream&, MusicalSpi::Instrument) { assert(midiEnabled && defaultLayouts);if(recallAvailable)assert(velocityRecalled);++synthStarts; }
 void stop() { ++synthStops; }
+void cancelRecovery() {}
 void fadeOutput(unsigned ms){fadeMs=ms;}
 }
 
@@ -204,6 +207,15 @@ int main() {
    LittleFS.files[settingsPath][5]^=7;PowerControl::begin();assert(PowerControl::settings()==Settings{}&&PowerControl::settingsStored());
    Settings bad;bad.sleep=99;bad.chargeLimit=9;bad.saver=9;PowerControl::setSettings(bad);assert(PowerControl::settings()==Settings{});
    assert(PowerControl::setSleepMinutes(1)&&PowerControl::settings().sleep==0&&!PowerControl::setSleepMinutes(3));}
+  // The stick's jobs: kept, applied at start, and the usual ones in a record from before them.
+  {LittleFS.files.clear();PowerControl::begin();assert(stickPlays.across==StickJobs::Bend&&stickPlays.upDown==StickJobs::Modulation&&stickPlays.bend==8);
+   UserSettings::rememberStick({StickJobs::Profile,StickJobs::Octave,4});UserSettings::rememberStick({0,9,4});assert(PowerControl::saveSettings());PowerControl::begin();assert(stickPlays.across==StickJobs::Profile&&stickPlays.upDown==StickJobs::Octave&&stickPlays.bend==4);
+   auto& file=LittleFS.files[settingsPath];memset(&file[8+offsetof(UserSettings::Values,stick)],0,3);const uint32_t crc=AudioUpdateProtocol::crc32(file.data(),file.size()-4);memcpy(&file[file.size()-4],&crc,4);
+   PowerControl::begin();assert(stickPlays.across==StickJobs::Bend&&stickPlays.upDown==StickJobs::Modulation&&stickPlays.bend==8);}
+  // Restoring defaults keeps the volume and the sound that starts the board, a profile's own included.
+  {using V=UserSettings::Values;LittleFS.files.clear();PowerControl::begin();UserSettings::rememberSound(UserSettings::Sound::Flash,12);UserSettings::set(&V::profileSound,4);UserSettings::set(&V::profile,4);UserSettings::set(&V::noteDisplay,3);
+   UserSettings::rememberLevels(ListeningLevels::pack(2,3));UserSettings::restoreDefaults();const auto& v=UserSettings::get();
+   assert(v.sound.slot==12&&v.profileSound==4&&!v.profile&&v.noteDisplay==1&&v.levels==ListeningLevels::pack(2,3)&&UserSettings::pending());}
   // The record carries its length. A longer one from newer firmware loads the part this firmware
   // knows, a shorter one than the first release is refused, and the development format is read once.
   {
@@ -308,6 +320,7 @@ int main() {
     UserSettings::set(&Values::deadzone,22);
     UserSettings::set(&Values::usbMidi,0);
     UserSettings::set(&Values::trsMidiOff,1);
+    {MidiOutput::Config midi;midi.mpe=MidiOutput::Config::On;midi.bendRange=12;midi.channels=8;midi.aftertouch=MidiOutput::Config::Poly;UserSettings::rememberMidi(midi);}
     UserSettings::set(&Values::lights,0);
     ListeningLevels::link.accept(ListeningLevels::pack(6,6)); // Acknowledge boot.
     ListeningLevels::link.accept(ListeningLevels::pack(3,9));
@@ -323,11 +336,13 @@ int main() {
     LittleFS.failRenameDestination=settingsPath;
     assert(!PowerControl::saveSettings()&&LittleFS.files[settingsPath]==committed);
     LittleFS.failRenameDestination.clear();
-    LittleFS.files[settingsPath]=releaseFile("user-settings.bin",committed); // Release 1.0's own record loads the same.
+    PowerControl::begin();
+    {const auto& midi=UserSettings::get().midi;assert(midi.mpe==MidiOutput::Config::On&&midi.bendRange==12&&midi.channels==8&&midi.aftertouch==MidiOutput::Config::Poly);}
+    LittleFS.files[settingsPath]=releaseFile("user-settings.bin"); // Older than the MPE settings, which take their defaults. Release 1.0's own record loads the same.
     PowerControl::begin();
     const auto& restored=UserSettings::get();
    assert(brightness==91&&animationContrast==70&&restored.animationContrast==70&&
-          restored.deadzone==22&&!restored.usbMidi&&restored.trsMidiOff&&!restored.lights&&restored.power==previous);
+          restored.deadzone==22&&!restored.usbMidi&&restored.trsMidiOff&&restored.midi==MidiOutput::Config{}&&restored.midi.bendRange==2&&restored.stickHold==UserSettings::kDefaultStickHold&&!restored.lights&&restored.power==previous);
     assert(restored.levels==ListeningLevels::pack(3,9)&&ListeningLevels::link.restore==restored.levels);
     assert(restored.sound.medium==UserSettings::Sound::Sampler&&!strcmp(restored.sound.path,"/sampler/instruments/Keys/Grand.hbs"));
     fake_gpio_value[kPinUsbCurrentOut2]=false; // 500 mA USB.
@@ -345,7 +360,8 @@ int main() {
    LittleFS.files.clear();midiEnabled=false;synthLive=false;
    fake_gpio_value[kPinPowerButton]=false;fake_gpio_value[kPinUsbCurrentOut1]=false;fake_gpio_value[kPinUsbCurrentOut2]=true;
    fake_millis+=100000;PowerControl::begin();
-   PowerControl::service();assert(held&&midiEnabled&&usbMidi&&trsMidi);
+   {auto midi=UserSettings::get().midi;midi.bendRange=12;UserSettings::rememberMidi(midi);PowerControl::service();assert(MidiOutput::midiConfig.bendRange==12);UserSettings::rememberMidi({});}
+   assert(held&&midiEnabled&&usbMidi&&trsMidi);
    Settings s;s.chargeLimit=0;PowerControl::setSettings(s);step(4999);assert(!LittleFS.files.count(settingsPath));
    step(1);assert(saved()==s&&PowerControl::settingsStored());
    // Quick edits coalesce into a single write.
@@ -363,6 +379,8 @@ int main() {
    step(60000);assert(saved().saver==2); // No catch-up write during later play.
    // The renderer may be live, but held keys postpone USB maintenance.
    assert(held&&midiEnabled);
+   // MIDI In starts with its settings; without a saved tuning it has the default one.
+   assert(midiInConfigured&&midiInSettings.input[MidiIn::Jack].use==MidiIn::Config::Synth);
    step(30000);synthLive=true;s.sleep=0;PowerControl::setSettings(s);step(4999);assert(saved().sleep==LedPower::kDefaultSleepChoice);
    notesHeld=true;step(1);assert(saved().sleep==LedPower::kDefaultSleepChoice);
    SketchbookFake::playing=1;
@@ -502,5 +520,49 @@ int main() {
   ListeningLevels::link.accept(ListeningLevels::link.restore);
   step(1);assert(held&&lights&&restoredSounds==recalls+1);
   step(1500);assert(restoredSounds==recalls+1);
+  // Losing charge quickly on USB: a settled supply, a sustained rate and two
+  // points of real loss stop charging and bring the warning until USB goes.
+  {
+    using BatteryPolicy::DrainWatch;
+    struct Run {
+      DrainWatch watch;uint32_t now=0xfff00000u;double level=80;unsigned cards=0,grant=1000;bool usb=true,charging=false,known=true;
+      void go(uint32_t seconds,double rate){for(uint32_t i=0;i<seconds;++i){now+=1000;level+=rate/3600;cards+=watch.update(usb,int(level+.5),known,int(rate*10),charging,grant,now);}}
+      void gone(uint32_t seconds){for(uint32_t i=0;i<seconds;++i){now+=1000;cards+=watch.update(usb,-1,false,0,false,grant,now);}}
+    };
+    {Run r;r.go(7200,-3.3);assert(!r.cards);}                 // Board A, held at its limit: 3.3 %/hr.
+    {Run r;r.charging=true;r.go(7200,30);r.go(7200,-.8);assert(!r.cards);}
+    {Run r;r.go(299,-30);assert(!r.cards);r.go(400,-30);assert(r.cards==1&&r.watch.active());
+     r.go(600,-30);assert(r.cards==2);                        // Reminder.
+     r.go(3600,0);assert(r.watch.active());                   // Holding still with charging off is no recovery.
+     r.usb=false;r.go(1,0);assert(!r.watch.active());}
+    {Run r;r.charging=true;r.go(1500,-3);assert(!r.cards);r.go(600,-3);assert(r.cards==1);} // Charging: a slower loss counts.
+    // The gauge falls for a while after charging stops or slows.
+    {Run r;r.charging=true;r.go(1000,20);r.charging=false;r.go(290,-40);r.go(600,-1);assert(!r.cards);}
+    {Run r;r.charging=true;r.go(1000,20);r.grant=400;r.go(290,-40);r.go(600,5);assert(!r.cards);}
+    // A short burst, an unknown rate and a battery on its own never warn.
+    {Run r;r.go(400,0);r.go(60,-40);r.go(60,0);r.go(60,-40);assert(!r.cards);}
+    {Run r;r.known=false;r.go(3600,-30);assert(!r.cards);}
+    {Run r;r.usb=false;r.go(3600,-30);assert(!r.cards);r.usb=true;r.go(299,-30);assert(!r.cards);}
+    // Swapping in a battery with less charge is not a loss. A fault outlasts a gauge gap: the pack may have tripped.
+    {Run r;r.go(400,-6);r.gone(11);r.level=40;r.go(200,-6);assert(!r.cards);}
+    {Run r;r.go(900,-30);assert(r.watch.active());r.gone(60);assert(r.watch.active());}
+  }
+  // Through PowerControl, running and then in USB standby.
+  for(const bool standby:{false,true}){
+    fake_gpio_value[kPinUsbCurrentOut1]=false;fake_gpio_value[kPinUsbCurrentOut2]=true;fake_gpio_value[kPinPowerButton]=false;
+    PowerControl::setSettings({});PowerControl::setSleepMinutes(0);step(1);
+    if(standby){fake_gpio_value[kPinPowerButton]=true;step(1);step(2000);step(BatteryPolicy::kPowerOffMs);fake_gpio_value[kPinPowerButton]=false;step(10);assert(!held);}
+    const auto drop=[&](unsigned seconds,double& level,double rate){
+      for(unsigned i=0;i<seconds;++i){level+=rate/3600;
+        BatteryStatus::cache.accept(BatteryStatus::encode(unsigned(level+.5),true,true),fake_millis,int16_t(rate/.208));step(1000);}};
+    double level=70;PowerControl::startUsbCharging();drop(2,level,0);assert(grantMa());const auto at=PowerControl::notice().serial;
+    drop(330,level,-30);assert(grantMa());drop(240,level,-30);
+    assert(PowerControl::notice().kind==Notice::Drain&&PowerControl::notice().serial==uint8_t(at+1)&&grantMa()==0);
+    // Charging stays off while plugged in, even once the cell holds still or is asked to charge.
+    drop(120,level,0);PowerControl::startUsbCharging();drop(5,level,0);assert(grantMa()==0&&PowerControl::notice().kind==Notice::Drain);
+    // Unplugging hands over to the battery's own warnings.
+    {fake_gpio_value[kPinUsbCurrentOut1]=fake_gpio_value[kPinUsbCurrentOut2]=true;drop(3,level,-30);assert(PowerControl::notice().kind==Notice::None);
+      fake_gpio_value[kPinUsbCurrentOut1]=false;step(1);drop(3,level,0);assert(grantMa()&&PowerControl::notice().kind==Notice::None);}
+  }
   std::cout << "Power control: USB cold start, startup recall, animation, standby, charging, shutdown and battery saver passed\n";
 }

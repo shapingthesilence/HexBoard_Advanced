@@ -4,9 +4,11 @@
 #include "../musical/dynamic_ji.h"
 
 // Dynamic JI on main core 0. Sits between the
-// musical sources and the synth: a key's tones are tuned when they start, and
+// musical sources and the outputs: a key's tones are tuned when they start, and
 // held notes, release tails and arpeggiated notes are retuned as the chord
-// changes. Never called from acquisition. No allocation; fixed tables.
+// changes. The synth's voices are retuned through attach(); MIDI output reads
+// the notes it follows (noteFor, offset) and moves them on onService(). Never
+// called from acquisition. No allocation; fixed tables.
 namespace DynamicTuning {
 
 // How Dynamic JI moves notes. Each sound is saved with its own, and the player
@@ -97,11 +99,24 @@ struct Inputs { int16_t modulation = 0, tiltX = 0, tiltY = 0; uint16_t expressio
 void inputs(const Inputs& in);
 
 // Sources are SynthOutput key indexes (local, linked, Sketchbook). A source's
-// tones are pressed in order before their voices are known; tuned() is the
-// pitch to start each tone at, returned by press().
+// tones are pressed in order before their voices are known, once for every
+// output that plays them; press() returns the pitch to start each tone at. A
+// key's tones are pressed where its events arrive (MidiOutput), before the synth
+// or MIDI plays them, with the arpeggiator off; with it on, the arpeggiator's
+// chord (holdChord) holds them instead.
 int32_t press(unsigned source, unsigned tone, int32_t nominal, uint32_t nowMs);
+// The pitch for an output to start a tone at: its own pressed note, or the
+// arpeggiator's tone of the same key and pitch. Unknown tones keep nominal.
+int32_t tuned(unsigned source, unsigned tone, int32_t nominal);
 void bind(unsigned source, unsigned tone, uint16_t voice, uint32_t generation);
 void release(unsigned source, uint32_t nowMs);
+// For an output that moves its own notes (MIDI): the note a tone follows, its
+// own or the arpeggiator's tone of the same key and pitch (-1: none), and that
+// note's sounding offset in cents (NaN once it is gone: keep the pitch).
+int noteFor(unsigned source, unsigned tone, int32_t nominal);
+float offset(int note);
+// Called after every service (at most every 10 ms), switch on or off.
+void onService(void (*listener)(uint32_t nowMs));
 // The sustain pedal: notes let go while it is down keep sounding, so they stay
 // in the chord until it lifts. Tracked with the switch off too.
 void pedal(bool down, uint32_t nowMs);
@@ -112,7 +127,7 @@ void holdChord(const uint16_t* keys, const int32_t* nominals, unsigned count, ui
 // that tone's own pitch; nominal may be octaves away) and follows it after.
 // A released arpeggiated note keeps following through its tail.
 int32_t follow(unsigned slot, unsigned key, int32_t toneNominal, int32_t nominal, uint16_t voice, uint32_t generation);
-void service(uint32_t nowMs);  // Drift return and tails; at most every 10 ms.
+void service(uint32_t nowMs);  // Drift return, tails and onService's listener; at most every 10 ms.
 void reset();                  // Panic, sound or tuning change.
 
 // For the Performance display: held notes lowest first, each with the colour
@@ -124,6 +139,10 @@ struct View {
   int16_t centi[DynamicJI::kMaxNotes] = {};   // Sounding offset, hundredths of a cent.
   uint16_t harmonic[DynamicJI::kMaxNotes] = {};
   uint8_t color[DynamicJI::kMaxNotes] = {};   // 0..kColors-1, or kColors past eight.
+  // Which key each note comes from and its own pitch (cents of log2 Hz), so
+  // the display can name it.
+  uint16_t key[DynamicJI::kMaxNotes] = {};
+  float nominal[DynamicJI::kMaxNotes] = {};
   bool undertone = false;
   int16_t drift = 0;                           // Hundredths of a cent.
   char label[40] = {};

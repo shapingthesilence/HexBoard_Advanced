@@ -15,6 +15,7 @@
 #include "mono.h"
 #include "fx_rack.h"
 #include "wavetable_patch.h"
+#include "physical_matrix.h"
 #include "tuning_grid.h"
 #include "modulators.h"
 #include "mod_spring.h"
@@ -28,7 +29,11 @@ constexpr unsigned kEngineRoutes=WavetableSynth::kRoutes;
 constexpr uint32_t kMagic = 0x4b4d4248; // HBMK: retunes glide and reach release tails
 constexpr uint32_t kClockHz = 8000000;
 constexpr uint32_t kLeaseMs = 250;
-inline bool leaseExpired(uint32_t now,uint32_t activity){return int32_t(now-activity)>int32_t(kLeaseMs);}
+// A flash write stops main's core 0 for longer than the lease can: 80-270 ms
+// for the settings (measured), more for a worn sector. LeaseHold, sent just
+// before one, stretches the lease until the next frame.
+constexpr uint32_t kLeaseHoldMs = 2000;
+inline bool leaseExpired(uint32_t now,uint32_t activity,uint32_t lease=kLeaseMs){return int32_t(now-activity)>int32_t(lease);}
 enum Kind : uint8_t { On = 1, Off = 2, Pressure = 3, Panic = 4,
                       Retune = 5, Bend = 6, Parameter = 7, Route = 8,
                       PresetBegin = 9, PresetCommit = 10, FxOrder = 11, FxParameter = 12, FxBegin = 13, FxCommit = 14, Tilt = 15, TiltRoute = 16, JoystickInput = 17, ModSetting = 18, ModRoute = 19, FxStep = 20, SampleBegin = 21, SampleData = 22, SampleCommit = 23, SampleConfig = 24, SampleLoop = 25, EngineBegin=26, EngineWord=27, EngineCommit=28, EngineEdit=29, EngineRoute=30, VoiceLimit=31, PlaybackReady=32, BatteryInput=33, ChargeBudget=34, PerformanceInput=35, ControllerRoute=36, MonoConfig=37, Legato=38, FxRoute=39, Metronome=40, SamplerProgress=41, OutputGain=42, CatalogRequest=43, CatalogData=44 };
@@ -67,7 +72,9 @@ constexpr Kind AssetRequest=Kind(60);
 // (0..255 of full scale, both channels) across the whole recording, returned
 // as CatalogData. id is the attack shape: 0-2 the built-ins, 3 the resident
 // recording, named by value (its CRC32) and pressure (its descriptor).
-constexpr Kind AttackShapeRequest=Kind(61);
+constexpr Kind AttackShapeRequest=Kind(61), MatrixWords=Kind(62);
+// Always a frame's first event: main is about to go quiet, for kLeaseHoldMs at most.
+constexpr Kind LeaseHold=Kind(63);
 constexpr unsigned kAttackShapeColumns=128;
 constexpr int32_t kOutputFadeMaxMs=10000;
 constexpr uint16_t kPianoKeyTracking=512;
@@ -91,6 +98,13 @@ constexpr unsigned exciterCapacity(Instrument sound) {
 }
 constexpr uint16_t kPreviewNoteId=533; // Beyond the 133 x four physical tone IDs.
 constexpr uint16_t kTimingNoteId=534;
+// In a Pressure event's `reserved`: part of the note's landing, the depth its
+// strike arrives at: its first real pressure and
+// any deeper value in the next kLandingMs. It travels with a note's priority
+// instead of a continuous control's pacing, and engines take it across one
+// block instead of through their step ramp.
+constexpr uint16_t kLandingPressure=1;
+constexpr uint32_t kLandingMs=60;  // The scanner's landing window (kHallPressureLandingFrames).
 constexpr int32_t kBendLimitQ16 = 2 * 65536;
 // Absolute pitch: signed Q8.24 log2(Hz), independent of MIDI note identity.
 // One step = 1200/16777216 cents. The bounded wire range is 2^-16..2^16 Hz;
@@ -108,6 +122,18 @@ constexpr double kPhysicalBassLogHz = 4.906890595608519;
 inline bool physicalBass(double logHz,float bend=0){return logHz+double(bend)/12<kPhysicalBassLogHz;}
 enum PhysicalParameter : uint8_t { Decay, Loss, Hardness, ReleaseTime,
                                   ExcitationPosition, PickupPosition, Stiffness, OutputLevel, ContactMode, Clearance, ContactMass, Gravity, StrikerResonance, ContactDamping, RightPickupPosition, StereoWidth, ContactStrength, MarbleRate, MarbleCenter, MarbleSpread, TimingRandomness, ExcitationMode, BowForce, BowSpeed, MarbleHardness, MarbleResonance, Drive, DriveCharacter, Irregularity, Preparation, PreparationPosition, ContactStart, SampleDirect };
+// Exact values in the non-bow half of the existing discrete selector.
+// Every other non-bow value retains the original strike. PCM takes priority.
+constexpr uint16_t kFelt=0x5301, kDoubleStrike=0x5302, kScrape=0x5303, kPluck=0x5304;
+// Additional contact models share the Natural bow image, controls and budget.
+constexpr uint16_t kPlectrum=0xb501, kBrush=0xb502;
+constexpr uint16_t kTremolo=0xb510,kReed=0xb511,kJet=0xb512,kEbow=0xb513;
+// Exact selectors in the existing discrete DriveCharacter word. All other
+// words select Bridge in the same three shape bins, including both midpoint encodings.
+constexpr uint16_t kBridgeWarm=0xd501,kPickupWarm=kBridgeWarm+3,kPickupFuzz=kPickupWarm+5;
+constexpr unsigned stringDriveModel(unsigned word){
+  return word>=kBridgeWarm && word<=kPickupFuzz ? 3+word-kBridgeWarm : 3+(word*2+32767)/65535;
+}
 // value: On/Retune=Q8.24 log2(Hz), Bend=semitones, Route=normalized signed depth,
 // Parameter=normalized U16. All are distinguished by the event kind.
 // Retune pressure is a glide time in ms (0: lands at once, as before); a
@@ -119,9 +145,23 @@ constexpr int32_t kPhysicalRoutes[kPhysicalParameters][kPhysicalSources] = {
   {0, 0, 0}, {0, -50000, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, -20000, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
 // Nonmodulatable rows are permanently zero; omit their redundant route events.
 constexpr unsigned kPhysicalPresetEvents=2+4*kPhysicalParameters-15;
-constexpr unsigned kControlBudget=128, kQueueCapacity=kControlBudget+32;
+constexpr unsigned kControlBudget=206, kQueueCapacity=kControlBudget+32;
 constexpr unsigned kTiltRoutes=2*kPhysicalParameters, kTiltPresetEvents=2+kTiltRoutes;
 static_assert(kPhysicalPresetEvents<=kControlBudget,"Keep musical transition reserve");
+// The controls Sync's editor leaves out for an exciter and Contact mode, a bit
+// each. Their connections wait: they neither play nor cost anything until the
+// control is back. Sync's idleControl (physicalRoutes.ts) lists the same ones.
+constexpr uint64_t controlBits(){return 0;}
+template<class... Ids> constexpr uint64_t controlBits(unsigned id,Ids... rest){return uint64_t{1}<<id|controlBits(rest...);}
+constexpr unsigned contactMode(uint16_t word){return (word*8u+65535)/131070;}  // Off, Bounce, Rattle, Mute, Marbles.
+constexpr uint64_t idleControls(bool bow,bool sample,unsigned contact,bool paired=false){
+  return (paired?0:controlBits(PreparationPosition))|
+         (bow?controlBits(Hardness,StrikerResonance,SampleDirect):
+          controlBits(BowForce,BowSpeed)|(sample?controlBits(Hardness,StrikerResonance):controlBits(SampleDirect)))|
+         (contact==4?0:controlBits(MarbleRate,MarbleCenter,MarbleSpread,TimingRandomness,MarbleHardness,MarbleResonance))|
+         (contact&&contact<4?0:controlBits(Clearance,ContactMass,Gravity,ContactDamping))|
+         (contact==3?controlBits(Gravity,ContactDamping):0)|(contact?0:controlBits(ContactStrength));
+}
 inline bool discreteParameter(unsigned id) { return id==OutputLevel || id==ContactMode || id==ExcitationMode || id==DriveCharacter || id==ContactStart; }
 constexpr unsigned kSingleModSettings=PhysicalPitch::kSecondMod, kModSettings=PhysicalPitch::kSettings, kModRoutes=2*kPhysicalParameters;
 static_assert(PhysicalPitch::kOffset==Modulators::kSettings&&PhysicalPitch::kParameters==kPhysicalParameters,"Pitch words follow the envelope and LFO");
@@ -132,8 +172,24 @@ static_assert(PhysicalPitch::kOffset==Modulators::kSettings&&PhysicalPitch::kPar
 // and LFO with their depths, and the ranges of those depths (see PhysicalPitch).
 constexpr uint16_t kModDefaults[kSingleModSettings]={14000,30000,42000,34000,0,0,32768,0,30000,0,65535,0,0,0,0,0,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768,32768};
 inline uint16_t defaultModSetting(unsigned id){
+  if(id>=PhysicalPitch::kExtensions){
+    using namespace PhysicalPitch;
+    if(id==extension(PairRing)||id==extension(PairPitch))return 32768;
+    if(id==extension(PairPoint))return 22937;
+    if(id==kPartnerAlone)return 0;
+    const unsigned col=(id-kExtensions)%kExtStride;
+    return col&&col<=kExtSources?kNeutral:0;
+  }
+  if(id>=PhysicalPitch::kKeyRoutes)return id<PhysicalPitch::kKeyRanges?PhysicalPitch::kNeutral:0;
+  if(id>=PhysicalPitch::kContourRoutes)return id<PhysicalPitch::kContourRoutes+PhysicalPitch::kSourceCount?PhysicalPitch::kNeutral:0;
+  if(id>=PhysicalPitch::kContour)return 0;
+  if(id>=PhysicalPitch::kDetailRoutes)return (id-PhysicalPitch::kDetailRoutes)%PhysicalPitch::kDetailStride<PhysicalPitch::kSourceCount?PhysicalPitch::kNeutral:0;
+  if(id==PhysicalPitch::kPartnerTune)return 2400;
+  if(id==PhysicalPitch::kPartnerMix||id==PhysicalPitch::kPartnerTone)return 50;
   if(id<kSingleModSettings)return kModDefaults[id];
   if(id<PhysicalPitch::kSecondRoutes)return kModDefaults[id-PhysicalPitch::kSecondMod];
+  if(id==PhysicalPitch::kCoarse)return PhysicalPitch::kSemitones;
+  if(id>=PhysicalPitch::kCoarseRoutes&&id<PhysicalPitch::kCoarseRanges)return PhysicalPitch::kNeutral;
   if(id>=PhysicalPitch::kRanges)return 0;
   return PhysicalPitch::kNeutral;
 }
@@ -142,6 +198,33 @@ inline bool validModSetting(unsigned id,int32_t value){
   if(value<0||value>65535||id>=kModSettings)return false;
   if(id<Modulators::kSettings)return Modulators::validSetting(id,unsigned(value));
   if(id>=kSecondMod&&id<kSecondRoutes)return Modulators::validSetting(id-kSecondMod,unsigned(value));
+  if(id>=kExtensions)return validExtension(id,unsigned(value));
+  if(id>=kKeyRoutes){
+    const auto allowed=[](unsigned row){return row<kKeyRows&&keyTarget(row)&&
+        (row>=kPhysicalParameters||!discreteParameter(row)||row==OutputLevel);};
+    if(id<kKeyRanges)return allowed(id-kKeyRoutes)||value==kNeutral;
+    for(unsigned i=0;i<8;++i){
+      unsigned range=(value>>(2*i))&3;
+      if(range&&(range>=Modulation::RangeCount||!allowed(8*(id-kKeyRanges)+i)))return false;
+    }
+    return true;
+  }
+  if(id>=kContourRoutes)return id<kContourRoutes+kSourceCount||validCoarseRanges(id-kContourRoutes-kSourceCount,unsigned(value));
+  if(id>=kContour)return id!=kCustomBody||value<=1;
+  if(id>=kDetailRoutes){
+    const unsigned col=(id-kDetailRoutes)%kDetailStride;
+    if(id>=detailStart(4)&&col<kSourceCount&&!PhysicalMatrix::globalSource(col))return value==kNeutral;
+    return col<kSourceCount||validCoarseRanges(col-kSourceCount,unsigned(value));
+  }
+  if(id==kSurface)return value<=200;
+  if(id==kPartnerTone||id==kPartnerMix)return value<=100;
+  if(id==kPartnerTune)return value<=4800;
+  if(id==kTouchNode)return value<=7;
+  if(id==kPartner)return value<=4||ratio(value);
+  if(id==kPickup)return value<=3;
+  if(id==kCoarse)return unsigned(value)<=2*kSemitones;
+  if(id>=kCoarseRanges)return validCoarseRanges(id-kCoarseRanges,unsigned(value));
+  if(id>=kCoarseRoutes)return true;
   if(id>=kRanges)return validRanges(id-kRanges,unsigned(value));
   if(id>=kSecondPitch||id<kSpringRoutes)return true;
   const bool secondRoute=id>=kSecondRoutes;
@@ -154,7 +237,7 @@ inline bool validModSetting(unsigned id,int32_t value){
 // words stay neutral on both sides and are not sent.
 inline bool modRouteSent(unsigned id){return !discreteParameter(id)||id==OutputLevel;}
 inline bool modSettingSent(unsigned id){return id<PhysicalPitch::kSpringRoutes||!discreteParameter(id-PhysicalPitch::kSpringRoutes);}
-constexpr unsigned kModPresetEvents=2+(kModSettings+1)/2+(kModRoutes-8)/2;
+constexpr unsigned kModPresetEvents=2+(PhysicalPitch::kContour+1)/2+(kModRoutes-8)/2;
 // Physical Strings' depths are Modulation depth words, grouped on the wire and
 // in stored sounds as they were added: source is the Physical source id.
 inline bool validPhysicalRoute(unsigned id,unsigned source,int32_t word){
@@ -163,7 +246,15 @@ inline bool validPhysicalRoute(unsigned id,unsigned source,int32_t word){
 }
 inline bool validModRoute(unsigned id,unsigned source,int32_t word){return source<2&&validPhysicalRoute(id,source+5,word);}
 inline bool validControllerRoute(unsigned id,unsigned source,int32_t word){return source<2&&validPhysicalRoute(id,source+7,word);}
+// Four words per event leave the entire musical transition reserve intact.
+constexpr unsigned kMatrixStart=(kModSettings+3)&~3u;
+constexpr unsigned kMatrixEvents=2+(kMatrixStart+PhysicalMatrix::kWords)/4+(kModRoutes-8)/2;
+static_assert(kMatrixEvents<=kControlBudget && kPhysicalParameters+1==PhysicalMatrix::kRack/PhysicalMatrix::kColumns);
+inline bool validMatrixWord(unsigned i,unsigned v){
+  return i<kModSettings?validModSetting(i,v):i<kMatrixStart?v==0:i<kMatrixStart+PhysicalMatrix::kWords;
+}
 static_assert(kModPresetEvents<=kControlBudget,"Modulation transaction must retain musical reserve");
+inline float ringStretch(float value){return std::max(0.f,5.f*value-4.f);}
 inline float releaseSeconds(float value) {
   return value<=.8f ? .03f+.7125f*value : .6f*std::exp(14.978661f*(value-.8f));
 }
@@ -233,7 +324,7 @@ inline bool valid(const Frame& f) {
     const auto& e = f.events[i];
     const bool pianoKey=(e.kind==On||e.kind==Off)&&e.reserved>kPianoKeyTracking&&e.reserved<=kPianoKeyTracking+133;
     const bool noteKey=(e.kind==On&&e.reserved<=266)||pianoKey;
-    if ((e.reserved && !(noteKey||(e.kind==SamplerProgress&&e.reserved==1)||e.kind==FxParameter)) || e.kind < On || e.kind > AttackShapeRequest || e.velocity > 127) return false;
+    if ((e.reserved && !(noteKey||(e.kind==SamplerProgress&&e.reserved==1)||e.kind==FxParameter||(e.kind==Pressure&&e.reserved==kLandingPressure))) || e.kind < On || e.kind > LeaseHold || e.velocity > 127) return false;
     if(pianoKey&&(!e.id||!e.generation))return false;
     if(e.kind==KeyDamper&&(!e.id||e.id>133||e.generation||e.value||e.velocity))return false;
     if(e.kind>=TuningBegin&&e.kind<=TuningCommit){
@@ -258,6 +349,7 @@ inline bool valid(const Frame& f) {
     if(e.kind==ShapeRequest&&(!e.generation||e.id>kShapeTable-kShapeFrames||e.id%kShapeFrames||e.timestamp_us||e.pressure||e.velocity))return false;
     if(e.kind==CatalogData&&(!e.generation||e.velocity>12||(e.velocity==12&&(e.id||e.pressure||e.timestamp_us||e.value<=0||e.value>255))))return false;
     if(e.kind==OutputGain&&(e.id||e.generation||e.pressure||e.velocity||e.value<0||e.value>12))return false;
+    if(e.kind==LeaseHold&&(&e!=f.events||e.id||e.generation||e.pressure||e.velocity||e.timestamp_us||e.value))return false;
     if(e.kind==LfoTempo&&(e.id||e.generation||e.pressure||e.velocity||e.timestamp_us||e.value<0||e.value>50000))return false;
     if(e.kind==OutputFade&&(e.id||e.generation||e.pressure||e.velocity||e.timestamp_us||e.value<0||e.value>kOutputFadeMaxMs))return false;
     if(e.kind==SamplerProgress&&(e.timestamp_us>3||e.pressure>(e.reserved?Sampler::kAssets:Sampler::kResidentAssets)||e.id>e.pressure||e.velocity>Sampler::kHeld||e.value<0||uint32_t(e.value)>e.generation||e.generation>0x40000000u||(e.timestamp_us==2&&(e.id!=e.pressure||!e.id||!e.velocity))))return false;
@@ -282,8 +374,11 @@ inline bool valid(const Frame& f) {
         !Modulation::validWord(e.value,SynthFx::sourceOf(2*e.velocity))||e.generation>uint32_t(Modulation::kWordLimit+65536)||
         (2*e.velocity+1>=SynthFx::kSources?e.generation!=65536:!Modulation::validWord(int32_t(e.generation)-65536,SynthFx::sourceOf(2*e.velocity+1)))))return false;
     if(e.kind==FxStep && (e.id>=kVolumeSteps || e.generation || e.value<0 || e.value>65535))return false;
+    if(e.kind==MatrixWords&&(e.pressure||e.velocity||e.timestamp_us||e.id%4||
+       !validMatrixWord(e.id,uint16_t(e.value))||!validMatrixWord(e.id+1,uint32_t(e.value)>>16)||
+       !validMatrixWord(e.id+2,uint16_t(e.generation))||!validMatrixWord(e.id+3,e.generation>>16)))return false;
     if(e.kind==ModSettingsPair&&(e.generation||e.pressure||e.velocity||e.timestamp_us||e.id%2||
-       !validModSetting(e.id,uint32_t(e.value)&65535)||!validModSetting(e.id+1,uint32_t(e.value)>>16)))return false;
+       !validModSetting(e.id,uint32_t(e.value)&65535)||!validMatrixWord(e.id+1,uint32_t(e.value)>>16)))return false;
     if(e.kind==ModSetting && (e.generation || !validModSetting(e.id,e.value)))return false;
     if(e.kind==ModRoutePair&&(e.generation>uint32_t(Modulation::kWordLimit+65536)||e.pressure||e.velocity||e.timestamp_us||
        !validModRoute(e.id,0,e.value)||!validModRoute(e.id,1,int32_t(e.generation)-65536)))return false;
@@ -328,14 +423,14 @@ struct EventQueue {
   uint32_t overflows=0,coalesced=0;
   static Event& value(Stored& s){if constexpr(timed)return s.event;else return s;}
   void assign(unsigned index,const Event& e,uint32_t receivedUs){value(events[index])=e;if constexpr(timed)events[index].receivedUs=receivedUs;}
-  static bool transition(const Event& e){return e.kind==On||e.kind==Off||e.kind==Panic||e.kind==Legato;}
+  static bool transition(const Event& e){return e.kind==On||e.kind==Off||e.kind==Panic||e.kind==Legato||(e.kind==Pressure&&e.reserved==kLandingPressure);}
   void clear(){read=count=transitions=0;}
   void panic(){clear();Event e;e.kind=Panic;assign(0,e,0);count=transitions=1;}
   void erase(unsigned offset){if(transition(value(events[(read+offset)%capacity])))--transitions;for(unsigned i=offset+1;i<count;++i)events[(read+i-1)%capacity]=events[(read+i)%capacity];--count;}
   // A pre-reserved configuration transaction emits unique fields in order.
   // Searching the pending queue to coalesce each field is unnecessary O(n^2).
   bool pushOrdered(const Event& e,uint32_t receivedUs=0){
-    if(e.kind!=Parameter && e.kind!=Route && e.kind!=TiltRoute && e.kind!=ModSetting && e.kind!=ModSettingsPair && e.kind!=ModRoute && e.kind!=ModRoutePair && e.kind!=ControllerRoute && e.kind!=PresetBegin && e.kind!=PresetCommit && e.kind!=FxBegin && e.kind!=FxParameter && e.kind!=FxOrder && e.kind!=FxCommit && e.kind!=FxStep && e.kind!=FxRoute && e.kind!=FxRoutePair && e.kind!=SampleBegin && e.kind!=SampleData && e.kind!=SampleCommit && e.kind!=SampleConfig && e.kind!=SampleLoop && e.kind!=EngineBegin && e.kind!=EngineWord && e.kind!=EngineCommit && e.kind!=EngineEdit && e.kind!=EngineRoute && e.kind!=TuningBegin && e.kind!=TuningData && e.kind!=TuningCommit)return false;
+    if(e.kind!=Parameter && e.kind!=Route && e.kind!=TiltRoute && e.kind!=ModSetting && e.kind!=MatrixWords && e.kind!=ModSettingsPair && e.kind!=ModRoute && e.kind!=ModRoutePair && e.kind!=ControllerRoute && e.kind!=PresetBegin && e.kind!=PresetCommit && e.kind!=FxBegin && e.kind!=FxParameter && e.kind!=FxOrder && e.kind!=FxCommit && e.kind!=FxStep && e.kind!=FxRoute && e.kind!=FxRoutePair && e.kind!=SampleBegin && e.kind!=SampleData && e.kind!=SampleCommit && e.kind!=SampleConfig && e.kind!=SampleLoop && e.kind!=EngineBegin && e.kind!=EngineWord && e.kind!=EngineCommit && e.kind!=EngineEdit && e.kind!=EngineRoute && e.kind!=TuningBegin && e.kind!=TuningData && e.kind!=TuningCommit)return false;
     if(count>=controlLimit)return false;
     assign((read+count++)%capacity,e,receivedUs);return true;
   }
@@ -346,17 +441,17 @@ struct EventQueue {
       for(unsigned i=count;e.kind!=PresetBegin&&e.kind!=PresetCommit&&e.kind!=FxBegin&&e.kind!=FxCommit&&e.kind!=EngineBegin&&e.kind!=EngineCommit&&e.kind!=TuningBegin&&e.kind!=TuningCommit&&i;--i){
         unsigned index=(read+i-1)%capacity;auto& old=value(events[index]);
         if((e.kind==PerformanceInput&&old.kind==PerformanceInput&&e.id!=old.id)||old.kind==On||old.kind==Off||old.kind==Panic||old.kind==Legato||old.kind==MonoConfig||old.kind==PresetBegin||old.kind==PresetCommit||old.kind==FxBegin||old.kind==FxCommit||old.kind==EngineBegin||old.kind==EngineCommit||old.kind==TuningBegin||old.kind==TuningCommit)break;
-        if(old.kind==e.kind&&old.id==e.id&&old.generation==e.generation&&((e.kind!=Route&&e.kind!=TiltRoute&&e.kind!=ModRoute&&e.kind!=ControllerRoute&&e.kind!=FxRoute&&e.kind!=FxParameter)||old.velocity==e.velocity)){const uint16_t glide=e.kind==Retune?std::max(old.pressure,e.pressure):e.pressure;assign(index,e,receivedUs);value(events[index]).pressure=glide;++coalesced;return true;} // Drift return merged into a new reading keeps its glide.
+        if(old.kind==e.kind&&old.id==e.id&&old.generation==e.generation&&((e.kind!=Route&&e.kind!=TiltRoute&&e.kind!=ModRoute&&e.kind!=ControllerRoute&&e.kind!=FxRoute&&e.kind!=FxParameter)||old.velocity==e.velocity)){const uint16_t glide=e.kind==Retune?std::max(old.pressure,e.pressure):e.pressure;const bool was=transition(old);assign(index,e,receivedUs);value(events[index]).pressure=glide;if(was)value(events[index]).reserved=kLandingPressure;else transitions+=transition(e);/* A landing stays one when a later value merges into it. */++coalesced;return true;} // Drift return merged into a new reading keeps its glide.
       }
-      if(count>=controlLimit)return false;
+      if(count>=controlLimit&&!transition(e))return false;
     }
     if(count==capacity){++overflows;panic();return false;}
     assign((read+count++)%capacity,e,receivedUs);transitions+=transition(e);return true;
   }
   unsigned priorityOffset(){
     if(!transitions)return 0;
-    for(unsigned i=0;i<count;++i){const auto kind=value(events[(read+i)%capacity]).kind;
-      if(kind==On||kind==Off||kind==Panic||kind==Legato)return i;
+    for(unsigned i=0;i<count;++i){const auto& queued=value(events[(read+i)%capacity]);const auto kind=queued.kind;
+      if(transition(queued))return i;
       if(kind!=Pressure&&kind!=Retune&&kind!=Bend&&kind!=Tilt&&kind!=Rock&&kind!=KeyDamper)break;
     }
     return 0;

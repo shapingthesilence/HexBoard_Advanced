@@ -575,10 +575,15 @@ int main(int argc,char** argv){
     d->header.heldVoices=1;d->header.tailVoices=0;renderer->reset(source);assert(renderer->activeLimit==1);
     assert(renderer->on(1,1,MusicalSpi::logHzForMidi(60),64));renderer->off(1,1);assert(renderer->on(2,1,MusicalSpi::logHzForMidi(60),64)&&renderer->active()==1);
     d->header.heldVoices=16;d->header.tailVoices=4;renderer->reset(source);assert(renderer->on(1,1,MusicalSpi::logHzForMidi(60),64));
-    // The first pressure after note-on applies at once; later steps only set
+    // The first real pressure after note-on applies at once; later steps only set
     // the target that each block ramps toward (PressureStep, 8 ms).
     d->header.pressureGain=.75f;renderer->pressure(1,1,0);assert(std::abs(renderer->voices[0].gainTarget-renderer->voices[0].velocity*.125f)<1e-6f);
-    renderer->pressure(1,1,65535);assert(renderer->voices[0].pressure==0&&renderer->voices[0].pressureTarget==1);
+    // The zero sent with a note-on is not the landing: the first real value is.
+    renderer->pressure(1,1,32768);assert(std::abs(renderer->voices[0].pressure-.5f)<1e-4f);
+    // A later part of the landing also applies at once; anything else ramps.
+    renderer->pressure(1,1,49152,true);assert(std::abs(renderer->voices[0].pressure-.75f)<1e-4f);
+    renderer->pressure(1,1,32768);assert(std::abs(renderer->voices[0].pressure-.75f)<1e-4f);renderer->voices[0].pressure=.5f;
+    renderer->pressure(1,1,65535);assert(std::abs(renderer->voices[0].pressure-.5f)<1e-4f&&renderer->voices[0].pressureTarget==1);
     {auto& v=renderer->voices[0];unsigned blocks=0;while(v.pressure!=v.pressureTarget&&blocks<100){PressureStep::follow(v.pressure,v.pressureTarget,Sampler::kPressureStep);++blocks;}
      assert(blocks>=8&&blocks<=40);renderer->updateGain(v);assert(std::abs(v.gainTarget-v.velocity*.5f)<1e-6f);
      assert(std::abs(Sampler::kPressureStep-(1-std::exp(-128.f/(44100*.008f))))<1e-6f);}
@@ -602,8 +607,13 @@ int main(int argc,char** argv){
     assert(renderer->on(1,1,MusicalSpi::logHzForMidi(60),64,0,65535,0));
     renderer->prepareBlock(0);
     const float soft=renderer->voices[0].preparedCutoff;
+    // The first pressure applies at once, and the filter reaches its new
+    // coefficients in a straight line across the block rather than in a step.
+    float before[5];memcpy(before,renderer->voices[0].filter,sizeof(before));assert(!renderer->voices[0].filterRamp);
     renderer->pressure(1,1,65535);renderer->prepareBlock(0);
-    assert(soft>1000&&soft<3000&&renderer->voices[0].preparedCutoff>soft);
+    {auto& v=renderer->voices[0];assert(soft>1000&&soft<3000&&v.preparedCutoff>soft&&v.pressure==1);
+     assert(v.filterRamp&&!memcmp(before,v.filter,sizeof(before))&&v.filterTarget[0]>before[0]*4);
+     renderer->render<0>();assert(!v.filterRamp&&!memcmp(v.filter,v.filterTarget,sizeof(v.filter)));}
     renderer->panic();
     assert(renderer->on(1,1,MusicalSpi::logHzForMidi(60),127,65535,65535,0));
     renderer->prepareBlock(0);

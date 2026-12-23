@@ -8,7 +8,7 @@ from pathlib import Path
 
 # Physical kernel images: exciter -> output section and render root.
 EXCITERS = (('strike', 'Strike'), ('sample', 'Sample'), ('clean', 'CleanBow'), ('natural', 'NaturalBow'))
-IMAGES = [(e, f'.hb_physical_{e}', f'render{name}<') for e, name in EXCITERS]
+IMAGES = [(e, f'.hb_physical_{e}', f'render{name}(') for e, name in EXCITERS]
 from check_scanner_ram import find_objdump
 
 # Static SRAM budget. Engines claim the audio heap in whole 4 KiB pages, so

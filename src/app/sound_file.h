@@ -42,6 +42,8 @@ enum class Tag : uint16_t {
   Mono = 16,              // Fields, 32 bits each.
   Performance = 17,       // Arpeggiator settings, 32 bits each.
   PerformanceSteps = 18,  // Arpeggiator steps, 32 bits each.
+  PhysicalMatrixData = 20, // SkyBow route curves, modifiers and shared curves.
+  StringModes = 21,       // Touch node, partner interval and pickup model.
   DynamicJi = 19,         // Its fields, 32 bits each.
 };
 struct SectionHeader { uint16_t tag, bytes; };
@@ -80,9 +82,10 @@ struct Physical : Sound {
   uint16_t settings[MusicalSpi::kModSettings] = {};
   int32_t modulation[MusicalSpi::kModRoutes] = {}, controllers[MusicalSpi::kPhysicalParameters * 2] = {};
   SynthOutput::SampleState sample;
+  PhysicalMatrix::Patch matrix;
   // frames: the recording's length, in the file or on the board.
   bool valid(unsigned frames) const {
-    if (!Sound::valid() || frames != sample.length || frames > SampleProtocol::kFrames || sample.uploading || (sample.enabled && !frames) || !SampleProtocol::validLoop(sample.loop, frames)) return false;
+    if (!matrix.valid() || !Sound::valid() || frames != sample.length || frames > SampleProtocol::kFrames || sample.uploading || (sample.enabled && !frames) || !SampleProtocol::validLoop(sample.loop, frames)) return false;
     for (unsigned i = 0; i < MusicalSpi::kPhysicalParameters * 3; ++i) if (!Modulation::validWord(routes[i], Modulation::fromPhysical(i % 3))) return false;
     for (unsigned i = 0; i < MusicalSpi::kTiltRoutes; ++i) if (!Modulation::validWord(tilt[i], Modulation::fromPhysical(i % 2 + 3))) return false;
     for (unsigned i = 0; i < MusicalSpi::kModRoutes; ++i) if (!Modulation::validWord(modulation[i], Modulation::fromPhysical(i % 2 + 5))) return false;
@@ -94,13 +97,14 @@ struct Physical : Sound {
 
 // Physical Strings keeps its depths in five tables, as they were added. These
 // find one by the control and source it joins; kPitchControl is its pitch.
-constexpr unsigned kPitchControl = 255;
+constexpr unsigned kCoarseControl = 254, kPitchControl = 255;
 struct Depth { int32_t value = 0; unsigned range = 0; };
 inline int32_t* routeWord(Physical& p, unsigned control, unsigned source) {
   return source < 3 ? &p.routes[control * 3 + source] : source < 5 ? &p.tilt[control * 2 + source - 3] : source < 7 ? &p.modulation[control * 2 + source - 5] : &p.controllers[control * 2 + source - 7];
 }
 inline Depth depthOf(Physical& p, unsigned control, unsigned source) {
   using namespace PhysicalPitch;
+  if (control == kCoarseControl) return {int32_t(p.settings[kCoarseRoutes+source])-int32_t(kNeutral),coarseRange(p.settings,source)};
   if (control != kPitchControl && source < 9) { const int32_t word = *routeWord(p, control, source); return {Modulation::wordDepth(word), Modulation::wordRange(word)}; }
   const unsigned word = control == kPitchControl ? pitchRouteWord(source) : source == kSpringSource ? kSpringRoutes + control : secondRouteWord(control, source - kSecondSource);
   const unsigned range = control == kPitchControl ? storedRange(p.settings, pitchRangeIndex(source)) : source == kSpringSource ? 0 : storedRange(p.settings, secondRangeIndex(control, source - kSecondSource));
@@ -108,6 +112,12 @@ inline Depth depthOf(Physical& p, unsigned control, unsigned source) {
 }
 inline void setDepth(Physical& p, unsigned control, unsigned source, Depth d) {
   using namespace PhysicalPitch;
+  if (control == kCoarseControl) {
+    p.settings[kCoarseRoutes+source]=uint16_t(d.value+int32_t(kNeutral));
+    auto& word=p.settings[kCoarseRanges+source/8];
+    const unsigned shift=2*(source%8);
+    word=uint16_t((word&~(3u<<shift))|(d.range<<shift));return;
+  }
   if (control != kPitchControl && source < 9) { *routeWord(p, control, source) = Modulation::depthWord(d.value, d.range); return; }
   const unsigned word = control == kPitchControl ? pitchRouteWord(source) : source == kSpringSource ? kSpringRoutes + control : secondRouteWord(control, source - kSecondSource);
   p.settings[word] = uint16_t(d.value + int32_t(kNeutral));
@@ -194,14 +204,19 @@ inline unsigned write(Physical& s, uint8_t* out) {
   Writer w(out);
   w.words(Tag::Parameters, s.values, MusicalSpi::kPhysicalParameters);
   w.words(Tag::Modulator1, s.settings, Modulators::kSettings); w.words(Tag::Modulator2, s.settings + kSecondMod, Modulators::kSettings);
-  w.words(Tag::Pitch, s.settings + kPitch, 1);
+  const uint16_t pitch[]={s.settings[kPitch],s.settings[kCoarse]};
+  w.words(Tag::Pitch,pitch,pitch[1]==kSemitones?1:2);
   w.list(Tag::Connections, [&](auto add) {
-    for (unsigned i = 0; i <= MusicalSpi::kPhysicalParameters; ++i) for (unsigned source = 0; source < Modulation::kPhysicalSources; ++source) {
-      const unsigned control = i < MusicalSpi::kPhysicalParameters ? i : kPitchControl; const Depth d = depthOf(s, control, source);
+    for (unsigned i = 0; i < MusicalSpi::kPhysicalParameters+2; ++i) for (unsigned source = 0; source < Modulation::kPhysicalSources; ++source) {
+      const unsigned control = i < MusicalSpi::kPhysicalParameters ? i : i==MusicalSpi::kPhysicalParameters?kPitchControl:kCoarseControl; const Depth d = depthOf(s, control, source);
       if (d.value || d.range) add(ConnectionEntry{uint8_t(control), uint8_t(Modulation::fromPhysical(source)), uint8_t(d.range), 0, d.value});
     }
   });
   w.fieldsOf(Tag::Sample, s.sample);
+  unsigned end=kSettings;
+  while(end>kTouchNode && s.settings[end-1]==MusicalSpi::defaultModSetting(end-1))--end;
+  if(end>kTouchNode)w.words(Tag::StringModes,s.settings+kTouchNode,end-kTouchNode);
+  if(!s.matrix.empty())w.words(Tag::PhysicalMatrixData,s.matrix.words,PhysicalMatrix::kWords);
   writeCommon(w, s);
   return w.size();
 }
@@ -285,6 +300,7 @@ inline bool read(const uint8_t* bytes, unsigned size, Wavetable& s, ReadMode mod
 inline bool read(const uint8_t* bytes, unsigned size, Physical& s, ReadMode mode = ReadMode::Play) {
   using namespace PhysicalPitch;
   bool found = false;
+  s.matrix={};
   std::copy_n(MusicalSpi::kPhysicalDefaults, MusicalSpi::kPhysicalParameters, s.values);
   for (unsigned i = 0; i < MusicalSpi::kModSettings; ++i) s.settings[i] = MusicalSpi::defaultModSetting(i);
   const bool whole = sections(bytes, size, [&](const Section& in) {
@@ -292,12 +308,17 @@ inline bool read(const uint8_t* bytes, unsigned size, Physical& s, ReadMode mode
       case Tag::Parameters: in.words(s.values, MusicalSpi::kPhysicalParameters); found = true; break;
       case Tag::Modulator1: in.words(s.settings, Modulators::kSettings); break;
       case Tag::Modulator2: in.words(s.settings + kSecondMod, Modulators::kSettings); break;
-      case Tag::Pitch: in.words(s.settings + kPitch, 1); break;
+      case Tag::Pitch: {
+        uint16_t pitch[]={s.settings[kPitch],s.settings[kCoarse]};
+        in.words(pitch,2);s.settings[kPitch]=pitch[0];s.settings[kCoarse]=pitch[1];break;
+      }
       case Tag::Connections: in.each<ConnectionEntry>([&](const ConnectionEntry& e) {
         const int source = physicalSource(e.source);
-        if (source >= 0 && (e.control == kPitchControl || e.control < MusicalSpi::kPhysicalParameters) && e.range < Modulation::RangeCount) setDepth(s, e.control, unsigned(source), {e.depth, e.range});
+        if (source >= 0 && (e.control == kPitchControl || e.control == kCoarseControl || e.control < MusicalSpi::kPhysicalParameters) && e.range < Modulation::RangeCount) setDepth(s, e.control, unsigned(source), {e.depth, e.range});
         else in.understood = false;
       }); break;
+      case Tag::StringModes: in.words(s.settings+kTouchNode,kSettings-kTouchNode); break;
+      case Tag::PhysicalMatrixData: in.words(s.matrix.words,PhysicalMatrix::kWords); break;
       case Tag::Sample: in.fieldsOf(s.sample); break;
       default: readCommon(in, s);
     }
@@ -318,9 +339,15 @@ template<class Read> bool find(Read read, unsigned size, Tag tag, unsigned& at, 
 }
 
 // The most a sound's sections can take, with every connection in use.
-constexpr unsigned kSections = 19;
-constexpr unsigned kCommonBytes = sizeof(MusicalSpi::FxRack) + SynthFx::kTargets * SynthFx::kSources * sizeof(RackEntry) + 4 * (28 + 2 + Arpeggio::kWords + 13);
+constexpr unsigned kSections = 20;
+// Rack connections are written as RackEntry records only. Do not count
+// their in-memory depth table a second time. Keep the old read bound below.
+constexpr unsigned kCommonBytes = sizeof(MusicalSpi::FxRack) - sizeof(MusicalSpi::FxRack::routes)
+    + SynthFx::kTargets * SynthFx::kSources * sizeof(RackEntry) + 4 * (28 + 3 + Arpeggio::kWords + 13);
 constexpr unsigned kWavetableBytes = sizeof(WavetableSynth::Patch) + sizeof(SynthOutput::AssetNames) + WavetableSynth::kRoutes * sizeof(RouteEntry) + WavetableSynth::kModifiers * sizeof(ModifierEntry);
-constexpr unsigned kPhysicalBytes = 2 * (MusicalSpi::kPhysicalParameters + 2 * Modulators::kSettings + 1) + (MusicalSpi::kPhysicalParameters + 1) * Modulation::kPhysicalSources * sizeof(ConnectionEntry) + 4 * 9;
-constexpr unsigned kMaxBytes = kSections * (sizeof(SectionHeader) + 3) + kCommonBytes + std::max(kWavetableBytes, kPhysicalBytes);
+constexpr unsigned kPhysicalBytes = sizeof(PhysicalMatrix::Patch) + 18 + 2*(PhysicalPitch::kSettings-PhysicalPitch::kDetailRoutes) + 2 * (MusicalSpi::kPhysicalParameters + 2 * Modulators::kSettings + 2) + (MusicalSpi::kPhysicalParameters + 2) * Modulation::kPhysicalSources * sizeof(ConnectionEntry) + 4 * 9;
+constexpr unsigned kPreviousMax = 19 * 7 + 712 + 20 * 7 * 8 + 4 * (28 + 2 + 56 + 13)
+    + 2 * (33 + 2 * 18 + 1) + 34 * 12 * 8 + 4 * 9;
+constexpr unsigned kMaxBytes = std::max(kPreviousMax, unsigned(kSections * (sizeof(SectionHeader) + 3) + kCommonBytes
+    + std::max(kWavetableBytes, kPhysicalBytes)));
 }

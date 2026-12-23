@@ -142,6 +142,9 @@ struct Voice {
   unsigned level=0,oldLevel=0,band=0,oldBand=0,transition=0;
   float velocity=0,pressure=0,filter[5]={},gain=0,gainTarget=0;
   float preparedCutoff=-1,preparedResonance=-1,pressureTarget=0;bool pressureFresh=false;
+  // The filter's coefficients are computed once a block and reached in a
+  // straight line across it, so a pressure or motion step never lands at once.
+  float filterTarget[5]={};bool filterRamp=false;
   uint16_t damperKey=65535;
   float damperGain=1, damperRate=0, damperForce=0;
   bool releaseAccentPlayed=false;
@@ -328,7 +331,7 @@ struct Renderer {
     if(v.id)++stats.steals;
     v.steal.clear();
     // Keep the caches allocated; resetting voice controls is bounded metadata.
-    v.id=id;v.generation=generation;v.zone=zone;v.glide={};v.age=++age;v.held=true;v.sustained=false;v.looped=v.oldLooped=false;v.position=0;v.pitch=double(z.fixed?d.assets[z.asset].root:pitch)/(1<<24);v.increment=1;v.transition=0;v.strikeVelocity=(z.fixedVelocity?z.fixedVelocity:velocity)/127.f;v.velocity=z.velocityCurve==2?1:v.strikeVelocity;if(z.velocityCurve==1)v.velocity*=v.velocity;else if(z.velocityCurve>=3)v.velocity=z.velocityCurve==cachedVelocityCurve?velocityTable[z.fixedVelocity?z.fixedVelocity:velocity]:powf(v.velocity,(z.velocityCurve-3)*.02f);v.pressure=v.pressureTarget=pressure/65535.f;v.pressureFresh=true;v.envelope={};v.noteMidi=z.fixedNote>=0?z.fixedNote:69+(v.pitch-std::log2(440.0))*12;v.modulation=d.motionFor(zone);v.motionFrames=0;v.motionReleased=-1;v.motionReleaseValue=0;const auto& m=motion(v);v.envelope.startEnvelope();v.envelopeFrom=v.envelopeTo=0;v.releaseSeconds=release(v);v.holdSeconds=keyTime(z.hold,m.volHoldKey,v.noteMidi);v.volumeDecay=m.volDecayKey?keyTime(z.decay<0?d.header.decay:z.decay,m.volDecayKey,v.noteMidi):-1;v.filters[0]={};v.filters[1]={};v.lastOutput[0]=v.lastOutput[1]=0;v.preparedCutoff=v.preparedResonance=-1;v.gain=0;updateGain(v);v.level=~0u;
+    v.id=id;v.generation=generation;v.zone=zone;v.glide={};v.age=++age;v.held=true;v.sustained=false;v.looped=v.oldLooped=false;v.position=0;v.pitch=double(z.fixed?d.assets[z.asset].root:pitch)/(1<<24);v.increment=1;v.transition=0;v.strikeVelocity=(z.fixedVelocity?z.fixedVelocity:velocity)/127.f;v.velocity=z.velocityCurve==2?1:v.strikeVelocity;if(z.velocityCurve==1)v.velocity*=v.velocity;else if(z.velocityCurve>=3)v.velocity=z.velocityCurve==cachedVelocityCurve?velocityTable[z.fixedVelocity?z.fixedVelocity:velocity]:powf(v.velocity,(z.velocityCurve-3)*.02f);v.pressure=v.pressureTarget=pressure/65535.f;v.pressureFresh=true;v.filterRamp=false;v.envelope={};v.noteMidi=z.fixedNote>=0?z.fixedNote:69+(v.pitch-std::log2(440.0))*12;v.modulation=d.motionFor(zone);v.motionFrames=0;v.motionReleased=-1;v.motionReleaseValue=0;const auto& m=motion(v);v.envelope.startEnvelope();v.envelopeFrom=v.envelopeTo=0;v.releaseSeconds=release(v);v.holdSeconds=keyTime(z.hold,m.volHoldKey,v.noteMidi);v.volumeDecay=m.volDecayKey?keyTime(z.decay<0?d.header.decay:z.decay,m.volDecayKey,v.noteMidi):-1;v.filters[0]={};v.filters[1]={};v.lastOutput[0]=v.lastOutput[1]=0;v.preparedCutoff=v.preparedResonance=-1;v.gain=0;updateGain(v);v.level=~0u;
     v.damperKey=65535;v.damperGain=1;v.damperRate=v.damperForce=0;
     v.exactPitch=exactPitch&&!z.fixed;
     v.releaseAccentPlayed=false;v.recentLevel=0;
@@ -346,7 +349,7 @@ struct Renderer {
   void retune(uint16_t id,uint32_t generation,int32_t pitch,unsigned glideMs=0){if(waitingEvent(MusicalSpi::Retune,id,generation,pitch))return;const int i=find(id,generation);if(i>=0&&!source.directory->zones[voices[i].zone].fixed){auto& v=voices[i];const double to=double(pitch)/(1<<24);MonoSynth::retune(v.glide,float(v.pitch),float(to),glideMs,float(kBlock)/kRate);v.pitch=to;v.exactPitch=true;}}
   void updateGain(Voice& v){const auto& p=source.directory->header;v.gainTarget=v.velocity*source.directory->zones[v.zone].gain*.5f*(1-p.pressureGain+p.pressureGain*v.pressure);}
   // The first value after note-on applies at once; later ones ramp per block.
-  void pressure(uint16_t id,uint32_t generation,uint16_t value){if(waitingEvent(MusicalSpi::Pressure,id,generation,0,value))return;const int i=find(id,generation);if(i<0)return;auto& v=voices[i];v.pressureTarget=value/65535.f;if(v.pressureFresh){v.pressureFresh=false;v.pressure=v.pressureTarget;updateGain(v);}}
+  void pressure(uint16_t id,uint32_t generation,uint16_t value,bool landing=false){if(waitingEvent(MusicalSpi::Pressure,id,generation,0,value))return;const int i=find(id,generation);if(i<0)return;auto& v=voices[i];v.pressureTarget=value/65535.f;if(v.pressureFresh||landing){v.pressureFresh=v.pressureFresh&&!value;v.pressure=v.pressureTarget;updateGain(v);}}  // A landing skips the step ramp; the zero sent with a note-on is not one.
   double scale(const Asset& a,unsigned level)const{return level==0?1:a.mode==1?double(source.directory->levels[a.firstLevel+level].frames)/a.frames:1.0/(1u<<level);}
   template<unsigned Capacity> bool stage(Voice& v,Window<Capacity>& w,unsigned level,double position,double increment,unsigned outputFrames=kBlock,bool looped=false){
     const auto& d=*source.directory;const auto& a=d.assets[d.zones[v.zone].asset];const double factor=scale(a,level);w.channels=a.channels;
@@ -410,10 +413,13 @@ struct Renderer {
       const float cutoff=std::clamp(std::min(header.cutoff,d.zones[v.zone].cutoff)*
         (.25f+.75f*(1-header.pressure+v.pressure*header.pressure))*(cents?exp2f(cents/1200):1),40.f,19000.f);
       const float resonance=d.zones[v.zone].resonance<0?d.header.resonance:d.zones[v.zone].resonance;
-      if(cutoff==v.preparedCutoff&&resonance==v.preparedResonance)continue;v.preparedCutoff=cutoff;v.preparedResonance=resonance;
+      if(cutoff==v.preparedCutoff&&resonance==v.preparedResonance)continue;
+      const bool first=v.preparedCutoff<0;v.preparedCutoff=cutoff;v.preparedResonance=resonance;
       const float omega=6.283185307179586f*cutoff/kRate;
       const float c=cosf(omega),alpha=sinf(omega)/(2*resonance),inverse=1/(1+alpha);
-      v.filter[0]=(1-c)*.5f*inverse;v.filter[1]=(1-c)*inverse;v.filter[2]=v.filter[0];v.filter[3]=-2*c*inverse;v.filter[4]=(1-alpha)*inverse;
+      float* f=v.filterTarget;f[0]=(1-c)*.5f*inverse;f[1]=(1-c)*inverse;f[2]=f[0];f[3]=-2*c*inverse;f[4]=(1-alpha)*inverse;
+      // A note's first block starts on its coefficients; later ones ramp to them in render().
+      if(first)memcpy(v.filter,f,sizeof(v.filter));else v.filterRamp=true;
     }}
   }
   void finishBlock(){++blocks;for(const auto& counts:staged){stats.rejected+=counts.rejected;stats.starved+=counts.starved;stats.levelChanges+=counts.changes;if(stats.firstStarvedZone==65535&&counts.firstStarvedZone!=65535){stats.firstStarvedZone=counts.firstStarvedZone;stats.firstStarvedFrame=counts.firstStarvedFrame;}}}
@@ -431,7 +437,10 @@ struct Renderer {
       const unsigned available=looping(v,a)?kBlock:std::min(kBlock,unsigned(std::max(0.0,std::ceil((a.frames-v.position)/v.increment))));unsigned rendered=0;
       const float envelopeStep=(v.envelopeTo-v.envelopeFrom)*(1.f/kBlock);float envelope=v.envelopeFrom;
       const float panLeft=std::min(1.f,1-z.pan),panRight=std::min(1.f,1+z.pan);
+      // Straight lines between two stable coefficient sets stay stable.
+      float filterStep[5]={};if(v.filterRamp)for(unsigned i=0;i<5;++i)filterStep[i]=(v.filterTarget[i]-v.filter[i])*(1.f/kBlock);
       for(unsigned n=0;n<available;++n){++rendered;envelope+=envelopeStep;v.gain+=(v.gainTarget-v.gain)*.02f;
+        if(v.filterRamp)for(unsigned i=0;i<5;++i)v.filter[i]+=filterStep[i];
         float stereo[2]={};
         if(v.stagingOk){
           if(a.channels==2){v.window.template sampleStereo<Worker>(kernels,v.band,phase,stereo);if(v.transition){float old[2];v.oldWindow.template sampleStereo<Worker>(kernels,v.oldBand,oldPhase,old);for(unsigned c=0;c<2;++c)stereo[c]=old[c]+(stereo[c]-old[c])*(1-float(v.transition)/kTransition);}for(unsigned c=0;c<2;++c)stereo[c]=v.filters[c].next(stereo[c],v.filter)*envelope*v.gain;}
@@ -442,6 +451,7 @@ struct Renderer {
         out[n*2]+=stereo[0]*panLeft;out[n*2+1]+=stereo[1]*panRight;
         phase+=step;if(v.transition){oldPhase+=oldStep;--v.transition;}
       }
+      if(v.filterRamp){memcpy(v.filter,v.filterTarget,sizeof(v.filter));v.filterRamp=false;}
       if(d.header.pianoDamper)v.recentLevel=std::max(.8f*v.recentLevel,std::max(std::abs(v.lastOutput[0]),std::abs(v.lastOutput[1])));
       v.steal.advance(kBlock);
       if(v.envelope.done()||!v.damperGain||v.steal.finished())v.id=0;

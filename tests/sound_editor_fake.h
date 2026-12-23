@@ -34,13 +34,11 @@ struct FakeSound : SoundEditor::Host {
        !SynthFx::validRoutes([&](unsigned t,unsigned s){return next.routes[t][s];})||!fits(patch,next))return false;
     effects=next;++rackEdits;return true;
   }
-  uint16_t fx(unsigned row,unsigned column)override{return effects.values[row][column];}
   bool setFx(unsigned row,unsigned column,uint16_t value)override{auto next=effects;next.values[row][column]=value;return apply(next);}
-  int32_t fxRoute(unsigned target,unsigned source)override{return effects.routes[target][source];}
+  unsigned fxReads=0;
   bool setFxRoute(unsigned target,unsigned source,int32_t depth)override{auto next=effects;next.routes[target][source]=depth;return apply(next);}
-  unsigned fxSlot(unsigned slot)override{return effects.order[slot];}
   bool setFxOrder(const uint8_t* order)override{auto next=effects;for(unsigned i=0;i<SynthFx::kSlots;++i)next.order[i]=order[i];return apply(next);}
-  void rack(MusicalSpi::FxRack& out)override{out=effects;}
+  const MusicalSpi::FxRack& rack() override{++fxReads;return effects;}
   bool setRack(const MusicalSpi::FxRack& next)override{return apply(next);}
   bool budgetRejected()override{const bool was=rejected;rejected=false;return was;}
   unsigned load()override{return DspBudget::cost(patch,effects)*100/DspBudget::kLimitUs;}

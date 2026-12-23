@@ -3,6 +3,7 @@
 #include "modulators.h"
 #include "rack_filter.h"
 #include "mod_spring_shared.h"
+#include "pressure_step_shared.h"
 #include "volume_steps.h"
 #include "reverb.h"
 #include "ensemble.h"

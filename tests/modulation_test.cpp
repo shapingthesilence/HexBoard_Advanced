@@ -59,7 +59,39 @@ int main(){
 
   // Physical's 16-bit depths and their ranges, kept in the settings block.
   {using namespace PhysicalPitch;uint16_t s[kSettings];for(unsigned i=0;i<kSettings;++i)s[i]=MusicalSpi::defaultModSetting(i);
-   assert(s[kRanges]==0&&kRanges==148&&kSettings==158&&MusicalSpi::kModPresetEvents<=MusicalSpi::kControlBudget);
+   assert(s[kRanges]==0&&kRanges==148&&kCoarse==158&&s[kCoarse]==24&&kTouchNode==173&&kContour==292&&kContourRoutes==326&&kKeyRoutes==340&&kExtensions==390&&kPartnerAlone==502&&kSettings==503&&MusicalSpi::kModPresetEvents<=MusicalSpi::kControlBudget);
+   for(unsigned i=0;i<kSourceCount;++i)assert(s[kCoarseRoutes+i]==kNeutral&&!coarseRange(s,i));
+   for(unsigned id=kTouchNode;id<kDetailRoutes;++id){
+     const unsigned limits[]={7,4,3,4800,100,100,200};
+     const unsigned limit=limits[id-kTouchNode];
+     assert(MusicalSpi::validModSetting(id,s[id])&&MusicalSpi::validModSetting(id,limit)&&!MusicalSpi::validModSetting(id,limit+1));
+   }
+   for(unsigned row=0;row<ExtensionCount;++row){
+     const auto base=extension(row);
+     assert(s[base]==(row==PairRing||row==PairPitch?32768:row==PairPoint?22937:0));
+     for(unsigned src=0;src<kExtSources;++src){
+       assert(s[base+1+src]==kNeutral&&MusicalSpi::validModSetting(base+1+src,65535));
+       const auto cell=PhysicalMatrix::kExtension+row*kExtSources+src;
+       assert(PhysicalMatrix::validCell(cell)&&PhysicalMatrix::voiceCell(cell)==(kKeyRows+row)*kExtSources+src);
+     }
+     assert(!MusicalSpi::validModSetting(base+15,1<<10));
+   }
+   assert(!s[kPartnerAlone]&&MusicalSpi::validModSetting(kPartnerAlone,1)&&!MusicalSpi::validModSetting(kPartnerAlone,2));
+   assert(!PhysicalMatrix::validCell(PhysicalMatrix::kCells));
+   for(unsigned mode:{256u,289u,511u})assert(MusicalSpi::validModSetting(kPartner,mode));
+   for(unsigned mode:{255u,512u})assert(!MusicalSpi::validModSetting(kPartner,mode));
+   for(unsigned row=0;row<kDetailCount;++row){
+     const auto start=detailStart(row);
+     for(unsigned i=0;i<kSourceCount;++i){
+       assert(s[start+i]==kNeutral);
+       assert(MusicalSpi::validModSetting(start+i,65535)==(row<4||row==8||PhysicalMatrix::globalSource(i)));
+     }
+     assert(!s[start+12]&&!s[start+13]&&!MusicalSpi::validModSetting(start+13,1<<8));
+   }
+   assert(MusicalSpi::validModSetting(kCoarse,48)&&!MusicalSpi::validModSetting(kCoarse,49));
+   assert(MusicalSpi::validModSetting(kCoarseRanges+1,Bipolar<<6));
+   assert(!MusicalSpi::validModSetting(kCoarseRanges+1,Bipolar<<8));
+   assert(!MusicalSpi::validModSetting(kCoarseRanges,Bipolar<<6));
    assert(connectionWord(kNeutral,Bipolar)==0&&connectionWord(65535)==65536&&connectionWord(0)==-65536&&connectionWord(65535,Unipolar)==depthWord(65536,Unipolar));
    const unsigned at=pitchRangeIndex(0);s[kRanges+at/8]=uint16_t(Bipolar<<(2*(at%8)));
    assert(storedRange(s,at)==Bipolar&&!storedRange(s,at+1)&&MusicalSpi::validModSetting(kRanges+at/8,s[kRanges+at/8]));

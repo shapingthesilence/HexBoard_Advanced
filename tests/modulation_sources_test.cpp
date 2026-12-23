@@ -65,7 +65,7 @@ int main(){
   f.events[0].value=1;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));f.events[0].value=0;f.events[1].id=8;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));
   MusicalSpi::Queue q;f.events[1].id=7;f.events[1].velocity=0;q.push(f.events[1]);f.events[1].velocity=1;q.push(f.events[1]);assert(q.count==2);
   MusicalSpi::Queue batch;MusicalSpi::Event e;e.kind=MusicalSpi::PresetBegin;assert(batch.pushOrdered(e));
-  for(unsigned i=0;i<MusicalSpi::kModSettings;i+=2){
+  for(unsigned i=0;i<PhysicalPitch::kContour;i+=2){
     e={};e.kind=MusicalSpi::ModSettingsPair;e.id=i;
     e.value=int32_t(MusicalSpi::defaultModSetting(i)|(uint32_t(MusicalSpi::defaultModSetting(i+1))<<16));
     assert(batch.pushOrdered(e));

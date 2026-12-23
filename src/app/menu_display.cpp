@@ -1,5 +1,6 @@
 #include <cstddef>
 #include "menu_display.h"
+#include "alerts.h"
 #include "menu_navigation.h"
 #include "sketchbook_core.h"
 #include "joystick_calibration.h"
@@ -214,22 +215,17 @@ MENU_INLINE void toggle(int x0,int top,unsigned k,uint16_t accent,unsigned level
 // rule separates it from the list. x=90 stays blank before the speaker at x=91.
 MENU_INLINE void header(const Scene& s,int dx,uint16_t accent,unsigned level){
   const char* title=s.lines[0];if(!title[0])return;
-  const int right=dx<0?90+dx:90;
-  const int tl=int(length(title)),cl=int(length(s.crumb));
-  const int boldW=tl*7-1,plainW=tl*6-1,crumbW=cl?cl*6+8:0;
-  bool bold=true,crumb=cl>0;
-  if(1+crumbW+boldW>89){
-    if(crumb&&1+crumbW+plainW<=89)bold=false;
-    else{crumb=false;bold=1+boldW<=89;}
-  }
+  const int right=MenuDisplay::kStatusX+(dx<0?dx:0);
+  const int cl=int(length(s.crumb));
+  const auto layout=MenuDisplay::headerLayout(int(length(title)),cl);
   int x=1+dx;
-  if(crumb){
+  if(layout.crumb){
     const uint16_t gray=scale(kGray,level);
     text(x,1,s.crumb,gray,right);x+=cl*6;
     for(int i=0;i<5;++i)put(x+2+(i<3?i:4-i),2+i,gray);
     x+=8;
   }
-  text(x,1,title,scale(accent,level),right,bold);
+  text(x,1,title,scale(accent,level),right,layout.bold);
   if(rows(11,12))for(int px=0;px<128;++px){const int fade=255-px*2;if(fade<=0)break;put(dx+px,11,scale(accent,unsigned(fade)*level>>8));}
 }
 // Joystick plot ring: a three-pixel band with half-intensity edges, within (R-2)..(R+2).
@@ -361,7 +357,9 @@ MENU_INLINE void powerGauge(const Scene& s,int dx,uint16_t accent){
   if(rows(48,62)){char number[6];percentText(number,pct);bigText(dx+8,48,number,level);}
   if(rows(49,60)){
     const char* chip="No gauge";uint16_t color=kGray;
-    if(s.powerFlags&kPowerSaving){chip="Saver on";color=MenuDisplay::accent(Section::Presets);}
+    if(s.powerFlags&kPowerDraining){chip="Fault";color=MenuDisplay::accent(Section::Presets);}
+    else if(s.powerFlags&kPowerAbsent){chip="No battery";color=kGray;}
+    else if(s.powerFlags&kPowerSaving){chip="Saver on";color=MenuDisplay::accent(Section::Presets);}
     else if(s.powerFlags&kPowerHeld){chip="At limit";color=MenuDisplay::accent(Section::Layout);}
     else if(s.powerFlags&kPowerCharging){chip="Charging";color=MenuDisplay::accent(Section::Tuning);}
     else if(s.powerFlags&kPowerBattery){chip="On battery";color=MenuDisplay::accent(Section::Scale);}
@@ -441,9 +439,10 @@ MENU_INLINE void powerCard(const Scene& s,int dx,uint16_t accent){
     batteryGlyph(dx+35,22,54,26,0,(t/500)%2?scale(accent,70):accent,0);
     return;
   }
-  const int pct=s.batteryPercent;const uint16_t level=pct<0?kGray:levelColor(pct);
+  const int pct=s.batteryPercent;
+  const uint16_t level=s.power==kPowerDrain?accent:pct<0?kGray:levelColor(pct); // A fault is never green.
   uint16_t fill=level;
-  if(s.power==kPowerWarning){const unsigned phase=unsigned(f.now%1200),tri=phase<600?phase:1200-phase;fill=scale(level,140+tri*116/600);}
+  if(s.power==kPowerWarning||s.power==kPowerDrain){const unsigned phase=unsigned(f.now%1200),tri=phase<600?phase:1200-phase;fill=scale(level,140+tri*116/600);}
   batteryGlyph(dx+18,23,44,20,pct,0xbdf7,fill);
   if(rows(26,40)){char number[6];percentText(number,pct);bigText(dx+72,26,number,level);}
   if(s.power==kPowerSaver&&rows(48,52))for(int i=0;i<12;++i){
@@ -765,14 +764,29 @@ void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
     text(dx+127-int(n)*6,120,number,accent);
   }
 }
+void MENU_RENDER_RAM popup(uint16_t frame){
+  for(int py=int(row);py<int(row+kStripRows);++py)if(py>=42&&py<=87){
+    span(8,120,py,py==42||py==87?frame:0x0000);put(8,py,frame);put(119,py,frame);
+  }
+}
 void MENU_RENDER_RAM overlay(const Scene& s){
-  if(s.volumeOverlay&&s.volumeStep>=0&&rows(42,88)){
+  const bool volume=s.volumeOverlay&&s.volumeStep>=0;
+  if(s.alert&&!volume&&rows(42,88)){
+    const uint16_t color=MenuDisplay::accent(MenuDisplay::Section::Presets);
+    popup(MenuDisplay::shade(color));
+    const auto& e=Alerts::entry(s.alert);
+    text(16,48,e.title,color);text(16,60,e.detail,0xffff);
+    char number[]="Code    ";unsigned n=5;
+    if(s.alert>=100)number[n++]=char('0'+s.alert/100);
+    if(s.alert>=10)number[n++]=char('0'+s.alert/10%10);
+    number[n++]=char('0'+s.alert%10);number[n]=0;
+    text(16,73,number,0x8410);
+  }
+  if(volume&&rows(42,88)){
     const uint16_t volumeColor=MenuDisplay::accent(MenuDisplay::Section::Layout);
     const uint16_t valueColor=s.volumeMuted||!s.volumeStep?MenuDisplay::accent(MenuDisplay::Section::Presets):0xbdf7;
     const uint16_t frame=MenuDisplay::shade(volumeColor);
-    for(int py=int(row);py<int(row+kStripRows);++py)if(py>=42&&py<=87){
-      span(8,120,py,py==42||py==87?frame:0x0000);put(8,py,frame);put(119,py,frame);
-    }
+    popup(frame);
     text(16,51,"Volume",volumeColor);
     char amount[5];unsigned n=0;
     const unsigned percent=(unsigned(s.volumeStep)*100+8)/16;
@@ -786,8 +800,8 @@ void MENU_RENDER_RAM overlay(const Scene& s){
         i<unsigned(s.volumeStep)?(s.volumeMuted?MenuDisplay::shade(volumeColor):volumeColor):0x3186);
   }
   // A resting page can take the status icons out with its static content.
-  const unsigned lit=(s.restHide&MenuDisplay::kRestStatus)?f.hide:256;
-  if(row<12)rect(90,0,128,11,0);
+  const unsigned lit=s.noStatus?0u:(s.restHide&MenuDisplay::kRestStatus)?f.hide:256;
+  if(row<12&&!s.noStatus)rect(MenuDisplay::kStatusX,0,128,11,0);
   if(row<12&&lit){
     // Status stays fixed while pages slide underneath it.
     const uint16_t color=scale(s.volumeStep<0?0x8410:0xbdf7,lit),muted=scale(MenuDisplay::accent(MenuDisplay::Section::Presets),lit);
@@ -813,7 +827,13 @@ void MENU_RENDER_RAM overlay(const Scene& s){
       if((px<=124&&(py==2||py==8))||((px==110||px==124)&&py>=2&&py<=8)||(px>=125&&py>=4&&py<=6))put(px,py,edge);
       else if(py>=4&&py<=6&&px>=112&&px<=122&&(px-112)%2==0&&unsigned(px-112)/2<segments)put(px,py,fill);
     }
-    if(s.chargeLimit&&s.chargeLimit<100){
+    const bool absent=s.powerFlags&MenuDisplay::kPowerAbsent;
+    if(absent)for(int py=int(row);py<int(row+kStripRows);++py)if(py>=1&&py<=9){
+      // No battery: a slash through the outline, with a dark gap on each side.
+      const int x=122-py;
+      span(x-1,x+2,py,0);put(x,py,scale(MenuDisplay::accent(MenuDisplay::Section::Presets),lit));
+    }
+    if(!absent&&s.chargeLimit&&s.chargeLimit<100){
       // A below-full charge limit: amber ticks across the outline where the
       // cell stops charging, matching the charging bolt's color.
       const int x=112+(int(s.chargeLimit)*10+50)/100;
@@ -822,9 +842,10 @@ void MENU_RENDER_RAM overlay(const Scene& s){
     }
     // Unknown status and charging share the slot to the left of the battery,
     // leaving all six segments visible. Amber contrasts with the neutral speaker.
-    const bool unknown=s.batteryPercent<0||!s.chargeKnown;
-    if(unknown)text(103,2,"?",statusColor);
-    else if(s.charging){
+    const bool unknown=!absent&&(s.batteryPercent<0||!s.chargeKnown);
+    if(s.powerFlags&MenuDisplay::kPowerDraining)text(103,2,"!",scale(MenuDisplay::accent(MenuDisplay::Section::Presets),lit));
+    else if(unknown)text(103,2,"?",statusColor);
+    else if(s.charging&&!absent){
       // Exact 5x7 pixel mask and position from hb2_menu_adjustmentN.webp.
       constexpr uint8_t bolt[]={8,4,6,31,12,4,2};
       for(int py=int(row);py<int(row+kStripRows);++py)if(py>=2&&py<=8)
@@ -1180,7 +1201,7 @@ uint16_t powerRegion(const Scene& s,uint32_t now){
   if(s.power==kPowerGauge)return (s.powerFlags&kPowerCharging)&&!(s.powerFlags&kPowerHeld)?strips(kGaugeY,kGaugeY+kGaugeH):0;
   if(s.power==kPowerHold)return t<kPowerHoldMs+kShimmerFrameMs?kAll:0;
   if(t<kPowerLockMs+kShimmerFrameMs)return kAll; // Brackets lock on.
-  if(s.power==kPowerWarning)return strips(23,43);
+  if(s.power==kPowerWarning||s.power==kPowerDrain)return strips(23,43);
   if(s.power==kPowerSaver)return t<kPowerLedFadeMs+kShimmerFrameMs?strips(48,53):0;
   if(s.power==kPowerShutdown || s.power==kPowerOff){
     const uint32_t phase=collapseTime(s,t);

@@ -36,6 +36,15 @@ void testPhrases(){
   r=c->phrase(0);assert(c->at(r.begin).key==30);
   assert(c->held()==0);
 }
+// The player sets how long a silence splits ideas.
+void testPhraseGap(){
+  for(const uint32_t gap:{500u,5000u}){
+    auto c=std::make_unique<Capture>();c->reset();const uint16_t p=q(60);
+    const auto strike=[&](uint32_t at){c->on(at,10,90,&p,1,gap);c->off(at+100,10,0);};
+    strike(1000);strike(1100+gap-1);assert(c->phrase(0).begin==0);
+    strike(1200+gap-1+gap);assert(c->phrase(0).begin==4);
+  }
+}
 // Earlier reaches back four phrases, then returns to the latest one alone.
 void testEarlierSteps(){
   auto c=std::make_unique<Capture>();c->reset();
@@ -204,6 +213,8 @@ void testRollAndFile(){
    assert(!strcmp(other,"Name 0")&&!trail.step(false,other));}
   Header h;h.headerBytes=sizeof(Header);h.id=7;h.events=6;strcpy(h.name,"Misty Heron");
   assert(validHeader(h,sizeof(Header)+6*sizeof(Event))&&!validHeader(h,sizeof(Header)+5*sizeof(Event)));
+  for(const int v:{0,1,-1,63,-64,127,-128,265,-1555,4095,-4095})assert(keepsTranspose(v));
+  assert(setupTranspose(kSetupContent,0)==0);
   Header bad=h;strcpy(bad.name,"Misty  Heron");assert(!validHeader(bad,sizeof(Header)+6*sizeof(Event)));
   bad=h;bad.id=0;assert(!validHeader(bad,sizeof(Header)+6*sizeof(Event)));
   const uint32_t crc=~crc32(events,sizeof(events),headerCrc(h));h.crc=crc;
@@ -251,6 +262,6 @@ void testTape(){
 }
 int main(){
   testTape();
-  testEvents();testPhrases();testEarlierSteps();testExtract();testLongPhraseAndPinning();testOrphans();testHeldAtLimitAndSetupChange();testWords();testNames();testRollAndFile();
+  testEvents();testPhrases();testPhraseGap();testEarlierSteps();testExtract();testLongPhraseAndPinning();testOrphans();testHeldAtLimitAndSetupChange();testWords();testNames();testRollAndFile();
   std::cout<<"Sketchbook: capture, phrases, extraction, pinning, words, names, roll and file format passed\n";
 }

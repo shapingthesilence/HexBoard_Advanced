@@ -61,8 +61,8 @@ constexpr unsigned kTransientLengths[]={kPickFrames,kMalletFrames,kBreathFrames}
 constexpr unsigned kTransientOffsets[]={0,kPickFrames,kPickFrames+kMalletFrames};
 constexpr unsigned kTransientSamples=kPickFrames+kMalletFrames+kBreathFrames;
 constexpr float kRate = 44100.f, kDt = kBlock / kRate, kLimitHz = 24000.f;
-// Pressure arrives as 8 ms steps; PressureStep ramps them once per block
-// before they reach any destination.
+// Pressure arrives as 8 ms steps; PressureStep ramps them once per block,
+// as slowly as the sound asks (PressureStep::soundStep), before they reach any destination.
 constexpr float kVoiceGain = .6f;  // Each voice into the rack at full Level.
 // An open low-pass at or below Q 0.5 (the resonance scale's first sixth) is bypassed.
 constexpr float kOpenResonance = WavetableSynth::kOpenResonance / 65535.f;
@@ -70,8 +70,7 @@ constexpr float kOpenResonance = WavetableSynth::kOpenResonance / 65535.f;
 // sharpest copy: 50 cents of detune only moves a copy's top harmonics from
 // 24 kHz to 24.7 kHz (aliases at 19.4 kHz), while following the sharpest copy
 // dropped the whole voice a level darker partway up the Detune knob.
-const float kUnisonGuard = std::exp2(-50.f / 1200.f);
-const float kPressureSmoothing = PressureStep::coefficient(kBlock);   // Aliases of content below 24 kHz land above 20.1 kHz.
+const float kUnisonGuard = std::exp2(-50.f / 1200.f);   // Aliases of content below 24 kHz land above 20.1 kHz.
 
 uint32_t clockUs() {
 #ifdef HEXBOARD_HOST_TEST
@@ -476,7 +475,7 @@ void tuneResonator(Voice& v,unsigned mode,float noteLog,const float* values) {
 WAVETABLE_HOT void renderVoice(Runtime& r, Voice& v, unsigned core) {
   const Patch& p = storedPatch;
   const bool held = v.held || v.sustained;
-  PressureStep::follow(v.pressure, v.pressureTarget, kPressureSmoothing);
+  PressureStep::follow(v.pressure, v.pressureTarget, PressureStep::soundStep);
   for(unsigned m=0;m<2;++m)v.mod[m].advance(r.modConfig[m],kDt,r.clocks[m].phase,held,&r.clocks[m].steps);
   // Mod Spring: a Pressure spring is this note's own, advanced every fourth
   // block; a motion spring is the rack's, shared by every note.
@@ -1166,7 +1165,7 @@ void event(const MusicalSpi::Event& e) {
     case MusicalSpi::Off: { const int i = find(e.id, e.generation); if (i < 0 || !r.voices[i].held) break; Voice& v = r.voices[i]; v.held = false; v.release = e.velocity / 127.f;
       if (r.sustain) v.sustained = true; else releaseVoice(v); break; }
     case MusicalSpi::Pressure: { const int i = find(e.id, e.generation); if (i < 0 || !r.voices[i].held) break; auto& v = r.voices[i];
-      v.pressureTarget = e.pressure / 65535.f; if (v.pressureFresh) { v.pressure = v.pressureTarget; v.pressureFresh = false; } break; }
+      v.pressureTarget = e.pressure / 65535.f; if (v.pressureFresh || e.reserved == MusicalSpi::kLandingPressure) { v.pressure = v.pressureTarget; v.pressureFresh = v.pressureFresh && !e.pressure; } break; }  // A landing skips the step ramp; the zero sent with a note-on is not one.
     case MusicalSpi::Legato: {
       const int i = find(e.id, e.generation);
       if (r.mono.mode() != MonoSynth::Legato || i < 0 || !r.voices[i].held ||

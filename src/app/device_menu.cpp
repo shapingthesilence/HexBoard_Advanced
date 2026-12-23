@@ -22,16 +22,21 @@
 #include "led_power.h"
 #include "board_bringup.h"
 #include "midi_output.h"
+#include "midi_in.h"
+#include "note_sources.h"
 #include "performance.h"
 #include "threshold_strike.h"
 #include "web_control.h"
+#include "profiles.h"
 #include "sketchbook.h"
 #include "power_control.h"
 #include "battery_policy.h"
 #include "user_settings.h"
 #include "motion.h"
 #include "dynamic_tuning.h"
+#include "note_display.h"
 #include "activity.h"
+#include "alerts.h"
 #include "../update/battery_status.h"
 #include <Arduino.h>
 #include <string.h>
@@ -40,9 +45,9 @@
 #include <new>
 namespace {
 MenuNavigation::State navigation;
-// Rows above a content list's items: Scale has Key and Scale Lock; Tuning
+// Rows above a content list's items: Scale has Transpose, Key and Scale Lock; Tuning
 // has the Dynamic JI switch, and its settings while it is on.
-unsigned contentOffset(){return navigation.category==3?2:navigation.category==2?(DynamicTuning::enabled()?2:1):0;}
+unsigned contentOffset(){return navigation.category==3?unsigned(MenuNavigation::ScaleRow::Count):navigation.category==2?(DynamicTuning::enabled()?2:1):0;}
 bool dynamicJiRow(unsigned row){return navigation.category==2&&row<contentOffset();}
 void setDynamicJi(bool on){
   UserSettings::set(&UserSettings::Values::dynamicJi, on);
@@ -74,23 +79,20 @@ struct EditorHost final : SoundEditor::Host {
   bool edit(unsigned id,uint32_t value) override{return SynthOutput::advancedEdit(id,value);}
   bool route(unsigned slot,unsigned key,int32_t depth) override{return SynthOutput::advancedRoute(slot,key,depth);}
   unsigned routes() override{return (SynthOutput::wavetableWordCount()-WavetableSynth::kEdits)/2;}
-  uint16_t fx(unsigned row,unsigned column) override{return SynthOutput::fxValue(row,column);}
   bool setFx(unsigned row,unsigned column,uint16_t value) override{
     // Volume Steps following the shared tempo: its Tempo row sets that tempo,
-    // or the clock would put the old one back. MIDI clock owns it when chosen.
+    // or the clock would put the old one back. A MIDI clock owns it while followed.
     if(row==SynthOutput::kStepTempoRow&&column==SynthOutput::kStepTempoColumn&&Performance::config().values[Arpeggio::VolumeSync]){
-      auto c=Performance::config();if(c.values[Arpeggio::Clock])return false;
+      auto c=Performance::config();if(Performance::status().external)return false;
       c.values[Arpeggio::Bpm10]=SynthOutput::stepTempoBpm10(value);
       if(c.values[Arpeggio::Bpm10]!=Performance::config().values[Arpeggio::Bpm10]){if(!Performance::configure(c))return false;UserSettings::rememberArp(c);}
       value=SynthOutput::stepTempoWord(c.values[Arpeggio::Bpm10]);
     }
     return SynthOutput::editFxValue(row,column,value);
   }
-  int32_t fxRoute(unsigned target,unsigned source) override{return SynthOutput::fxRouteDepth(target,source);}
   bool setFxRoute(unsigned target,unsigned source,int32_t depth) override{return SynthOutput::editFxRoute(target,source,depth);}
-  unsigned fxSlot(unsigned slot) override{return SynthOutput::fxSlot(slot);}
   bool setFxOrder(const uint8_t* order) override{return SynthOutput::editFxOrder(order);}
-  void rack(MusicalSpi::FxRack& out) override{SynthOutput::fxState(out);}
+  const MusicalSpi::FxRack& rack() override{return SynthOutput::fxState();}
   bool setRack(const MusicalSpi::FxRack& rack) override{return SynthOutput::applyFx(rack);}
   bool budgetRejected() override{return SynthOutput::takeBudgetRejection();}
   unsigned load() override{return SynthOutput::wavetableLoad();}
@@ -125,11 +127,11 @@ bool editorAvailable(){return SynthOutput::active()&&!SynthOutput::pending()&&Sy
 JoystickCalibration::Wizard stickWizard;
 JoystickCalibration::BootCheck bootCheck;
 // Where the joystick wizard returns: Settings, or Performance from the boot check.
-MenuNavigation::Page stickReturn=MenuNavigation::Page::Settings;
+MenuNavigation::Page stickReturn=MenuNavigation::Page::Stick;
 void leaveStickCalibration();
 bool pedalSaving=false,pedalResume=false;uint32_t pedalSaveAt=0,pedalSaveMaxUs=0;const char* pedalNotice="";
 // Power notices: warning and saver cards show for kPowerCardMs or until joystick
-// activity; the shutdown screen owns the display until power is removed.
+// activity; the USB drain card stays lit until a click; the shutdown screen owns the display until power is removed.
 constexpr uint32_t kPowerCardMs=4000;
 uint8_t powerSerial=0;PowerControl::Notice powerCard=PowerControl::Notice::None;bool shutdownShown=false,shutdownHold=false;uint32_t powerCardAt=0;
 static_assert(MenuDisplay::kPowerHoldMs==PowerControl::kPowerHoldProgressMs,"The hold ring fills exactly until the power-off locks in");
@@ -161,6 +163,7 @@ uint8_t moveSerial=0,flashSerial=0;int8_t pageMove=0,pendingMove=0;
 MenuNavigation::Page formattedPage=MenuNavigation::Page::Performance,revealPage=MenuNavigation::Page::Performance;
 MenuDisplay::Tween reveal;bool revealShown=false,wasHolding=false,revealLocked=false;
 int8_t lastVolume=-1;uint8_t lastVolumeSerial=0;
+constexpr uint32_t kAlertMs=5000;uint8_t alertCode=0,alertSerial=0;uint32_t alertAt=0; // The error pop-up (alerts.h), over any page.
 uint32_t volumeUntil=0;bool volumePopup=false,lastMuted=false;
 uint8_t browseCategory=0;uint16_t browseRow=0;
 int contentFolder=-1;unsigned contentSeek=0xffff,contentFolderRow=0;
@@ -422,7 +425,9 @@ void serviceSoundBrowser(bool browse,bool centered,uint32_t now,MenuNavigation::
    if(SynthOutput::confirmSamplerPreview(choice))acceptSound(choice);
    else presetNotice="Select failed. Retry";
   }else if(choice.matches(confirmedSound)){
-   if(SynthOutput::auditionHeld()&&SynthOutput::restoreAudition())auditionJob=AuditionJob::Restore;
+   if(SynthOutput::auditionHeld()){if(SynthOutput::restoreAudition())auditionJob=AuditionJob::Restore;}
+   // Already this sound, but the synth is stopped: start it, edits and all.
+   else if(!SynthOutput::active())presetNotice=SynthOutput::requestStart(SynthOutput::selectedInstrument())?"Starting the synth...":"Synth busy. Retry";
   }else if(choice.matches(audiblePreview)&&SynthOutput::confirmPresetPreview(choice)){
    // Already playing: chosen without a reload, so the Sketchbook keeps what was just played.
    acceptSound(choice);
@@ -808,22 +813,92 @@ bool serviceSketchbook(MenuNavigation::Action action,MenuNavigation::Page previo
   }
   return true;
 }
+// The played notes on Performance (Settings: Note display). While keys are
+// held, and for three seconds after, their names take the page's first six
+// rows from the title, the reminders and the setup names: each note in its
+// key light's colour, lowest first, under the chord they make where the tuning
+// has twelve equal steps. With Dynamic JI on they sit above its ratios, in its
+// colours. Drawn with the editor's display list (the pages never share it).
+void artLabel(int x,int y,const char* text,uint16_t color,uint8_t flags=0){
+  auto& art=editorArt;
+  if(art.labels>=MenuDisplay::Art::kLabels||x<0||x>127||y<0||y>127)return;
+  auto& l=art.label[art.labels++];l={uint8_t(x),uint8_t(y),color,flags,{}};
+  for(unsigned n=0;n<sizeof(l.text)-1&&text[n];++n)l.text[n]=text[n];
+}
+// Names and the chord are worked out when the notes change, not for each frame.
+struct NoteText {
+  NoteDisplay::Note notes[NoteDisplay::kMaxNotes];
+  char text[NoteDisplay::kMaxNotes][NoteDisplay::kText];
+  uint8_t lengths[NoteDisplay::kMaxNotes];
+  char chord[NoteDisplay::kChordText];
+  uint8_t count=0xff,mode=0;bool twelve=false;
+} noteText;
+NoteDisplay::Shown notesHeld;
+void nameNotes(const NoteDisplay::Note* notes,unsigned count){
+  const auto mode=NoteDisplay::Mode(UserSettings::get().noteDisplay);const bool twelve=WebControl::contentTwelveEqual();
+  auto& t=noteText;
+  if(count==t.count&&mode==t.mode&&twelve==t.twelve&&!memcmp(notes,t.notes,count*sizeof(*notes)))return;
+  memcpy(t.notes,notes,count*sizeof(*notes));t.count=uint8_t(count);t.mode=mode;t.twelve=twelve;
+  char label[13];
+  for(unsigned i=0;i<count;++i){
+    label[0]=0;if(notes[i].degree!=NoteDisplay::kNoDegree)WebControl::contentDegreeLabel(notes[i].degree,label,sizeof(label));
+    NoteDisplay::name(mode,notes[i],label,t.text[i]);t.lengths[i]=uint8_t(strlen(t.text[i]));
+  }
+  t.chord[0]=0;if(!twelve||count<3)return;
+  // A chord's root reads as the tuning names that note, when it has a short name.
+  static char own[12][4];const char* roots[12];
+  for(unsigned degree=0;degree<12;++degree){
+    WebControl::contentDegreeLabel(degree,label,sizeof(label));const char* name=label;while(*name==' ')++name;
+    const size_t n=strlen(name);const bool named=n&&n<sizeof(own[0])&&(name[0]<'0'||name[0]>'9');
+    if(named)memcpy(own[degree],name,n+1);
+    roots[degree]=named?own[degree]:NoteDisplay::kChromatic[degree];
+  }
+  NoteDisplay::chord(notes,count,t.chord,roots);
+}
+// The chord takes the title's place: double size, or bold when it is too long for that.
+void drawChord(){
+  const char* chord=noteText.chord;const size_t n=strlen(chord);
+  if(!n)return;
+  if(n<=10){artLabel(2,0,chord,0xffff,MenuDisplay::Art::Big);return;}
+  artLabel(2,4,chord,0xffff,MenuDisplay::Art::Bold);artLabel(2+10*7,4,chord+10,0xffff,MenuDisplay::Art::Bold);
+}
+void drawNoteNames(int top,int bottom,bool allowBig){
+  static NoteDisplay::Place places[NoteDisplay::kMaxNotes];
+  const unsigned shown=NoteDisplay::arrange(noteText.lengths,noteText.count,top,bottom,allowBig,places);
+  for(unsigned i=0;i<shown;++i)artLabel(places[i].x,places[i].y,noteText.text[i],noteText.notes[i].color,places[i].big?MenuDisplay::Art::Big:0);
+}
+bool notesScene(uint32_t now){
+  static uint16_t keys[NoteDisplay::kMaxNotes*2];static NoteDisplay::Note held[NoteDisplay::kMaxNotes];
+  const unsigned down=MidiOutput::heldKeys(keys,std::size(keys));const auto* map=MidiOutput::currentMap();unsigned count=0;
+  for(unsigned i=0;i<down;++i){
+    const auto& mapped=NoteSources::entry(keys[i],map);const uint8_t key=NoteSources::keyOf(keys[i]);
+    // A note from MIDI In that no key plays is white.
+    NoteDisplay::Note note;note.color=key==NoteSources::kNoKey?0xffff:NoteDisplay::legible(LedDiagnostics::keyColor565(key));
+    for(unsigned t=0;t<mapped.count&&t<4;++t){note.pitch=mapped.tones[t].pitch.q24;note.degree=mapped.tones[t].degree;note.octave=mapped.tones[t].octave;NoteDisplay::add(held,count,note);}
+  }
+  notesHeld.update(held,count,now);
+  if(!notesHeld.visible(count,now)){notesHeld.clear();return false;}
+  nameNotes(notesHeld.notes,notesHeld.count);
+  auto& art=editorArt;art.traces=art.boxes=art.labels=art.glyphs=art.lines=0;
+  // Twelve equal steps keep the first line for the chord, so the notes do not
+  // move when one forms; other tunings give the notes every line.
+  if(noteText.twelve)drawChord();
+  drawNoteNames(noteText.twelve?22:2,62,true);
+  scene.art=1;scene.noStatus=1;
+  return true;
+}
 // Dynamic JI on Performance: while notes are held, and for 3 s after, rows 2-5
 // show each held note's ratio in its own colour (lowest note first), the drift,
 // and a 3.2 s chart of each note's pitch against the tuning's in the same
 // colours. Drawn with the editor's display list (the pages never share it).
 constexpr uint16_t kJiColors[DynamicTuning::kColors+1]={0x4C7F,0xFACB,0x3E8E,0xC3FF,0xFD84,0x269D,0xFB78,0xA726,0x8410};
 constexpr int kJiChartLeft=44,kJiChartTop=34,kJiChartBottom=60;
-bool jiScene(uint32_t now){
+bool jiScene(uint32_t now,bool names){
   if(!DynamicTuning::enabled())return false;
   static DynamicTuning::View v;DynamicTuning::view(v);
   if(!v.count&&now-DynamicTuning::lastHeldMs()>3000)return false;
   auto& art=editorArt;art.traces=art.boxes=art.labels=art.glyphs=art.lines=0;
-  auto label=[&](int x,int y,const char* text,uint16_t color){
-    if(art.labels>=MenuDisplay::Art::kLabels||x<0||x>127)return;
-    auto& l=art.label[art.labels++];l={uint8_t(x),uint8_t(y),color,0,{}};
-    for(unsigned n=0;n<sizeof(l.text)-1&&text[n];++n)l.text[n]=text[n];
-  };
+  const auto label=[](int x,int y,const char* text,uint16_t color){artLabel(x,y,text,color);};
   // Ratios: each number in its note's colour; other readings in grey.
   int x=2;const int y=int(MenuDisplay::lineY(2))+1;
   bool numbered=v.count>0;for(unsigned k=0;k<v.count;++k)numbered&=v.harmonic[k]!=0;
@@ -850,6 +925,24 @@ bool jiScene(uint32_t now){
     t={uint8_t(kJiChartLeft+start),uint8_t(count),uint8_t(lo),uint8_t(hi),uint16_t(used),kJiColors[c],0,0,0};
     used+=count;++art.traces;
   }
+  // The notes' names above their ratios, in the same colours and order.
+  if(names){
+    static NoteDisplay::Note notes[NoteDisplay::kMaxNotes];const auto* map=MidiOutput::currentMap();
+    const unsigned count=std::min<unsigned>(v.count,NoteDisplay::kMaxNotes);
+    for(unsigned k=0;k<count;++k){
+      // The key's tone at this note's own pitch names it.
+      NoteDisplay::Note note;note.pitch=int32_t(lroundf((69.f+(v.nominal[k]-float(MusicalPitch::kLog2A4Hz*1200.))/100.f)*float(MusicalPitch::kScale)));
+      const auto& mapped=NoteSources::entry(v.key[k],map);int32_t nearest=MusicalPitch::kScale/4;
+      for(unsigned t=0;t<mapped.count&&t<4;++t){
+        const int32_t apart=std::abs(mapped.tones[t].pitch.q24-note.pitch);
+        if(apart<nearest){nearest=apart;note.degree=mapped.tones[t].degree;note.octave=mapped.tones[t].octave;}
+      }
+      note.color=kJiColors[std::min<unsigned>(v.color[k],DynamicTuning::kColors)];notes[k]=note;
+    }
+    nameNotes(notes,count);
+    if(noteText.twelve){drawChord();drawNoteNames(16,24,false);}else drawNoteNames(2,22,false);
+    scene.noStatus=1;
+  }
   scene.art=1;
   return true;
 }
@@ -858,7 +951,7 @@ bool jiScene(uint32_t now){
 void performanceSetup(){
   using Section=MenuDisplay::Section;
   const unsigned engine=unsigned(SynthOutput::selectedInstrument());
-  if(!SynthOutput::active()&&!SynthOutput::pending()){textLine(2,"Synth off");scene.rowColor[2]=0x8410;}
+  if(const char* off=SynthOutput::offText();*off){textLine(2,off);scene.rowColor[2]=0x8410;}
   else{
     const char* name=SynthOutput::selectedPresetName();char sampler[22]="";
     const auto& stored=UserSettings::get().sound;
@@ -873,6 +966,85 @@ void performanceSetup(){
   const char* tuning=WebControl::activeContentName(2);const char* layout=WebControl::activeContentName(1);
   if(*tuning){textLine(3,tuning);scene.rowColor[3]=MenuDisplay::accent(Section::Tuning);}
   if(*layout){textLine(4,layout);scene.rowColor[4]=MenuDisplay::accent(Section::Layout);}
+}
+void clearArt(){auto& art=editorArt;art.traces=art.boxes=art.labels=art.glyphs=art.lines=0;scene.art=1;}
+// What each push of the stick does, around (x,y): bright while the stick
+// (offsets from centre, down positive) is pushed that way.
+void stickPushes(int x,int y,int gapX,int gapY,int across,int down){
+  const auto& c=UserSettings::get().stick;const auto& a=StickJobs::kNames[c.across];const auto& u=StickJobs::kNames[c.upDown];
+  const auto label=[&](const char* text,int left,int top,bool pushed){artLabel(left,top,text,pushed?kStickGood:0xffff);};
+  const int wide=6*int(strlen(a.less));
+  const auto far=[](uint8_t job,int push){return push>=(StickJobs::steps(job)?StickJobs::Flick::kFire:StickJobs::Flick::kRest);};
+  label(a.less,x-gapX-wide,y,far(c.across,-across));label(a.more,x+gapX,y,far(c.across,across));
+  label(u.more,x-3*int(strlen(u.more)),y-gapY,far(c.upDown,-down));label(u.less,x-3*int(strlen(u.less)),y+gapY,far(c.upDown,down));
+}
+// Transpose moves by one step, and by about half a semitone once the stick has
+// been held a while, so large tunings cross octaves in seconds.
+constexpr uint32_t kTransposeStrideMs=1500;
+int transposeStride(uint32_t now){return navigation.heldFor(now)<kTransposeStrideMs?1:std::max(1,int(WebControl::contentDivisions()+12)/24);}
+// The stick's steps: octaves, tuning steps and profiles, one per flick on
+// Performance (or while trying the stick). What a flick did shows briefly.
+char stickText[22]="";uint16_t stickTextColor=0;uint32_t stickTextUntil=0;bool stickTextShown=false;
+int stickMoves=0,stickProfile=-1,stickLoadingProfile=-1;uint32_t stickAskedAt=0;
+constexpr uint32_t kStickTextMs=1500,kStickWaitMs=1000,kStickGiveUpMs=5000;
+void stickSays(const char* text,uint16_t color,uint32_t now){
+  snprintf(stickText,sizeof(stickText),"%s",text);stickTextColor=color;stickTextUntil=now+kStickTextMs;stickTextShown=true;
+  MenuDisplay::touched();MenuDisplay::activity();refreshed=0;
+}
+void sayProfile(unsigned index,uint32_t now){
+  char text[22];snprintf(text,sizeof(text),"%u %s",index+1,Profiles::info(index).name);stickSays(text,MenuDisplay::accent(MenuDisplay::Section::Settings),now);
+}
+void serviceStickSteps(bool playing,uint32_t now){
+  int way=0;const auto job=PerformanceControls::takeStep(way);
+  if(stickTextShown&&int32_t(now-stickTextUntil)>=0){stickTextShown=false;refreshed=0;}
+  if(!playing){stickMoves=0;stickProfile=stickLoadingProfile=-1;stickTextShown=false;return;}
+  const uint16_t scale=MenuDisplay::accent(MenuDisplay::Section::Scale);
+  if(job==StickJobs::Octave||job==StickJobs::Step){
+    const int by=way*(job==StickJobs::Octave?int(WebControl::contentDivisions()):1),to=WebControl::contentTranspose()+stickMoves+by;
+    // An octave that would pass the end of the range is no octave: nothing moves.
+    if(std::abs(to)>WebControl::contentMaxTranspose())stickSays(job==StickJobs::Octave?"No further octave":"No further step",scale,now);
+    else{stickMoves+=by;stickAskedAt=now;}
+  }else if(job==StickJobs::Profile){
+    const int count=int(Profiles::kCount),chosen=stickProfile>=0?stickProfile:stickLoadingProfile>=0?stickLoadingProfile:int(Profiles::current())-1;
+    int next=-1;
+    for(int k=1;next<0&&k<=count;++k){const int i=((chosen<0?(way>0?-1:count):chosen)+way*k+2*count)%count;if(Profiles::info(unsigned(i)).used&&i!=chosen)next=i;}
+    if(next<0)stickSays(chosen>=0&&Profiles::info(unsigned(chosen)).used?"No other profile":"No profiles saved",MenuDisplay::accent(MenuDisplay::Section::Settings),now);
+    else{stickProfile=next;stickAskedAt=now;sayProfile(unsigned(next),now);}
+  }
+  if(stickMoves){
+    const int to=WebControl::contentTranspose()+stickMoves;
+    if(WebControl::adjustContentTranspose(stickMoves)){stickMoves=0;char text[22];snprintf(text,sizeof(text),to?"Transpose %+d":"Transpose 0",to);stickSays(text,scale,now);}
+    else if(now-stickAskedAt>=kStickWaitMs){stickMoves=0;stickSays("Busy. Try again",scale,now);}
+  }
+  if(stickLoadingProfile>=0&&!Profiles::loading()){
+    const char* ended=Profiles::takeNotice();
+    if(stickProfile<0){if(*ended&&strcmp(ended,Profiles::kLoaded))stickSays(ended,MenuDisplay::accent(MenuDisplay::Section::Settings),now);else sayProfile(unsigned(stickLoadingProfile),now);}
+    stickLoadingProfile=-1;
+  }else if(stickLoadingProfile>=0&&stickProfile<0)sayProfile(unsigned(stickLoadingProfile),now);
+  if(stickProfile>=0&&!Profiles::loading()){
+    // A profile waits for the keys, and flicks meanwhile choose another.
+    if(keysSounding()){if(now-stickAskedAt>=kStickWaitMs)stickSays("Release keys to load",MenuDisplay::accent(MenuDisplay::Section::Settings),now);}
+    else{
+      const char* refused=presetAvailable()?Profiles::load(unsigned(stickProfile)):"Busy. Try again";
+      if(!*refused){stickLoadingProfile=stickProfile;stickProfile=-1;}
+      else if(now-stickAskedAt>=kStickGiveUpMs){stickProfile=-1;stickSays(refused,MenuDisplay::accent(MenuDisplay::Section::Settings),now);}
+    }
+  }
+}
+// Setup > Stick > Try it: the stick plays as on Performance, over its picture.
+Joystick::Sample stickNow;
+void drawStickTry(){
+  using namespace MenuDisplay;
+  textLine(0,"Try the stick");
+  if(stickTextShown){textLine(1,stickText);scene.rowColor[1]=stickTextColor;}else{textLine(1,"Push it, or play");scene.rowColor[1]=0x8410;}
+  scene.centerMask|=1u<<1;
+  scene.stick=true;scene.stickStep=kStickCheckStep;scene.stickBand=3;
+  const int x=stickNow.valid?int(stickNow.x)-2048:0,y=stickNow.valid?int(stickNow.y)-2048:0;
+  constexpr int limit=kStickRadius-1;
+  scene.stickX=int8_t(std::clamp(x*kStickRadius/2048,-limit,limit));scene.stickY=int8_t(std::clamp(y*kStickRadius/2048,-limit,limit));
+  scene.stickFlags|=kStickCursor;scene.stickCentered=std::abs(x)<100&&std::abs(y)<100;
+  clearArt();stickPushes(kStickX,kStickY-3,32,39,x,y);
+  valueLine(kFooter,"","Click: done");
 }
 // Save synth preset: the current engine's folders, ready for a new sound.
 void openPresetSave(){
@@ -889,7 +1061,7 @@ bool openEditor(uint32_t now);
 #include "menu_rows.h"
 namespace {
 void leaveStickCalibration(){
-  navigation.page=stickReturn;navigation.row=stickReturn==Page::Settings?kCalibrateStickRow:0;navigation.wake();
+  navigation.page=stickReturn;navigation.row=stickReturn==Page::Stick?kCalibrateStickRow:0;navigation.wake();
 }
 // Back to the row the editor opens from.
 void toEditSound(){navigation.page=Page::Synth;navigation.row=kEditSoundRow;navigation.requireCenter();}
@@ -947,7 +1119,7 @@ void serviceReveal(uint32_t now,bool pressed){
   if(page!=revealPage&&(revealPage!=Page::Performance||!quick)&&(revealPage!=Page::Quick||!perf))reveal={0,0,target,target}; // Entered by navigation: no motion.
   revealPage=page;
   const bool holding=navigation.holding()&&(quick||perf);
-  if(holding)reveal={navigation.holdStart(),uint16_t(MenuNavigation::State::kHoldMs),int16_t(perf?0:kFull),int16_t(perf?kPressed:0),kEaseIn};
+  if(holding)reveal={navigation.holdStart(),navigation.holdMs,int16_t(perf?0:kFull),int16_t(perf?kPressed:0),kEaseIn};
   else if(reveal.to!=target){
     const int16_t at=value(reveal,now);
     if(reveal.to==kPressed&&target==kFull&&settled(reveal,now))reveal={now,kRevealPopMs,at,kFull,kPop};
@@ -961,10 +1133,23 @@ void serviceReveal(uint32_t now,bool pressed){
 void refresh(bool valid) {
   scene={};scene.input=valid;const auto battery=BatteryStatus::cache.sample(millis());
   scene.batteryPercent=battery.percent;scene.charging=battery.chargeKnown&&battery.charging;scene.chargeKnown=battery.chargeKnown;
-  scene.volumeStep=battery.volumeStep;scene.volumeOverlay=volumePopup&&battery.volumeStep>=0;scene.volumeMuted=battery.muted;scene.headphones=battery.headphones;
+  scene.volumeStep=battery.volumeStep;scene.volumeOverlay=volumePopup&&battery.volumeStep>=0;scene.volumeMuted=battery.muted;scene.headphones=battery.headphones;scene.alert=alertCode;
   scene.chargeLimit=uint8_t(PowerControl::settings().chargeLimitPct());
+  // Running from the battery proves there is one, whatever the gauge says.
+  scene.powerFlags=uint8_t((PowerControl::notice().kind==PowerControl::Notice::Drain?MenuDisplay::kPowerDraining:0)|
+    (battery.absent&&!PowerControl::batteryPowered()?MenuDisplay::kPowerAbsent:0));
   using MenuNavigation::Page;
   using Section=MenuDisplay::Section;
+  if(powerCard==PowerControl::Notice::Drain){
+    scene.powerSince=powerCardAt;scene.section=Section::Presets;scene.power=MenuDisplay::kPowerDrain;
+    textLine(0,"Battery fault");
+    textLine(5,"Losing charge");textLine(6,"Charging stopped");
+    textLine(8,"Unplug USB, remove");textLine(9,"the battery");
+    textLine(MenuDisplay::kFooter,"Click to dismiss");
+    scene.rowColor[5]=scene.rowColor[6]=MenuDisplay::accent(scene.section);
+    scene.centerMask=uint16_t((1u<<5)|(1u<<6)|(1u<<8)|(1u<<9)|(1u<<MenuDisplay::kFooter));
+    return;
+  }
   if(powerCard!=PowerControl::Notice::None){
     // Playing continues underneath; any joystick action dismisses the card.
     // The renderer adds the brackets, battery glyph and big percentage above.
@@ -1028,6 +1213,7 @@ void refresh(bool valid) {
     else if(auditionJob==AuditionJob::Restore)line(MenuDisplay::kFooter,"Restoring sound...");
     else if(auditionJob==AuditionJob::Select)line(MenuDisplay::kFooter,"Loading preset...");
     else if(presetNotice[0])line(MenuDisplay::kFooter,presetNotice);
+    else if(*SynthOutput::offText())line(MenuDisplay::kFooter,SynthOutput::offText());
     else if(!favorites&&!presetIndex)line(MenuDisplay::kFooter,"Catalog memory full");
     else if(!favorites&&!presetIndex->ready())line(MenuDisplay::kFooter,"Reading catalog...");
     else valueLine(MenuDisplay::kFooter,"\x1b Back",!favorites&&!browserSound(navigation.row)?"Enter \x1a":forIdea?"Assign \x1a":"Select \x1a");
@@ -1054,6 +1240,7 @@ void refresh(bool valid) {
     else valueLine(MenuDisplay::kFooter,"\x1b Back",page==Page::PresetFolders&&!presetSaveMode&&presetEntry(navigation.row).sound>=0?"Load \x1a":page==Page::Presets?((savedSlots&(uint32_t(1)<<soundRow(navigation.row)))?"Load \x1a":"Empty slot"):page==Page::SavePreset?"Save \x1a":"Enter \x1a");
   }else if(navigation.page==Page::SoundEdit){SoundEditor::draw(editorHost,scene,editorArt,millis());
   }else if(navigation.page==Page::JoystickCalibration){drawStick();
+  }else if(navigation.page==Page::StickTry){drawStickTry();
   }else if(navigation.page==Page::StickCheck){drawStickCheck();
   }else if(navigation.page==Page::Calibration){DeviceCalibration::draw(scene);
   }else if(navigation.page==Page::Performance||navigation.page==Page::Quick){
@@ -1062,17 +1249,24 @@ void refresh(bool valid) {
     const bool quick=navigation.page==Page::Quick;
     const bool moving=wasHolding||!MenuDisplay::settled(reveal,millis());
     if(!quick||moving){
-      line(0,"HexBoard");
+      // While notes show, their names take the title, the status row and the setup names.
+      const uint32_t at=millis();const bool names=UserSettings::get().noteDisplay!=NoteDisplay::Off;
+      const bool ji=jiScene(at,names),notes=names&&(ji||notesScene(at));
       // One status row: a problem replaces the reminder of what the stick does.
       const auto cal=Calibration::summary();
       bool reminder=false,uncalibrated=false;
-      if(!valid)line(1,"Joystick unavailable");
-      else if((uncalibrated=cal.valid_keys<HexBoardHardware::kLedCount)){numberLine(1,"Calibrated ",cal.valid_keys,"/133");scene.rowColor[1]=MenuDisplay::accent(Section::Presets);}
-      else{line(1,"Stick: pitch + mod");scene.rowColor[1]=0x8410;reminder=true;}
-      const bool ji=jiScene(millis());
-      if(!ji){performanceSetup();if(valid){line(5,"2x click: keep idea");scene.rowColor[5]=MenuDisplay::accent(Section::Sketchbook);}}
+      if(!notes){
+        line(0,"HexBoard");
+        if(!valid)line(1,"Joystick unavailable");
+        else if((uncalibrated=cal.valid_keys<HexBoardHardware::kLedCount)){numberLine(1,"Calibrated ",cal.valid_keys,"/133");scene.rowColor[1]=MenuDisplay::accent(Section::Presets);}
+        else if(const auto& stick=UserSettings::get().stick;stick.across!=StickJobs::Off||stick.upDown!=StickJobs::Off){
+          char text[22];const char* const across=StickJobs::kNames[stick.across].brief;const char* const upDown=StickJobs::kNames[stick.upDown].brief;
+          snprintf(text,sizeof(text),"Stick: %s/%s",across,upDown);line(1,text);scene.rowColor[1]=0x8410;reminder=true;}
+      }
+      if(!ji&&!notes){performanceSetup();if(valid){line(5,"2x click: keep idea");scene.rowColor[5]=MenuDisplay::accent(Section::Sketchbook);}}
       sketchTapeScene(millis());
-      line(MenuDisplay::kFooter,!valid?"":"Hold stick: menu");
+      if(stickTextShown){textLine(MenuDisplay::kFooter,stickText);scene.rowColor[MenuDisplay::kFooter]=stickTextColor;scene.centerMask|=uint16_t(1u<<MenuDisplay::kFooter);}
+      else line(MenuDisplay::kFooter,!valid?"":"Hold stick: menu");
       // Played for long, the page would hold the same pixels lit. Resting, the
       // title, status icons and reminders leave; the names and an incomplete
       // calibration fall to half, then leave too, so only the tape stays lit.
@@ -1096,8 +1290,9 @@ void refresh(bool valid) {
       const unsigned i=r-first+1;
       if(navigation.category==2&&r==0)toggleLine(i,"Dynamic JI",DynamicTuning::enabled());
       else if(navigation.category==2&&r==1&&offset==2)valueLine(i,"Dynamic JI settings","Open");
-      else if(navigation.category==3&&r==0)valueLine(i,"Key",WebControl::contentKeyLabel());
-      else if(navigation.category==3&&r==1)toggleLine(i,"Scale Lock",WebControl::contentScaleLock());
+      else if(navigation.category==3&&r==MenuNavigation::ScaleRow::Transpose){char steps[8];snprintf(steps,sizeof(steps),WebControl::contentTranspose()?"%+d":"%d",WebControl::contentTranspose());valueLine(i,"Transpose",steps);}
+      else if(navigation.category==3&&r==MenuNavigation::ScaleRow::Key)valueLine(i,"Key",WebControl::contentKeyLabel());
+      else if(navigation.category==3&&r==MenuNavigation::ScaleRow::Lock)toggleLine(i,"Scale Lock",WebControl::contentScaleLock());
       else {const bool folder=WebControl::contentBrowseIsFolder(r-offset);valueLine(i,WebControl::contentBrowseName(r-offset),folder?"Open":"");const auto ordinal=WebControl::contentBrowseOrdinal(r-offset);if(!folder){if(ordinal==current)scene.confirmed=i;else if(ordinal==preview)scene.previewed=i;}
         // A layout that holds the board differently from the chosen one, or a tuning that
         // would open with one, shows which way to turn the board for it.
@@ -1107,7 +1302,7 @@ void refresh(bool valid) {
     else if(!WebControl::contentBrowseReady())line(MenuDisplay::kFooter,"Reading names...");
     else if(*WebControl::contentOperationStatus())line(MenuDisplay::kFooter,WebControl::contentOperationStatus());
     else if(noticeUntil&&int32_t(noticeUntil-millis())>0)line(MenuDisplay::kFooter,busyNotice);
-    else valueLine(MenuDisplay::kFooter,navigation.editing?"\x1b Done":"\x1b Back",navigation.editing?"\x18\x19 Adjust":dynamicJiRow(navigation.row)?(navigation.row==0?"Toggle \x1a":"Open \x1a"):(navigation.category==3&&navigation.row==1)?"Toggle \x1a":(navigation.category==3&&navigation.row==0)?"Edit \x1a":WebControl::contentBrowseIsFolder(navigation.row-offset)?"Open \x1a":"Select \x1a");
+    else valueLine(MenuDisplay::kFooter,navigation.editing?"\x1b Done":"\x1b Back",navigation.editing?"\x18\x19 Adjust":dynamicJiRow(navigation.row)?(navigation.row==0?"Toggle \x1a":"Open \x1a"):(navigation.category==3&&navigation.row==MenuNavigation::ScaleRow::Lock)?"Toggle \x1a":(navigation.category==3&&navigation.row<MenuNavigation::ScaleRow::Lock)?"Edit \x1a":WebControl::contentBrowseIsFolder(navigation.row-offset)?"Open \x1a":"Select \x1a");
   }else if(navigation.page==Page::Diagnostics){
     line(0,"Scanner");HallScanFrame frame;
     if(HallScannerRuntime::copyLatestFrame(frame)){
@@ -1161,7 +1356,7 @@ void printStatus(Stream& out){
   out.print(",page=");out.print(unsigned(navigation.page));
   out.print(",joystick_stage=");out.print(unsigned(stickWizard.stage));out.print(",joystick_check=");out.print(unsigned(bootCheck.state));
   out.print(",joystick_save_max_us=");out.print(stickSaveMaxUs);out.print(",pedal_save_max_us=");out.print(pedalSaveMaxUs);
-  out.print(",power_notice=");out.print(shutdownShown?(shutdownHold?"hold":"shutdown"):powerCard==PowerControl::Notice::Saver?"saver":powerCard==PowerControl::Notice::Warning?"warning":"none");out.print(",joystick_play=");out.print(playMode());
+  out.print(",power_notice=");out.print(shutdownShown?(shutdownHold?"hold":"shutdown"):powerCard==PowerControl::Notice::Drain?"drain":powerCard==PowerControl::Notice::Saver?"saver":powerCard==PowerControl::Notice::Warning?"warning":"none");out.print(",joystick_play=");out.print(playMode());
   out.print(",calibration_stage=");out.print(unsigned(DeviceCalibration::stage()));
   out.print(",editor=");out.print(SoundEditor::isOpen()?SoundEditor::pageName():"closed");out.print(",art_traces=");out.print(scene.art?editorArt.traces:0);out.print(",art_boxes=");out.print(scene.art?editorArt.boxes:0);
   if(navigation.page==MenuNavigation::Page::SoundEdit&&SoundEditor::isOpen()&&scene.selected>=0&&scene.selected<int(MenuDisplay::kRows)){
@@ -1174,9 +1369,9 @@ void printStatus(Stream& out){
   out.print(",input_valid=");out.print(input.valid);out.print(",x=");out.print(input.x);out.print(",y=");out.print(input.y);
   out.print(",pressed=");out.print(input.pressed);out.print(",display_ready=");out.print(display.ready);
   out.print(",display_fault=");out.print(display.fault);out.print(",blanked=");out.print(display.blanked);out.print(",frames=");out.print(display.frames);
-  const auto battery=BatteryStatus::cache.sample(millis());out.print(",battery_pct=");out.print(battery.percent);out.print(",charge_known=");out.print(battery.chargeKnown);out.print(",charging=");out.print(battery.charging);
+  const auto battery=BatteryStatus::cache.sample(millis());out.print(",battery_pct=");out.print(battery.percent);out.print(",battery_absent=");out.print(battery.absent);out.print(",charge_known=");out.print(battery.chargeKnown);out.print(",charging=");out.print(battery.charging);
   out.print(",battery_rate_pct_per_hr_x10=");if(battery.rate==BatteryStatus::kRateUnknown)out.print("unknown");else out.print(BatteryStatus::rateTenthsPerHour(battery.rate));
-  out.print(",volume_step=");out.print(battery.volumeStep);out.print(",volume_muted=");out.print(battery.muted);out.print(",headphones=");out.print(battery.headphones);out.print(",volume_overlay=");out.print(volumePopup);
+  out.print(",volume_step=");out.print(battery.volumeStep);out.print(",volume_muted=");out.print(battery.muted);out.print(",headphones=");out.print(battery.headphones);out.print(",volume_overlay=");out.print(volumePopup);out.print(",alert=");out.print(alertCode);out.print(",last_alert=");out.print(Alerts::latest.code);
   out.print(",dma_retries=");out.print(display.retries);out.print(",oled_spi_hz=");out.print(MenuDisplay::spiHz());
   out.print(",oled_strips=");out.print(display.strips);out.print(",oled_contrast=");out.print(display.contrast);
   out.print(",input_max_us=");out.print(inputMaxUs);out.print(",format_max_us=");out.print(formatMaxUs);
@@ -1215,7 +1410,7 @@ bool openPower(){
 }
 bool calibrateJoystick(){
   if(updateVisible||DeviceCalibration::active()||stickWizard.stage!=JoystickCalibration::Stage::Off)return false;
-  WebControl::endContentPreview();stickWizard.begin();stickNotice="";stickReturn=MenuNavigation::Page::Settings;bootCheck.dismiss();
+  WebControl::endContentPreview();stickWizard.begin();stickNotice="";stickReturn=MenuNavigation::Page::Stick;bootCheck.dismiss();
   navigation.page=MenuNavigation::Page::JoystickCalibration;navigation.editing=false;
   refreshed=0;MenuDisplay::activity();return true;
 }
@@ -1229,9 +1424,20 @@ void cancelCalibration(){
   DeviceCalibration::cancel();
   if(!DeviceCalibration::active()){navigation.page=MenuNavigation::Page::Settings;navigation.row=kCalibrateKeysRow;navigation.requireCenter();refreshed=0;}
 }
+// A new board's settings. Calibration, the playing sound, the volume and
+// everything in the libraries stay.
+bool restoreDefaults(){
+  if(!presetAvailable()||!WebControl::restoreDefaults())return false;
+  const auto& settings=UserSettings::get();
+  navigation.deadzone=settings.deadzone;navigation.holdMs=UserSettings::stickHoldMs();
+  PowerControl::applyPreferences();
+  LedDiagnostics::setLightsOn(settings.lights);MidiOutput::setUsb(settings.usbMidi);MidiOutput::setTrs(!settings.trsMidiOff);MidiOutput::configure(settings.midi);MidiIn::configure(settings.midiIn);
+  PerformanceControls::configure({});PerformanceControls::save();
+  return true;
+}
 void begin(){if(!displayBegun){
  const auto& settings=UserSettings::get();
- navigation.deadzone=settings.deadzone;
+ navigation.deadzone=settings.deadzone;navigation.holdMs=UserSettings::stickHoldMs();
  // The panel starts turned for the remembered layout, before content loads.
  setTurn(settings.upright?0:settings.turn);
  Joystick::loadCalibration();PerformanceControls::load();MenuDisplay::begin();MenuDisplay::setArt(&editorArt);displayBegun=true;
@@ -1370,7 +1576,7 @@ void where(MenuWhere::Report& out){
   }
 }
 bool keepSketch(){return navigation.page==MenuNavigation::Page::Performance&&serviceSketchbook(MenuNavigation::Action::Keep,navigation.page,false,millis())&&sketchCardKind==MenuDisplay::kSketchCard;}
-bool playMode(){return navigation.page==MenuNavigation::Page::Performance&&!(sketchCard&&sketchCardKind==MenuDisplay::kSketchCard)&&!DeviceCalibration::active()&&!updateVisible;}
+bool playMode(){return (navigation.page==MenuNavigation::Page::Performance||navigation.page==MenuNavigation::Page::StickTry)&&!(sketchCard&&sketchCardKind==MenuDisplay::kSketchCard)&&!DeviceCalibration::active()&&!updateVisible;}
 
 bool pendingPresetVelocity(ThresholdStrike::Config& value){if(!presetVelocityPending)return false;value=presetVelocity;return true;}
 bool pendingPresetPerformance(Arpeggio::Config& value){if(!presetPerformancePending)return false;value=presetPerformance;return true;}
@@ -1455,6 +1661,13 @@ void loop(){
     lastVolume=telemetry.volumeStep;lastVolumeSerial=telemetry.volumeSerial;lastMuted=telemetry.muted;
   }
   if(volumePopup&&int32_t(now-volumeUntil)>=0){volumePopup=false;refreshed=0;}
+  if(Alerts::latest.serial!=alertSerial){
+    alertSerial=Alerts::latest.serial;alertCode=Alerts::latest.code;alertAt=now;MenuDisplay::activity();refreshed=0;
+#if defined(ARDUINO_ARCH_RP2040)
+    Serial.print("alert,code=");Serial.println(alertCode);
+#endif
+  }
+  if(alertCode&&now-alertAt>=kAlertMs){alertCode=0;refreshed=0;}
   // Use a direction/button edge, not ADC noise or held-note traffic, as activity.
   int8_t direction=0;const int x=int(input.x)-2048,y=int(input.y)-2048;
   const int dead=2048*navigation.deadzone/100;
@@ -1463,16 +1676,19 @@ void loop(){
   const bool activity=input.valid&&((direction&&direction!=lastInputDirection)||clicked);
   // Where the stick bends and modulates, moving it is playing: only its button
   // wakes or brightens the panel, or dismisses a card over the page.
-  const bool shown=playMode()?clicked:activity;
+  const bool shown=playMode()&&navigation.page!=MenuNavigation::Page::StickTry?clicked:activity;
   if(input.valid && (direction!=lastInputDirection || input.pressed!=lastInputButton))
     LedPower::idle.activity(now);
   lastInputDirection=direction;lastInputButton=input.valid&&input.pressed;
+  const bool drainCard=powerCard==PowerControl::Notice::Drain; // It takes the stick, its dismissing click included.
   {
-    // A new low-battery warning or power-saver entry wakes the panel for its card.
+    // A new battery warning or power-saver entry wakes the panel for its card.
     using PowerControl::Notice;
     const auto power=PowerControl::notice();
-    if(power.serial!=powerSerial){powerSerial=power.serial;if(power.kind==Notice::Warning||power.kind==Notice::Saver){powerCard=power.kind;powerCardAt=now;MenuDisplay::activity();refreshed=0;}}
-    if(powerCard!=Notice::None&&(shown||power.kind!=powerCard||now-powerCardAt>=kPowerCardMs)){powerCard=Notice::None;refreshed=0;}
+    if(power.serial!=powerSerial){powerSerial=power.serial;if(power.kind==Notice::Warning||power.kind==Notice::Saver||power.kind==Notice::Drain){powerCard=power.kind;powerCardAt=now;MenuDisplay::activity();refreshed=0;}}
+    const bool done=powerCard==Notice::Drain?clicked&&input.pressed:shown||now-powerCardAt>=kPowerCardMs;
+    if(powerCard!=Notice::None&&(done||power.kind!=powerCard)){powerCard=Notice::None;refreshed=0;}
+    if(powerCard==Notice::Drain)MenuDisplay::activity();
   }
   const auto screen=MenuDisplay::status();const bool menuAsleep=screen.blanked;
   if(!menuAsleep||screen.fault)menuWakeRequested=false;
@@ -1487,7 +1703,7 @@ void loop(){
   if(shown)MenuDisplay::touched();
   {
     // The editor stays on for a minute between edits and rests dimmed like Performance.
-    const bool editor=navigation.page==MenuNavigation::Page::SoundEdit,overlay=sketchCard||powerCard!=PowerControl::Notice::None||volumePopup;
+    const bool editor=navigation.page==MenuNavigation::Page::SoundEdit,overlay=sketchCard||powerCard!=PowerControl::Notice::None||volumePopup||alertCode;
     MenuDisplay::rest((navigation.page==MenuNavigation::Page::Performance||editor||browsingList(navigation.page))&&!overlay);
     MenuDisplay::sleepAfter(editor?MenuDisplay::kEditorSleepMs:MenuDisplay::kSleepMs);
   }
@@ -1498,6 +1714,7 @@ void loop(){
     if(keys!=heard){heard=keys;if(navigation.page==MenuNavigation::Page::Performance||navigation.page==MenuNavigation::Page::SoundEdit||browsingList(navigation.page))MenuDisplay::activity();}
   }
   PerformanceControls::service(input,playMode());
+  stickNow=input;serviceStickSteps(playMode(),now);
   if(SamplerLibrary::busy())MenuDisplay::activity();
   if(presetJob){servicePreset(now);MenuDisplay::activity();}
   if(pedalSaving){servicePedalSave(now);MenuDisplay::activity();return;}
@@ -1552,8 +1769,8 @@ void loop(){
   navigation.keeps=soundPage(navigation.page)&&!sketchSoundIdea;
   navigation.card=sketchCard&&sketchCardKind==MenuDisplay::kSketchCard&&navigation.page==sketchCardPage;
   const auto previousPage=navigation.page;const auto previousRow=navigation.row;
-  // The turn card takes no input: the stick turns when it ends and must centre first.
-  const auto action=turnCard?(navigation.requireCenter(),MenuNavigation::Action::None):navigation.update({int16_t(int(input.x)-2048),int16_t(int(input.y)-2048),input.pressed,input.valid},now);
+  // The turn and drain cards take the input: the stick must centre after them.
+  const auto action=turnCard||drainCard||powerCard==PowerControl::Notice::Drain?(navigation.requireCenter(),MenuNavigation::Action::None):navigation.update({int16_t(int(input.x)-2048),int16_t(int(input.y)-2048),input.pressed,input.valid},now);
   if(navigation.move)pendingMove=navigation.move;
   // A completed hold is an explicit open, even while the panel is still waking.
   if(previousPage==MenuNavigation::Page::Performance&&navigation.page==MenuNavigation::Page::Quick){menuWakeRequested=true;MenuDisplay::activity();revealLocked=true;}
@@ -1574,6 +1791,10 @@ void loop(){
     editorAfterStart=false;refreshed=0;
     if(openEditor(now)){presetNotice="";pendingMove=1;}else presetNotice="Synth did not start";
   }
+  if(navigation.page==MenuNavigation::Page::StickTry){
+    if(action==MenuNavigation::Action::Click){navigation.page=MenuNavigation::Page::Stick;navigation.row=kTryStickRow;navigation.requireCenter();pendingMove=-1;refreshed=0;}
+    return;
+  }
   if(navigation.page==MenuNavigation::Page::SoundEdit){
     if(!SoundEditor::isOpen()){toEditSound();refreshed=0;return;}
     serviceEditor(action,input,now);return;
@@ -1587,12 +1808,15 @@ void loop(){
     navigation.row=presetReturnRow;
   }
   if(previousPage!=navigation.page&&(previousPage==MenuNavigation::Page::SamplerFolders||previousPage==MenuNavigation::Page::SamplerInstruments))SamplerLibrary::cancel();
+  // Back from a profile lands on its row, and from the list on Setup's first.
+  if(navigation.page==Page::Profiles&&previousPage==Page::ProfileSlot)navigation.row=profileSlot;
   // Back from a motion page lands on its row.
+  if(navigation.page==Page::Midi&&previousPage==Page::MidiIn)navigation.row=kMidiInRow;
   if(navigation.page==Page::DynamicJi&&(previousPage==Page::RetuneMotion||previousPage==Page::PurityMotion))navigation.row=previousPage==Page::RetuneMotion?kRetuneMotionRow:kPurityMotionRow;
   if(previousPage==MenuNavigation::Page::ConfirmPreset&&navigation.page==MenuNavigation::Page::SavePreset&&presetConfirmRoot){navigation.page=MenuNavigation::Page::PresetFolders;navigation.row=presetMenuRow;}
   if(previousPage!=MenuNavigation::Page::ContentFolders&&navigation.page==MenuNavigation::Page::ContentFolders){contentSeek=0xffff;navigation.row=previousPage==MenuNavigation::Page::Content?contentFolderRow:0;const unsigned offset=contentOffset();WebControl::browseContent(navigation.category,-1,navigation.row>=offset?navigation.row-offset:0);}
   using MenuNavigation::Page;using MenuNavigation::Action;
-  if(previousRow!=navigation.row||previousPage!=navigation.page){presetNotice="";confirmingSoundLoad=false;}
+  if(previousRow!=navigation.row||previousPage!=navigation.page){presetNotice="";confirmingSoundLoad=false;profileAsk=ProfileAsk::None;}
   // The Kept card over the sound list takes its flicks: none reach the list.
   const auto listAction=navigation.card?Action::None:action;
   serviceSoundBrowser(soundPage(navigation.page)&&!sketchSoundIdea,input.valid&&direction==0&&!input.pressed,now,listAction);
@@ -1621,7 +1845,7 @@ void loop(){
   if(action==Action::Increase||action==Action::Decrease){
     const int delta=action==Action::Increase?1:-1;noticeUntil=0;
     if(listed){const auto& row=currentRow(*listed);if(row.change)row.change(delta);}
-    else if(content&&navigation.category==3&&!WebControl::adjustContentScale(delta,navigation.row==1))refuse(now);
+    else if(content&&navigation.category==3&&!(navigation.row==MenuNavigation::ScaleRow::Transpose?WebControl::adjustContentTranspose(delta*transposeStride(now)):WebControl::adjustContentScale(delta,navigation.row==MenuNavigation::ScaleRow::Lock)))refuse(now);
     refreshed=0;return;
   }
   if(action==Action::Select){

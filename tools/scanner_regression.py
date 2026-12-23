@@ -15,6 +15,19 @@ def fields(line):
     return dict(part.split('=', 1) for part in line.split(',') if '=' in part)
 
 
+def query_fields(device, command, prefix, *, startup=False):
+    # USB can enumerate before the bundled audio update finishes. Only extend
+    # the normal timeout on evidence of an update, never for a silent board.
+    def reply(line):
+        return line.startswith((prefix, 'error,'))
+    line = device.query(command, lambda line: reply(line) or (startup and line.startswith('updater,stage=')), 5)[-1]
+    if line.startswith('updater,stage='):
+        line = device.query(command, reply, 120)[-1]
+    if line.startswith('error,'):
+        raise RuntimeError(line)
+    return fields(line)
+
+
 def assess_snapshot(sample, limits):
     """Validate a whole producer window, including bounded processing overlap."""
     required = ('frame', 'settle_us', 'timing_epoch', 'window_frames', 'window_overruns',
@@ -112,18 +125,15 @@ def run(args):
     original = None
     original_settle = None
 
-    def query(command, prefix):
-        lines = device.query(command, lambda line: line.startswith(prefix) or line.startswith('error,'), 5)
-        if lines[-1].startswith('error,'):
-            raise RuntimeError(lines[-1])
-        return fields(lines[-1])
+    def query(command, prefix, **options):
+        return query_fields(device, command, prefix, **options)
 
     try:
-        identity = query('board status', 'board,firmware=')
+        identity = query('board status', 'board,firmware=', startup=True)
         if not identity.get('firmware', '').startswith('p2-main-'):
             raise RuntimeError('Selected port is not the Advanced main processor')
         report['identity'] = identity
-        report['calibration'] = query('cal status', 'cal,status=')
+        report['calibration'] = query('cal status', 'cal,status=', startup=True)
         original = query('status', 'status,mode=')
         query('mode off', 'status,mode=')
         # The LEDs stay as found and are recorded. The explicit web-load mode

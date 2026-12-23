@@ -3,6 +3,7 @@
 #include <cmath>
 #include <stdint.h>
 #include "sample_exciter.h"
+#include "protocol.h"
 
 namespace StringImpact {
 constexpr float sampleRate=44100.f, pi=3.14159265358979323846f;
@@ -105,15 +106,39 @@ inline void begin(State& s,const Material& m,float velocity,float strength,float
   s.y1+=.42f*energy*std::sqrt(8.f/p.contactSamples)*(1-.22f*m.resonance)*m.ringGain*(.7f+.3f*velocity);
   s.tail=m.resonance>0 ? unsigned(sampleRate*(.025f+.18f*m.resonance)) : s.tail;
 }
-// Configure only at note-on. Both pulses retain the same material identity.
-inline void beginNote(State& s,const Material& material,float velocity,float position,float period,float loopRatio,unsigned shape) {
+// Only a scrape needs a different contact waveform. The other attacks
+// prepare the existing filter, displacement and two pulse slots at onset.
+inline void beginNote(State& s,const Material& material,float velocity,float position,float period,float loopRatio,unsigned mode) {
   Material m=material;
-  if(shape==1) { m.duration=std::max(m.duration,unsigned(std::min(176.f,.22f*period)));m.pole=std::max(m.pole,.65f); }
-  begin(s,m,velocity,shape==2?.78f:1.f,position,period,loopRatio);
-  s.pulses[0].shape=shape;
-  if(shape==2) {
-    begin(s,m,velocity,.35f,std::clamp(position+.035f,.05f,.95f),period,loopRatio,false);
-    s.pulses[1].wait=unsigned(std::clamp(.65f*period,44.f,441.f));
+  if(mode==MusicalSpi::kFelt){
+    // A harder blow compresses the felt and lets more of the tap through.
+    m.duration=std::max(m.duration,unsigned(std::min(176.f,(.32f-.12f*velocity)*period)));
+    m.pole=std::max(m.pole,.88f-.16f*velocity);
+    m.ringGain*=.25f+.35f*velocity;
+  }else if(mode==MusicalSpi::kScrape){
+    // Leave room for the four ridges even with a hard striker.
+    m.duration=80u+m.duration/2;
+  }else if(mode==MusicalSpi::kPluck){
+    // A pick releases the string quickly. Suppress the struck object's
+    // ring and let displacement carry the note after the pick slips off.
+    m.duration=std::max(4u,m.duration/3);
+    m.ringGain*=.15f;
+  }
+  const bool twice=mode==MusicalSpi::kDoubleStrike;
+  begin(s,m,velocity,twice?.78f:1.f,position,period,loopRatio);
+  auto& first=s.pulses[0];
+  if(mode==MusicalSpi::kPluck){
+    first.amplitude*=-.35f;
+    first.displacementGain*=1.1f;
+  }else if(mode==MusicalSpi::kScrape){
+    if(first.contactSamples>=16)first.shape=3;
+  }else if(twice){
+    // Let the second tap land slightly farther up the string. Avoid
+    // retargeting the first tap's resonator before the second is heard.
+    m.ringGain=0;
+    begin(s,m,velocity,.56f,std::min(position+.035f,.95f),period,loopRatio);
+    s.pulses[1].wait=unsigned(std::clamp(353.f+.65f*period,397.f,882.f));
+    s.front=first.front;s.back=first.back;s.ringGain=material.ringGain;
   }
 }
 // Recorded excitation retains the PCM spectrum and has no material oscillator.
@@ -168,7 +193,8 @@ inline float pulse(Pulse& p,const SampleExciter::Reader* reader=nullptr) {
     if(p.shape==3) { // Four ridges in one finite scrape, with unchanged support.
       const float phase=x*4-unsigned(x*4);
       const float ridge=phase*(1-phase);
-      shape*=.35f+3.9f*ridge;
+      // Four separate teeth with the original bell’s mean area (8/15).
+      shape=16.f*ridge*ridge*(1.5f-x);
     }
   }
   p.filter=shape+p.pole*(p.filter-shape);

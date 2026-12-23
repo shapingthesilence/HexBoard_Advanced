@@ -2,6 +2,7 @@
 #include "../firmware/audio/HexBoard_Audio/src/synth/contact.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/impact.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/bow.h"
+#include "../firmware/audio/HexBoard_Audio/src/synth/sustained_contact.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/output_limiter.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/physical_model.h"
 #include <algorithm>
@@ -66,6 +67,13 @@ double phaseFrequency(const std::vector<double>& samples, double nominal) {
 }
 
 int main() {
+  // Every binary32 significand. Other normal-range cubic numerators
+  // differ only by a power of two, which leaves rounding unchanged.
+  for(unsigned i=0;i<(1u<<23);++i){
+    const float x=-1.f-i*0x1p-23f;
+    assert(PhysicalModel::sixthForTest(x)==x/6.f);
+  }
+  assert(std::signbit(PhysicalModel::sixthForTest(-0.f)));
   { // Room delays must leave ordinary heap available for I2S allocations.
     const auto baseline=SynthMemory::outstanding();EngineMemory::begin();
     void* delay=SynthMemory::allocateWith(16384,SynthMemory::kPreferEngineRam);
@@ -380,6 +388,17 @@ int main() {
     for(unsigned i=1;i<N;++i)assert(std::abs(bus[i]-bus[i-1])<.01f);
     assert(bus[N-1]<-.1f);
     assert(allocationCount()==allocations);
+    // Replace a moving signal with silence. The new block must coast
+    // from the final two panned samples, even when its input is zero.
+    left[N-1]=-.296f;
+    bus=PhysicalModel::mixForTest(0,left);
+    const float last=bus[N-1],slope=last-bus[N-2];
+    assert(slope>.001f);
+    PhysicalModel::reuseVoice(0);PhysicalModel::noteOn(0,.2f);
+    std::fill(left,left+N,0.f);
+    bus=PhysicalModel::mixForTest(0,left);
+    const float t=1.f/N,coast=(1-t)*(1-t),blend=t*t*(3-2*t);
+    assert(std::abs(bus[0]-(last+slope*coast)*(1-blend))<1e-6f);
     // Finished/off slots and panic must never revive a cached old sample.
     panic();
     PhysicalModel::reuseVoice(0);PhysicalModel::noteOn(0,.2f);
@@ -456,6 +475,16 @@ int main() {
   }
   assert(MusicalSpi::validFxOrder(1+(2<<4)+(3<<8)+(4<<12)));
   assert(!MusicalSpi::validFxOrder(1+(1<<4)) && !MusicalSpi::validFxOrder(1+(2<<8)));
+  { // Committing a rack sets how quickly held pressure moves the sound.
+    assert(prepare(Sound::Physical));MusicalSpi::Event e;
+    const auto smoothing=[&](uint16_t word){
+      e={};e.kind=MusicalSpi::FxBegin;event(e);e={};e.kind=MusicalSpi::FxParameter;e.id=SynthFx::kPressureRow*SynthFx::kParameters+SynthFx::kPressureSmoothing;e.value=word;event(e);
+      e={};e.kind=MusicalSpi::FxCommit;event(e);for(unsigned b=0;b<200;++b)render();return PressureStep::soundStep;};
+    const float quick=PressureStep::coefficient(kBlockFrames);
+    assert(std::abs(PressureStep::soundStep-quick)<1e-6f);
+    assert(std::abs(smoothing(65535)-PressureStep::coefficient(kBlockFrames,44100,PressureStep::kSlowestSeconds))<1e-6f&&std::abs(smoothing(0)-quick)<1e-6f);
+    stop();
+  }
   for(unsigned order:{1u+(2u<<4)+(3u<<8)+(4u<<12),4u+(3u<<4)+(2u<<8)+(1u<<12)}) {
     assert(prepare(Sound::Physical));
     MusicalSpi::Event e;e.kind=MusicalSpi::FxBegin;event(e);
@@ -543,6 +572,17 @@ int main() {
     assert(excursion>.06f);
     stop();
   }
+  // A landing that arrives with its note-on, before the note's first block,
+  // is where the note starts.
+  {assert(prepare(Sound::Physical));MusicalSpi::Event e;
+    e={};e.kind=MusicalSpi::ModSetting;e.id=PhysicalPitch::kRoutes+1;e.value=65535;event(e);  // Pressure onto Pitch.
+    e={};e.kind=MusicalSpi::On;e.id=1;e.generation=7;e.velocity=100;e.value=MusicalSpi::logHzForHz(220);event(e);
+    assert(PhysicalModel::pitchOffset(0)==0);
+    e={};e.kind=MusicalSpi::Pressure;e.id=1;e.generation=7;e.pressure=65535;event(e);
+    const float landed=PhysicalModel::pitchOffset(0);assert(landed>.1f);
+    for(unsigned b=0;b<8;++b){render();assert(std::abs(PhysicalModel::pitchOffset(0)-landed)<1e-4f);}
+    stop();
+  }
   // Pitch gestures remain independent of precise note identity and JI retunes.
   {const auto sound=Sound::Physical;
     assert(prepare(sound));MusicalSpi::Event e;
@@ -594,6 +634,21 @@ int main() {
     // parameters through the same settings block.
     setting(PhysicalPitch::kRoutes+PhysicalPitch::kSpringSource,PhysicalPitch::kNeutral);setting(PhysicalPitch::kPitch,65535);
     for(unsigned b=0;b<8;++b)render();assert(std::abs(PhysicalModel::pitchOffset(0)-PhysicalPitch::kCents/1200)<1e-6f&&PhysicalModel::springValue(0)==0);
+    setting(PhysicalPitch::kCoarse,36);
+    for(unsigned b=0;b<8;++b)render();
+    assert(std::abs(PhysicalModel::pitchOffset(0)-1.f-PhysicalPitch::kCents/1200)<1e-6f);
+    setting(PhysicalPitch::kCoarseRoutes,PhysicalPitch::kNeutral+8192);
+    for(unsigned b=0;b<8;++b)render();
+    assert(PhysicalModel::pitchOffset(0)>1.f+PhysicalPitch::kCents/1200);
+    setting(PhysicalPitch::kCoarseRoutes,PhysicalPitch::kNeutral);
+    // Tracking follows the tuned note before Coarse, Pitch and modulation.
+    setting(PhysicalPitch::kPitch,PhysicalPitch::kNeutral);
+    setting(PhysicalPitch::kKeyRoutes+PhysicalModulation::kPitchRow,65535);
+    for(unsigned b=0;b<8;++b)render();
+    const float tracking=WavetableSynth::keyTracking(PhysicalModel::voice(0).pitch);
+    assert(std::abs(PhysicalModel::pitchOffset(0)-1.f-tracking*PhysicalPitch::kCents/1200)<.0001f);
+    setting(PhysicalPitch::kCoarse,24);
+    setting(PhysicalPitch::kKeyRoutes+PhysicalModulation::kPitchRow,PhysicalPitch::kNeutral);
     setting(PhysicalPitch::kPitch,PhysicalPitch::kNeutral);setting(PhysicalPitch::kSpringRoutes+MusicalSpi::Hardness,65535);
     e={};e.kind=MusicalSpi::On;e.id=3;e.generation=223;e.velocity=100;e.value=MusicalSpi::logHzForHz(330);event(e);
     for(unsigned b=0;b<24;++b)render();e={};e.kind=MusicalSpi::Pressure;e.id=3;e.generation=223;e.pressure=65535;event(e);
@@ -642,6 +697,214 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     assert(PhysicalModel::stealFinished(0));
     panic();stop();
   }
+  // A discrete attack is captured by the next strike. A changed selector
+  // cannot reshape an active pulse, cancel the second tap or swap images.
+  {
+    using namespace MusicalSpi;
+    auto attack=[](unsigned mode,bool change){
+      effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+      auto select=[](unsigned value){
+        Event e{};e.kind=Parameter;e.id=ExcitationMode;e.value=value;event(e);
+      };
+      select(mode);
+      const auto allocated=allocationCount();
+      Event e{};e.kind=On;e.id=1;e.generation=91;e.velocity=110;e.value=logHzForHz(220);event(e);
+      std::vector<double> samples;
+      for(unsigned b=0;b<150;++b){
+        if(change&&b==1)select(0);
+        const auto* out=render();
+        for(unsigned i=0;i<kBlockFrames;++i)samples.push_back(double(out[2*i])/2147483648.);
+      }
+      assert(allocationCount()==allocated&&!telemetry().boundedSamples&&!telemetry().rejected);
+      stop();return samples;
+    };
+    std::vector<std::vector<double>> attacks{attack(0,false)};
+    assert(attack(32767,false)==attacks.front());
+    for(auto mode:{kFelt,kDoubleStrike,kScrape,kPluck}){
+      auto samples=attack(mode,false);
+      assert(samples==attack(mode,true));
+      checkPitch(samples,220,3);
+      for(const auto& previous:attacks){
+        double diff=0,energy=0;
+        for(unsigned i=0;i<2205;++i){diff+=std::pow(previous[i]-samples[i],2);energy+=previous[i]*previous[i];}
+        std::cout<<"Exciter "<<mode<<" relative difference "<<diff/energy<<std::endl;
+        assert(energy>0 && diff>.001*energy);
+      }
+      attacks.push_back(samples);
+    }
+  }
+  // Feedback follows the horizontal gesture, including a modulated
+  // target. Test fresh notes so release smoothing cannot mask the onset.
+  for(auto kind:{StringTools::Reed,StringTools::Jet,StringTools::Ebow}){
+    auto mixAt=[kind](float x){
+      StringTools::Motion motion{};
+      StringTools::Sustained source{};
+      source.prepare(kind,motion,1,.6f,x,220,200,1);
+      source.step(kind,motion,0,0,.5f);
+      return motion.mix;
+    };
+    assert(mixAt(0)==0 && mixAt(.4f)==0);
+    assert(mixAt(.41f)>0 && mixAt(.41f)<mixAt(.7f));
+    assert(mixAt(.7f)<mixAt(1) && mixAt(1)>.999f);
+  }
+  // Plectrum travels once per note. Brush responds to density throughout
+  // the note. Both share the Natural image and leave the original bow intact.
+  {
+    using namespace MusicalSpi;
+    auto contact=[](unsigned mode,unsigned speed,bool move,bool general=false){
+      effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+      auto param=[](unsigned id,int value){Event e{};e.kind=Parameter;e.id=id;e.value=value;event(e);};
+      param(ExcitationMode,mode);param(BowForce,39321);param(BowSpeed,speed);
+      // Zero-rate marbles must leave sustained excitation unchanged.
+      if(general){param(ContactMode,65535);param(MarbleRate,0);}
+      Event e{};e.kind=On;e.id=1;e.generation=91;e.velocity=100;e.value=logHzForHz(220);event(e);
+      const auto allocated=allocationCount();
+      std::vector<double> samples;
+      double energy=0;
+      for(unsigned b=0;b<250;++b){
+        if(move&&b==100)param(BowSpeed,65535);
+        if(b==215){e.kind=Off;event(e);}
+        const auto* out=render();
+        for(unsigned i=0;i<kBlockFrames;++i){
+          const double v=double(out[2*i])/2147483648.;
+          energy+=v*v;samples.push_back(v);
+        }
+      }
+      assert(energy>.01 && allocationCount()==allocated && !telemetry().boundedSamples && !telemetry().rejected);
+      stop();return samples;
+    };
+    const auto pick=contact(kPlectrum,32768,false);
+    assert(pick==contact(kPlectrum,32768,true));
+    assert(pick!=contact(kPlectrum,7000,false));
+    const auto brush=contact(kBrush,32768,false);
+    assert(brush!=pick && brush!=contact(kBrush,32768,true));
+    for(unsigned type:{kTremolo,kReed,kJet,kEbow}){
+      const auto a=contact(type,32768,false);
+      assert(a!=pick && a!=brush && a!=contact(type,32768,true));
+      assert(a==contact(type,32768,false,true));
+      assert(contact(type,32768,true)==contact(type,32768,true,true));
+    }
+    assert(contact(kPlectrum-1,32768,false)==contact(32768,32768,false));
+    assert(contact(kBrush+1,32768,false)==contact(32768,32768,false));
+  }
+  // Isolate the contribution of each string selector at a fixed pitch.
+  // Inactive Touch and Coupling must leave the original samples intact.
+  {
+    auto listen=[](unsigned node,unsigned touch,unsigned partner,unsigned coupling,unsigned pickup,unsigned surface=0,unsigned tune=2400,unsigned route=9,unsigned position=0,bool moving=false,unsigned fine=32768,bool vibrato=false){
+      assert(prepare(Sound::Physical));
+      MusicalSpi::Event e;
+      e.kind=MusicalSpi::ModSetting;
+      e.id=PhysicalPitch::kTouchNode;e.value=node;event(e);
+      e.id=PhysicalPitch::extension(PhysicalPitch::Sweep);e.value=position;event(e);
+      if(moving){++e.id;e.value=52000;event(e);} // Velocity to Position
+      e.id=PhysicalPitch::kPartner;e.value=partner;event(e);
+      e.id=PhysicalPitch::extension(PhysicalPitch::PairPitch);e.value=fine;event(e);
+      if(vibrato){e.id+=7;e.value=35000;event(e);} // LFO 1 to Pair pitch
+      e.id=PhysicalPitch::kPickup;e.value=pickup;event(e);
+      e.id=PhysicalPitch::kSurface;e.value=surface;event(e);
+      e.id=PhysicalPitch::kPartnerTune;e.value=tune;event(e);
+      if(route<9){
+        if(route>=4&&route<8){
+          e.kind=MusicalSpi::FxBegin;event(e);
+          for(unsigned i=0;i<4;++i){e.kind=MusicalSpi::FxParameter;e.id=16+i;e.value=32768;event(e);}
+          e={};e.kind=MusicalSpi::FxCommit;event(e);
+        }
+        e={};e.kind=MusicalSpi::ModSetting;e.id=PhysicalPitch::detailStart(route)+(route<4||route==8?0:11);e.value=52000;event(e);
+      }
+      e.kind=MusicalSpi::Parameter;
+      e.id=MusicalSpi::Preparation;e.value=touch;event(e);
+      e.id=MusicalSpi::PreparationPosition;e.value=coupling;event(e);
+      e.id=MusicalSpi::Stiffness;e.value=65100;event(e);
+      e={};e.kind=MusicalSpi::On;e.id=1;e.generation=90;e.velocity=98;
+      e.value=MusicalSpi::logHzForHz(220);event(e);
+      const auto allocated=allocationCount();
+      std::vector<int16_t> samples;
+      for(unsigned b=0;b<100;++b){
+        const auto* out=render16();
+        samples.insert(samples.end(),out,out+2*kBlockFrames);
+      }
+      assert(allocationCount()==allocated&&!telemetry().boundedSamples&&!telemetry().rejected);
+      stop();return samples;
+    };
+    const auto dry=listen(0,0,0,0,0);
+    assert(dry==listen(2,0,0,65535,0));
+    assert(dry==listen(1,0,3,0,0));
+    const auto fifth=listen(0,0,2,44000,0);
+    assert(fifth==listen(0,0,289,44000,0));
+    auto pairPitch=[&](unsigned fine,bool vibrato=false,unsigned mode=289){
+      return listen(0,0,mode,44000,0,0,2400,9,0,false,fine,vibrato);
+    };
+    assert(fifth==pairPitch(32768));
+    assert(fifth!=pairPitch(32768,true));
+    assert(dry==pairPitch(65535,true,0));
+    assert(pairPitch(65535)==listen(0,0,289,44000,0,0,2600));
+    assert(pairPitch(0)==listen(0,0,289,44000,0,0,2200));
+    assert(fifth!=listen(0,0,323,44000,0));
+    // String's Offset and Fine move both strings, or only the main one. Hear
+    // the partner by itself: Balance fully right, fed by the exciter.
+    auto pairOf220=[&](bool alone,unsigned offset,unsigned fine=32768,bool vibrato=false,unsigned partnerFine=32768){
+      assert(prepare(Sound::Physical));
+      const auto set=[](unsigned id,unsigned value){MusicalSpi::Event e;e.kind=MusicalSpi::ModSetting;e.id=id;e.value=value;event(e);};
+      set(PhysicalPitch::kPartner,289);set(PhysicalPitch::kPartnerMix,100);
+      set(PhysicalPitch::extension(PhysicalPitch::PairFeed),60000);
+      set(PhysicalPitch::extension(PhysicalPitch::PairPitch),partnerFine);
+      set(PhysicalPitch::kPartnerAlone,alone);
+      set(PhysicalPitch::kCoarse,offset);set(PhysicalPitch::kPitch,fine);
+      if(vibrato)set(PhysicalPitch::kCoarseRoutes+6,45000);  // LFO 1 to String Offset
+      MusicalSpi::Event e;e.kind=MusicalSpi::Parameter;e.id=MusicalSpi::PreparationPosition;event(e);  // Coupling pulls close strings apart.
+      e={};e.kind=MusicalSpi::On;e.id=1;e.generation=90;e.velocity=98;e.value=MusicalSpi::logHzForHz(220);event(e);
+      std::vector<double> samples;
+      for(unsigned b=0;b<150;++b){const auto* out=render();if(b>=10)for(unsigned i=0;i<kBlockFrames;++i)samples.push_back(double(out[2*i])/2147483648.);}
+      assert(!telemetry().boundedSamples&&!telemetry().rejected);stop();return samples;
+    };
+    assert(pairOf220(false,24)==pairOf220(true,24));
+    checkPitch(pairOf220(false,29),330*std::pow(2.,5/12.),4);
+    checkPitch(pairOf220(true,29),330,4);
+    checkPitch(pairOf220(true,0,0),330,4);
+    checkPitch(pairOf220(true,24,32768,true),330,4);
+    checkPitch(pairOf220(true,29,32768,false,65535),330*std::pow(2.,200/1200.),4);
+    // A moving main string leaves a partner on its own pitch at one length.
+    assert(pairOf220(true,24,32768,true)!=pairOf220(false,24,32768,true));
+    // Velocity on each voice row, shared LFO 2 on each body row.
+    std::vector<std::vector<int16_t>> moved;
+    for(unsigned row=0;row<9;++row){
+      const auto wave=listen(0,0,289,44000,0,0,2400,row);
+      assert(wave!=fifth);
+      for(const auto& previous:moved)assert(wave!=previous);
+      moved.push_back(wave);
+    }
+    std::vector<std::vector<int16_t>> sounds{dry};
+    for(unsigned i=1;i<=3;++i){
+      sounds.push_back(listen(i-1,48000,0,0,0));
+      sounds.push_back(listen(0,0,i,44000,0));
+      sounds.push_back(listen(0,0,0,0,i));
+    }
+    sounds.push_back(listen(2,45000,2,44000,2));
+    for(unsigned surface:{85u,170u})sounds.push_back(listen(0,0,0,0,0,surface));
+    for(unsigned tune:{0u,2411u,4800u})sounds.push_back(listen(7,44000,4,50000,0,0,tune));
+    for(unsigned node=3;node<=6;++node)sounds.push_back(listen(node,48000,0,0,0));
+    auto sweep=[&](unsigned strength,unsigned position,bool moving=false){
+      return listen(7,strength,0,0,0,0,2400,9,position,moving);
+    };
+    for(unsigned strength:{9000u,48000u}){
+      assert(sweep(strength,0)==listen(0,strength,0,0,0));
+      assert(sweep(strength,65535)==listen(6,strength,0,0,0));
+      assert(sweep(strength,0,true)!=sweep(strength,0));
+    }
+    assert(dry==sweep(0,26000,true));
+    // A saved fraction ignores the stored Position but follows its connections.
+    assert(listen(2,48000,0,0,0)==listen(2,48000,0,0,0,0,2400,9,36000));
+    assert(listen(2,48000,0,0,0)!=listen(2,48000,0,0,0,0,2400,9,36000,true));
+    // Sync's fraction buttons write the matching Position.
+    for(unsigned node=0;node<=6;++node)
+      assert(listen(node,48000,0,0,0)==sweep(48000,(node*65535+3)/6));
+    sounds.push_back(sweep(48000,26000));
+    for(unsigned i=1;i<sounds.size();++i)for(unsigned j=0;j<i;++j){
+      double delta=0;
+      for(unsigned k=0;k<dry.size();++k)delta+=std::abs(sounds[i][k]-sounds[j][k]);
+      assert(delta>dry.size());
+    }
+  }
   // Correlated string irregularity changes the waveform; zero retains tuning.
   {const auto kernel=Sound::Physical;
     std::vector<double> normal;
@@ -689,6 +952,41 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     assert(allocationCount()==allocated&&!telemetry().boundedSamples&&!telemetry().rejected);stop();
   }
   // Compare perceived attack/sustain window across pitches and velocities.
+  // Stored characters keep both midpoint encodings. New models must bypass
+  // exactly, produce different tones, and tolerate changes on a held note.
+  assert(MusicalSpi::stringDriveModel(32767)==4 && MusicalSpi::stringDriveModel(32768)==4);
+  for(unsigned exciter:{0u,unsigned(MusicalSpi::kBrush),32768u}){
+    double dry=0,previous=0;
+    for(unsigned model=3;model<=11;++model){
+      const unsigned word=MusicalSpi::kBridgeWarm+model-3;
+      assert(MusicalSpi::stringDriveModel(word)==model);
+      assert(prepare(Sound::Physical));
+      auto param=[](unsigned id,int value){MusicalSpi::Event e{};e.kind=MusicalSpi::Parameter;e.id=id;e.value=value;event(e);};
+      param(MusicalSpi::ExcitationMode,exciter);param(MusicalSpi::BowForce,39000);
+      param(MusicalSpi::DriveCharacter,word);param(MusicalSpi::Drive,0);
+      MusicalSpi::Event e{};e.kind=MusicalSpi::On;e.id=1;e.generation=1;e.velocity=104;e.value=MusicalSpi::logHzForHz(220);event(e);
+      auto window=[](){
+        double energy=0;
+        for(int b=0;b<50;++b){
+          auto* out=render();
+          for(unsigned i=0;i<2*kBlockFrames;++i){
+            const double sample=out[i]/2147483648.;
+            assert(std::abs(sample)<.841);energy+=sample*sample;
+          }
+        }
+        return energy;
+      };
+      const double clean=window();
+      if(model==3)dry=clean;
+      assert(dry>0 && clean==dry);
+      param(MusicalSpi::Drive,65535);
+      const double wet=window();assert(wet>0 && wet!=previous);previous=wet;
+      param(MusicalSpi::DriveCharacter,model==11?0:word+1);window();
+      param(MusicalSpi::Drive,0);window();
+      assert(!telemetry().boundedSamples && !telemetry().rejected);
+      stop();
+    }
+  }
   bool driveLevelsMatched=true;
   for(unsigned character=0;character<3;++character)for(float frequency : {55.f,220.f,1760.f})for(unsigned velocity : {64u,127u}) {
     double reference=0;
@@ -712,7 +1010,16 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
   // Full sample/rack load retains Drive/Pin and sheds bounded release tails.
   {
     assert(prepare(Sound::Physical));
-    MusicalSpi::Event e;e.kind=MusicalSpi::FxBegin;event(e);e.kind=MusicalSpi::FxOrder;e.value=1+(2<<4)+(3<<8);event(e);e.kind=MusicalSpi::FxCommit;event(e);for(unsigned b=0;b<12;++b)render();
+    MusicalSpi::Event e;
+    assert(telemetry().activePeak==0 && telemetry().stagePeakBlock==0);
+    auto rack=[&](unsigned bypass){
+      e={};e.kind=MusicalSpi::FxBegin;event(e);
+      e={};e.kind=MusicalSpi::FxOrder;e.value=1+(2<<4)+(3<<8);event(e);
+      e={};e.kind=MusicalSpi::FxParameter;e.id=4*SynthFx::kEqRow4+SynthFx::kBypass;e.value=bypass;event(e);
+      e={};e.kind=MusicalSpi::FxCommit;event(e);
+      for(unsigned b=0;b<12;++b)render();
+    };
+    rack(1u<<1); // Three slots, two active effects.
     int16_t pcm[16000];for(unsigned i=0;i<16000;++i)pcm[i]=int16_t(24000*std::sin(i*.13));
     e={};e.kind=MusicalSpi::SampleBegin;e.id=16000;e.value=int32_t(SampleProtocol::checksum(pcm,16000));event(e);
     for(unsigned i=0;i<16000;i+=2){e={};e.kind=MusicalSpi::SampleData;e.id=i;e.value=int32_t(uint32_t(uint16_t(pcm[i]))|(uint32_t(uint16_t(pcm[i+1]))<<16));event(e);}
@@ -720,9 +1027,14 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     for(auto id:{MusicalSpi::Preparation,MusicalSpi::Drive,MusicalSpi::ReleaseTime}){e={};e.kind=MusicalSpi::Parameter;e.id=id;e.value=65535;event(e);}
     for(unsigned i=0;i<8;++i){e={};e.kind=MusicalSpi::On;e.id=i+1;e.generation=199;e.value=MusicalSpi::logHzForHz(110+i*11);e.velocity=i>=6?1:110;event(e);}
     const auto allocations=allocationCount();
+    for(unsigned b=0;b<12;++b)render();
+    assert(telemetry().sampleTierBlocks==0 && telemetry().activePeak==8);
+    rack(0);
+    assert(telemetry().qualityTier==1);
+    const auto initialTierBlocks=telemetry().sampleTierBlocks;
     for(unsigned b=0;b<400;++b){if(b==30||b==210){e={};e.kind=MusicalSpi::Off;e.id=b==30?8:7;e.generation=199;e.velocity=64;event(e);e={};e.kind=MusicalSpi::On;e.id=b==30?9:10;e.generation=199;e.velocity=110;e.value=MusicalSpi::logHzForHz(198);event(e);}PhysicalModel::renderTime(2800);const auto* out=render();for(unsigned i=0;i<kBlockFrames*2;++i)assert(std::abs(double(out[i])/2147483648.)<=.841);}
-    const auto t=telemetry();std::cout<<"Sample tier="<<t.qualityTier<<" shed="<<t.shedTails<<" bounds="<<t.boundedSamples<<std::endl;assert(t.qualityTier==1&&t.shedTails>=2&&allocationCount()==allocations&&!t.boundedSamples);
-    assert(t.pinHits>0);
+    const auto t=telemetry();std::cout<<"Sample tier="<<t.qualityTier<<" shed="<<t.shedTails<<" bounds="<<t.boundedSamples<<std::endl;assert(t.stagePeakBlock==1 && t.sampleTierBlocks>initialTierBlocks && t.sampleTierBlocks<=initialTierBlocks+400);assert(t.qualityTier==1&&t.shedTails>=2&&allocationCount()==allocations&&!t.boundedSamples);
+    assert(t.pinHits>0 && t.activePeak>8 && t.activePeak<=10);
     stop();
   }
   // A pedal at zero is silent from the first sample, not after an attack leak.
@@ -768,7 +1080,7 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     assert(prepare(sound));
     const auto allocations = allocationCount();
     if (sound == Sound::Physical) {
-      assert(telemetry().modelMemoryBytes == (10*PhysicalModel::kDelaySamples+PhysicalModel::kBassDelaySamples)*4);
+      assert(telemetry().modelMemoryBytes == (20*PhysicalModel::kDelaySamples+PhysicalModel::kBassDelaySamples)*4);
       MusicalSpi::Event e; e.kind = MusicalSpi::On; e.id = 1; e.generation = 1;
       e.velocity = 100; e.value = MusicalSpi::logHzForMidi(69);
       event(e); for (unsigned b = 0; b < 20; ++b) render16();
@@ -854,6 +1166,8 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     if (sound == Sound::Physical) {
       MusicalSpi::Event e;
       auto parameter = [&](unsigned id, unsigned value) { e = {}; e.kind = MusicalSpi::Parameter; e.id = id; e.value = value; event(e); };
+      for(unsigned contour:{0u,32768u,65535u}){
+      e={};e.kind=MusicalSpi::ModSetting;e.id=PhysicalPitch::kContour;e.value=contour;event(e);
       // Moving a pickup should change partial balance, not drastically change
       // the fundamental level, even with substantial bridge dispersion.
       parameter(MusicalSpi::OutputLevel,0); // Isolate pickup physics from the output peak limiter.
@@ -878,6 +1192,46 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
         assert(ratio>.9 && ratio<1.1);
       }
       panic(); for(unsigned id : {0u,1u,5u,6u,7u,14u}) parameter(id,MusicalSpi::kPhysicalDefaults[id]);
+      }
+      auto contour=[&](unsigned value){e={};e.kind=MusicalSpi::ModSetting;e.id=PhysicalPitch::kContour;e.value=value;event(e);};
+      {
+        // Full Contour goes past Stiffness (whose second partial stops near
+        // 2.6), holds the played pitch and keeps the fundamental ringing.
+        parameter(MusicalSpi::OutputLevel,8000);parameter(MusicalSpi::StereoWidth,0);
+        parameter(MusicalSpi::Stiffness,16000);parameter(MusicalSpi::Loss,5000);parameter(MusicalSpi::Decay,52000);
+        double level[2],held[2],stretched[2];
+        for(unsigned full=0;full<2;++full){
+          contour(full*65535);
+          e={};e.kind=MusicalSpi::On;e.id=1;e.generation=56+full;e.velocity=100;e.value=MusicalSpi::logHzForHz(220);event(e);
+          std::vector<double> samples;
+          for(unsigned b=0;b<kSampleRate*3/kBlockFrames+1;++b){const auto* out=render16();for(unsigned i=0;i<kBlockFrames;++i)samples.push_back(out[2*i]);}
+          auto energy=[&](double hz,double from){
+            double real=0,imaginary=0;const unsigned start=unsigned(from*kSampleRate),count=kSampleRate/4;
+            for(unsigned i=0;i<count;++i){const double w=.5-.5*std::cos(2*M_PI*i/(count-1)),phase=2*M_PI*hz*i/kSampleRate;real+=samples[start+i]*w*std::cos(phase);imaginary+=samples[start+i]*w*std::sin(phase);}
+            return std::hypot(real,imaginary);
+          };
+          level[full]=energy(220,.2);held[full]=energy(220,1.7);stretched[full]=0;
+          for(double ratio=3.2;ratio<3.6;ratio+=.01)stretched[full]=std::max(stretched[full],energy(220*ratio,.1));
+          assert(std::abs(phaseFrequency(samples,220)-220)<.02);
+          panic();
+        }
+        const double ring=std::log(level[0]/held[0])/std::log(level[1]/held[1]);
+        std::cout<<"Contour ring ratio="<<ring<<", stretched partial gain="<<stretched[1]/stretched[0]<<std::endl;
+        assert(ring>.8&&ring<1.1&&stretched[1]>10*stretched[0]);
+        // Sweep a held note end to end: bounded throughout, in tune afterwards.
+        e={};e.kind=MusicalSpi::On;e.id=1;e.generation=58;e.velocity=100;e.value=MusicalSpi::logHzForHz(220);event(e);
+        std::vector<double> settled;
+        for(unsigned b=0;b<kSampleRate*4/kBlockFrames;++b){
+          const bool sweeping=b<kSampleRate/kBlockFrames;
+          if(sweeping)contour(b%16<8?65535:0);else if(b==kSampleRate/kBlockFrames)contour(65535);
+          const auto* out=render16();assert(out);
+          if(!sweeping)for(unsigned i=0;i<kBlockFrames;++i)settled.push_back(out[2*i]);
+        }
+        assert(std::abs(phaseFrequency(settled,220)-220)<.02);
+        panic();
+        for(unsigned id:{0u,1u,6u,7u,15u})parameter(id,MusicalSpi::kPhysicalDefaults[id]);
+      }
+      contour(0);
       // Zero width combines both pickups to mono before the voice's pan.
       parameter(MusicalSpi::StereoWidth, 0);
       e = {}; e.kind = MusicalSpi::On; e.id = 1; e.generation = 60; e.velocity = 127; e.value = MusicalSpi::logHzForHz(440); event(e);
@@ -1128,6 +1482,43 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     for(unsigned n=0;n<300;++n) { const auto* samples=render16();assert(samples); }
     assert(allocationCount()==allocations && !telemetry().boundedSamples);stop();
   }
+  // A quiet E-bow used to miss the bead entirely at the default gap.
+  {
+    const auto phrase=[](unsigned mode,unsigned strength){
+      effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+      auto set=[](unsigned id,unsigned value){
+        MusicalSpi::Event e;e.kind=MusicalSpi::Parameter;e.id=id;e.value=value;event(e);
+      };
+      for(unsigned i=0;i<MusicalSpi::kPhysicalParameters;++i)if(!MusicalSpi::discreteParameter(i))
+        for(unsigned j=0;j<3;++j)PhysicalModel::connect(i,j,0);
+      set(MusicalSpi::Loss,4000);set(MusicalSpi::Stiffness,8000);
+      set(MusicalSpi::PickupPosition,16000);set(MusicalSpi::RightPickupPosition,47000);
+      set(MusicalSpi::StereoWidth,40000);
+      set(MusicalSpi::ExcitationMode,MusicalSpi::kEbow);
+      set(MusicalSpi::BowForce,39321);set(MusicalSpi::BowSpeed,24903);
+      set(MusicalSpi::ContactMode,mode);set(MusicalSpi::Clearance,65535);
+      set(MusicalSpi::ContactStrength,strength);
+      MusicalSpi::Event e;e.kind=MusicalSpi::On;e.id=1;e.generation=1;
+      e.velocity=100;e.value=MusicalSpi::logHzForHz(220);event(e);
+      std::vector<double> samples(350*kBlockFrames);
+      const auto allocations=allocationCount();
+      for(unsigned b=0;b<350;++b){
+        const auto* audio=render();
+        for(unsigned i=0;i<kBlockFrames;++i)samples[b*kBlockFrames+i]=audio[2*i]/2147483648.;
+      }
+      assert(allocationCount()==allocations&&!telemetry().boundedSamples&&!telemetry().limitedBlocks);
+      stop();return samples;
+    };
+    const auto dry=phrase(0,0),wet=phrase(32768,32768);
+    assert(phrase(32768,0)==dry);
+    double signal=0,difference=0;
+    for(unsigned i=0;i<dry.size();++i){
+      signal+=dry[i]*dry[i];
+      difference+=(wet[i]-dry[i])*(wet[i]-dry[i]);
+    }
+    // Keep the added ring between -20 and -6 dB relative to the dry note.
+    assert(difference>signal*.01 && difference<signal*.25);
+  }
   // Every contact mode can begin on release without affecting held notes.
   for(unsigned mode=1;mode<=4;++mode){const auto kernel=Sound::Physical;
     effectsForNextPrepare(0);assert(prepare(kernel));const auto allocations=allocationCount();
@@ -1137,6 +1528,120 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     for(unsigned b=0;b<200;++b)render();assert(telemetry().contactCollisions==0);
     e.kind=MusicalSpi::Off;event(e);for(unsigned b=0;b<200;++b)render();assert(telemetry().contactCollisions>0);
     assert(allocationCount()==allocations&&!telemetry().boundedSamples);stop();
+  }
+  // Compare sparse coefficient refresh against recomputing every group
+  // on every source change, through pitch changes and release.
+  {
+    const auto phrase=[](bool full, unsigned mode){
+      effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+      PhysicalModel::parameter(MusicalSpi::ExcitationMode,mode*.5f);
+      PhysicalModel::parameter(MusicalSpi::ContactMode,.5f);
+      PhysicalModel::connect(MusicalSpi::PickupPosition,1,25000);
+      PhysicalModel::connect(MusicalSpi::Loss,6,6000);
+      PhysicalModel::connect(MusicalSpi::Drive,7,16000);
+      PhysicalModel::connect(MusicalSpi::BowForce,8,23000);
+      PhysicalModel::connect(MusicalSpi::ContactDamping,5,18000);
+      auto& groups=PhysicalModulation::workspace().targets;
+      assert((groups.pickups&2) && !(groups.tuning&2));
+      assert((groups.tuning&64) && (groups.pickups&64));
+      if(full)groups={65535,65535,65535,65535,65535};
+      MusicalSpi::Event e{};e.kind=MusicalSpi::On;e.id=1;e.generation=1;e.velocity=99;
+      e.value=MusicalSpi::logHzForHz(196);event(e);
+      std::vector<int32_t> audio;
+      for(unsigned b=0;b<180;++b){
+        if(b==70){e.kind=MusicalSpi::Retune;e.value=MusicalSpi::logHzForHz(220);event(e);}
+        if(b==120){e.kind=MusicalSpi::Off;e.velocity=64;event(e);}
+        if(b<120){e.kind=MusicalSpi::Pressure;e.pressure=(b*1733)%65536;event(e);}
+        PhysicalModel::controller(float(b%31)/31,float(b%17)/17);
+        const auto* out=render();audio.insert(audio.end(),out,out+2*kBlockFrames);
+      }
+      assert(!telemetry().boundedSamples && !telemetry().rejected);
+      stop();return audio;
+    };
+    for(unsigned mode:{0u,2u})assert(phrase(false,mode)==phrase(true,mode));
+  }
+  // Generated routes across the 32-bit boundary publish together. Direct
+  // and Level advance sources but never request a physical coefficient ramp.
+  {
+    using namespace PhysicalModulation;
+    static_assert(destinationBit(63)==0x8000000000000000ULL);
+    effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+    PhysicalModulation::begin();
+    rest(0);  // As with a recording in use.
+    connect(MusicalSpi::SampleDirect,5,32000);
+    connect(MusicalSpi::OutputLevel,6,32000);
+    assert(mask()==0);
+    PhysicalModulation::commit();
+    assert(mask()==((1ULL<<32)|(1ULL<<7)) && any() && !modulatesTargets());
+    connect(MusicalSpi::ContactStart,6,16000);
+    assert(mask()==((1ULL<<32)|(1ULL<<31)|(1ULL<<7)) && modulatesTargets());
+    connect(MusicalSpi::SampleDirect,5,0);
+    assert(mask()==((1ULL<<31)|(1ULL<<7)));
+    stop();
+  }
+  // A connection to a control the exciter or Contact leaves out waits: no
+  // mask, no source and no sound, and it is back with its control.
+  {
+    using namespace MusicalSpi;
+    const auto row=[](unsigned id){return PhysicalModulation::used(id);};
+    effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+    assert(!row(Clearance));  // Contact is off, with Pressure on Clearance.
+    const auto rests=PhysicalModulation::workspace().sources;
+    PhysicalModel::connect(BowSpeed,6,20000);PhysicalModel::connect(Clearance,6,20000);PhysicalModel::connect(MarbleRate,6,20000);
+    PhysicalModel::modSetting(PhysicalPitch::kSpringRoutes+BowSpeed,65535);
+    assert(PhysicalModulation::mask()==0&&PhysicalModulation::workspace().sources==rests);
+    PhysicalModel::connect(Hardness,0,20000);assert(row(Hardness)==1);
+    PhysicalModel::parameter(ExcitationMode,1);
+    assert(row(BowSpeed)==(1u<<6|PhysicalModulation::kSpringBit)&&!row(Hardness)&&PhysicalModulation::mask()==PhysicalModulation::destinationBit(BowSpeed));
+    PhysicalModel::parameter(ContactMode,.5f);assert(row(Clearance)==(1u<<1|1u<<6)&&!row(MarbleRate));
+    PhysicalModel::parameter(ContactMode,1);assert(!row(Clearance)&&row(MarbleRate)==1u<<6);
+    // A whole sound settles once, as it lands.
+    PhysicalModel::beginPreset();PhysicalModel::parameter(ExcitationMode,0);PhysicalModel::parameter(ContactMode,0);assert(row(BowSpeed));
+    PhysicalModel::commitPreset();assert(!row(BowSpeed)&&!row(MarbleRate)&&row(Hardness)==1);
+    stop();
+    const auto phrase=[](bool waiting){
+      effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+      if(waiting)for(unsigned id:{unsigned(BowForce),unsigned(BowSpeed),unsigned(Clearance),unsigned(MarbleRate),unsigned(SampleDirect)})PhysicalModel::connect(id,6,30000);
+      Event e;e.kind=On;e.id=1;e.generation=1;e.velocity=90;e.value=logHzForHz(220);event(e);
+      std::vector<int32_t> out;for(unsigned b=0;b<120;++b){const auto* audio=render();out.insert(out.end(),audio,audio+2*kBlockFrames);}
+      stop();return out;
+    };
+    assert(phrase(true)==phrase(false));
+  }
+  // Load through the SPI staging path. The active route stays linear until
+  // commit. Two modifiers multiply and an LFO used only as a modifier runs.
+  {
+    effectsForNextPrepare(0);assert(prepare(Sound::Physical));
+    constexpr unsigned id=MusicalSpi::BowSpeed,cell=id*12+1;
+    PhysicalModel::parameter(MusicalSpi::ExcitationMode,1);
+    PhysicalModulation::connect(id,1,65536);
+    Modulation::Sources in{};
+    in.value[Modulation::Pressure]=.5f;in.value[Modulation::Velocity]=.75f;in.value[Modulation::Lfo2]=.25f;
+    auto read=[&](){return PhysicalModulation::sum(id,~0u,in);};
+    PhysicalMatrix::Patch patch;auto* w=patch.words;
+    for(unsigned i=0;i<4;++i)WavetableSynth::straightCurve(w+PhysicalMatrix::kCurveBase+25*i);
+    w[0]=1024+cell;w[PhysicalMatrix::kCurveBase+2]=32768;
+    w[48]=1+cell;w[49]=16;w[50]=32767;
+    w[51]=1+cell;w[52]=11;w[53]=uint16_t(-32767);
+    w[1]=1024+PhysicalMatrix::kKey+id;
+    w[57]=1+PhysicalMatrix::kKey+id;w[58]=Modulation::kPhysicalKey;w[59]=32767;
+    w[54]=1+PhysicalMatrix::kRack;w[55]=3;w[56]=32767;
+    assert(patch.valid());
+    MusicalSpi::Event e;e.kind=MusicalSpi::PresetBegin;event(e);
+    for(unsigned i=0;i<PhysicalMatrix::kWords;i+=4){
+      e.kind=MusicalSpi::MatrixWords;e.id=MusicalSpi::kMatrixStart+i;
+      e.value=int32_t(w[i]|uint32_t(w[i+1])<<16);e.generation=w[i+2]|uint32_t(w[i+3])<<16;event(e);
+    }
+    assert(read()==.5f);
+    e={};e.kind=MusicalSpi::PresetCommit;event(e);
+    assert(std::abs(read()-.25f*.375f*.75f)<.00001f);
+    assert(PhysicalModulation::workspace().secondActive()&&PhysicalModulation::modulatesTargets());
+    PhysicalModulation::setting(PhysicalPitch::kKeyRoutes+id,65535);
+    in.value[Modulation::KeyTracking]=.5f;
+    assert(std::abs(read()-(.25f*.375f*.75f+.25f*.5f))<.00001f);
+    float scale[SynthFx::kTargets][SynthFx::kSources];in.value[Modulation::TiltX]=.625f;
+    assert(PhysicalModulation::rackScale(scale,in)&&scale[0][0]==.625f&&scale[1][0]==1);
+    stop();
   }
   // The real voice path receives source settings and both routes, including
   // a per-voice envelope before summing. Exercise both arithmetic kernels.
@@ -1416,6 +1921,7 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     e.id=2;e.generation=911;e.value=MusicalSpi::logHzForHz(12.25);event(e);
     double previous=0,edge=0;
     for(unsigned b=0;b<40;++b){const auto* out=render();for(unsigned n=0;n<kBlockFrames;++n){const double x=double(out[2*n])/2147483648.;if(b||n)edge=std::max(edge,std::abs(x-previous));previous=x;}}
+    std::cout<<"Bass loan peak step "<<edge<<std::endl;
     assert(edge<.06&&heldVoices()==2&&allocationCount()==allocated&&!telemetry().boundedSamples);
     // A global bend admits only the newer of two notes crossing 30 Hz.
     panic();for(unsigned i=0;i<2;++i){e={};e.kind=MusicalSpi::On;e.id=i+1;e.generation=920+i;e.velocity=100;e.value=MusicalSpi::logHzForHz(i?31:30.1);event(e);}
@@ -1488,7 +1994,7 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     SynthMemory::limitZeroedForTest(40*1024);
     assert(prepare(sound));
     SynthMemory::limitZeroedForTest(SIZE_MAX);
-    assert(telemetry().modelMemoryBytes==114688&&telemetry().modelDelayAllocations==11);
+    assert(telemetry().modelMemoryBytes==196608&&telemetry().modelDelayAllocations==21);
     const auto allocations=allocationCount();
     MusicalSpi::Event e;e.kind=MusicalSpi::On;e.id=1;e.generation=1;e.velocity=100;e.value=MusicalSpi::logHzForHz(220);event(e);
     bool audible=false;
