@@ -32,7 +32,7 @@ constexpr uint32_t kDevelopmentMagic = 0x31555348; // HSU1: magic, 472-byte Valu
 constexpr uint32_t kDebounceMs = 5000, kWindowEndMs = 10000;
 static_assert(sizeof(Geometry) == 52 && sizeof(Sound) == 180 && sizeof(Values) >= kFirstBytes && sizeof(Header) == 8);
 // No hidden padding at the end: every stored byte is a named field.
-static_assert(offsetof(Values, jiMine) + sizeof(Values::jiMine) == offsetof(Values, noteDisplay) && offsetof(Values, noteDisplay) + 12 == offsetof(Values, midi) && offsetof(Values, midi) + sizeof(Values::midi) == offsetof(Values, midiIn) && offsetof(Values, midiIn) + sizeof(Values::midiIn) == offsetof(Values, stickHold) && offsetof(Values, stickHold) + 4 == sizeof(Values) && offsetof(Values, keyControls) == kFirstBytes);
+static_assert(offsetof(Values, jiMine) + sizeof(Values::jiMine) == offsetof(Values, noteDisplay) && offsetof(Values, noteDisplay) + 12 == offsetof(Values, midi) && offsetof(Values, midi) + sizeof(Values::midi) == offsetof(Values, midiIn) && offsetof(Values, midiIn) + sizeof(Values::midiIn) == offsetof(Values, stickHold) && offsetof(Values, stickHold) + 4 == offsetof(Values, factorySounds) && offsetof(Values, factorySounds) + 4 == sizeof(Values) && offsetof(Values, keyControls) == kFirstBytes);
 static_assert(offsetof(Values, formerMine) == offsetof(Values, glidePedal) + 1 && offsetof(Values, formerMine) == kFirstBytes + 8 &&
               offsetof(Values, ratioTunings) == kFirstBytes + 44 && offsetof(Values, jiMine) == kFirstBytes + 100);
 // One file image, kept off core 0's 3.7 KiB stack and sized for growth.
@@ -94,7 +94,7 @@ bool valid(const Values& v) {
       v.animation > 2 || v.lights > 1 || v.usbMidi > 1 || v.deadzone < 3 || v.deadzone > 40 ||
       v.spare[0] || v.spare[1] || v.spare2 || v.spare3 || v.metronomeBeats < 1 || v.metronomeBeats > 12 ||
       v.metronomeLevel < 1 || v.metronomeLevel > 100 || (v.engine != 0xff && v.engine != 0 && v.engine != 4) ||
-      v.animationContrast > LedAnimation::kMaxContrast || v.keyControls > 1 || v.upright > 1 || v.turn > 3 || v.dynamicJi > 1 || v.jiOwn > 1 || v.trsMidiOff > 1 || v.glidePedal > 1 || v.noteDisplay > 3 || v.profile > 8 || v.profileSound > 8 || v.stickHold < kMinStickHold || v.stickHold > kMaxStickHold || v.spare4[0] || v.spare4[1] || v.spare4[2] || v.sketchGap < kMinSketchGap || v.sketchGap > kMaxSketchGap || v.transpose < -HexBoardContent::kMaxTranspose || v.transpose > HexBoardContent::kMaxTranspose || !DynamicTuning::valid(v.jiMine) || !v.midi.valid() ||
+      v.animationContrast > LedAnimation::kMaxContrast || v.keyControls > 1 || v.upright > 1 || v.turn > 3 || v.dynamicJi > 1 || v.jiOwn > 1 || v.trsMidiOff > 1 || v.glidePedal > 1 || v.noteDisplay > 3 || v.profile > 8 || v.profileSound > 8 || v.stickHold < kMinStickHold || v.stickHold > kMaxStickHold || v.spare4[0] || v.spare4[1] || v.spare4[2] || v.spare5[0] || v.spare5[1] || v.spare5[2] || v.sketchGap < kMinSketchGap || v.sketchGap > kMaxSketchGap || v.transpose < -HexBoardContent::kMaxTranspose || v.transpose > HexBoardContent::kMaxTranspose || !DynamicTuning::valid(v.jiMine) || !v.midi.valid() ||
       v.geometry.lock > 1 || (v.geometry.key >= 1024 && v.geometry.key != 0xffff) ||
       (v.geometry.color >= 8 && v.geometry.color != 0xff) ||
       v.sound.reserved || v.sound.path[sizeof(v.sound.path) - 1]) return false;
@@ -157,12 +157,13 @@ void restoreDefaults() {
   constexpr size_t after = offsetof(Values, geometry);
   static_assert(offsetof(Values, arp) == 0 && offsetof(Values, sound) == sizeof(Values::arp) && after == offsetof(Values, sound) + sizeof(Sound));
   const uint16_t levels = current.levels;
-  const uint8_t turn = current.turn, profileSound = current.profileSound;
+  const uint8_t turn = current.turn, profileSound = current.profileSound, factorySounds = current.factorySounds;
   memcpy(current.arp, defaults.arp, sizeof(current.arp));
   memcpy(reinterpret_cast<uint8_t*>(&current) + after, reinterpret_cast<const uint8_t*>(&defaults) + after, sizeof(Values) - after);
   current.levels = levels;
   current.turn = turn;
   current.profileSound = profileSound;
+  current.factorySounds = factorySounds;
   edited();
 }
 void rememberLevels(uint16_t levels) { update(current.levels, levels); }

@@ -50,7 +50,7 @@ unsigned contentColorMode(){return 1;}const char* contentColorModeName(){return 
 namespace DeviceCalibration {
 bool wizardActive=false,allowWizard=false;unsigned wizardInputs=0;
 bool active(){return wizardActive;}Stage stage(){return wizardActive?Stage::Preview:Stage::Off;}
-bool begin(){wizardActive=allowWizard;return wizardActive;}void cancel(){wizardActive=false;}
+Mode wizardMode=Mode::All;bool begin(Mode mode){wizardMode=mode;wizardActive=allowWizard;return wizardActive;}void cancel(){wizardActive=false;}
 void input(MenuNavigation::Action a){if(a!=MenuNavigation::Action::None)++wizardInputs;if(a==MenuNavigation::Action::Back)wizardActive=false;}
 void service(){}void draw(MenuDisplay::Scene&){}
 }
@@ -72,7 +72,7 @@ bool chargeHeld(){return limitHeld;}bool poweringOff(){return false;}
 bool onCell=false;bool batteryPowered(){return onCell;}
 NoticeState notice(){return state;}
 }
-namespace Calibration {CalibrationSummary testSummary=[]{CalibrationSummary s{};s.valid_keys=133;return s;}();CalibrationSummary summary(){return testSummary;}}
+namespace Calibration {CalibrationSummary testSummary=[]{CalibrationSummary s{};s.valid_keys=133;return s;}();CalibrationSummary summary(){return testSummary;}Protected testCopy=Protected::None;Protected protectedCopy(){return testCopy;}}
 namespace HallScannerRuntime {uint32_t resetTimingStats(){return ++timingResets;}bool copyLatestFrame(HallScanFrame& out){if(!haveScanFrame)return false;out=scanFrame;return true;}}
 namespace LedDiagnostics {
 void setAnimation(LedAnimation::Mode m){leds.animation=m;}
@@ -803,7 +803,7 @@ int main(){
   fake_millis+=1510;navigation.page=Page::Settings;navigation.row=SettingsRow::Diagnostics;refresh(true);assert(scene.selected==10);
   assert(strstr(scene.values[MenuDisplay::kFooter],"Enter"));
   navigation.row=SettingsRow::SaveSettings;refresh(true);assert(scene.selected==8&&strstr(scene.values[MenuDisplay::kFooter],"Save"));
-  navigation.row=SettingsRow::CalibrateKeys;refresh(true);assert(scene.selected==7&&strstr(scene.values[MenuDisplay::kFooter],"Start"));
+  navigation.row=SettingsRow::CalibrateKeys;refresh(true);assert(scene.selected==7&&strstr(scene.values[MenuDisplay::kFooter],"Enter"));
   navigation.row=SettingsRow::Power;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Enter")&&!strcmp(scene.lines[scene.selected],"Power"));
   navigation.page=Page::Power;navigation.row=0;refresh(true);assert(strstr(scene.values[MenuDisplay::kFooter],"Edit")&&!strcmp(scene.crumb,"Setup"));
   navigation.page=Page::Settings;
@@ -1049,10 +1049,23 @@ int main(){
     for(auto& k:MidiOutput::testMap)k={};for(auto& c:LedDiagnostics::testKeyColors)c=0;
   }
   DeviceCalibration::allowWizard=true;navigation=MenuNavigation::State{};navigation.page=Page::Settings;navigation.row=CalibrateKeys;
-  tick();tick(4095);assert(navigation.page==Page::Calibration&&DeviceCalibration::active());
+  tick();tick(4095);assert(navigation.page==Page::CalibrateKeys&&navigation.row==0&&!DeviceCalibration::active());
+  refresh(true);assert(!strcmp(scene.lines[1],"Key range")&&!strcmp(scene.lines[4],"Restore")&&!strcmp(scene.values[4],"None"));
+  // Nothing to restore, and nothing to compare or fix on a board that was never calibrated.
+  navigation.row=3;tick();tick(4095);assert(navigation.page==Page::CalibrateKeys&&!DeviceCalibration::active()&&!strcmp(busyNotice,"No copy to restore"));
+  Calibration::testSummary.valid_keys=0;navigation.row=1;tick();tick(4095);assert(!DeviceCalibration::active()&&!strcmp(busyNotice,"Calibrate all first"));
+  Calibration::testSummary.valid_keys=133;Calibration::testCopy=Calibration::Protected::Original;
+  navigation.row=3;refresh(true);assert(!strcmp(scene.values[4],"Original"));Calibration::testCopy=Calibration::Protected::Factory;refresh(true);assert(!strcmp(scene.values[4],"Factory"));
+  for(unsigned row=0;row<4;++row){
+    const DeviceCalibration::Mode modes[]={DeviceCalibration::Mode::Range,DeviceCalibration::Mode::Few,DeviceCalibration::Mode::All,DeviceCalibration::Mode::Restore};
+    navigation.row=row;tick();tick(4095);assert(navigation.page==Page::Calibration&&DeviceCalibration::wizardMode==modes[row]);
+    tick();tick(0);assert(!DeviceCalibration::active()&&navigation.page==Page::CalibrateKeys&&navigation.row==row);
+  }
+  DeviceCalibration::wizardInputs=0;navigation.row=2;tick();tick(4095);assert(navigation.page==Page::Calibration&&DeviceCalibration::active());
   assert(DeviceCalibration::wizardInputs==0);tick(4095); // A held entry flick must never start the baseline.
   assert(DeviceCalibration::wizardInputs==0);tick();tick(4095);assert(DeviceCalibration::wizardInputs==1);
-  tick();tick(0);assert(!DeviceCalibration::active()&&navigation.page==Page::Settings&&navigation.row==CalibrateKeys);
+  tick();tick(0);assert(!DeviceCalibration::active()&&navigation.page==Page::CalibrateKeys&&navigation.row==2);
+  tick();tick(0);assert(navigation.page==Page::Settings);tick();
   assert(DeviceMenu::calibrate());tick();tick(2048,2048,true);fake_millis+=500;tick(2048,2048,true);
   assert(!DeviceCalibration::active()&&navigation.page==Page::Performance);tick();
   // Joystick wizard owns raw movement, ignoring axis reversals and list actions.

@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include "threshold_strike.h"
+#include "device_calibration.h"
 #include "../musical/arpeggiator.h"
 #include "menu_where.h"
 
@@ -47,7 +48,7 @@ bool nextVisit(uint32_t now,uint32_t& at); // A strip in flight names when to re
 void printStatus(Stream& out);
 void benchmark(); // 45-second visual workload; does not inject navigation/actions.
 void resetTiming(); // Start the status report's input, format and display maxima again.
-bool calibrate(); // Opens the rest preview only; baseline still needs a right flick.
+bool calibrate(DeviceCalibration::Mode mode = DeviceCalibration::Mode::All); // Opens the first page only; measuring still needs a right flick.
 bool browseContent(unsigned category,unsigned ordinal); // Normal centered-stick preview path.
 bool calibrateJoystick(); // Raw-input guided workflow; click confirms, hold cancels.
 bool openPower(); // Settings → Power, for bench checks of the gauge.

@@ -186,7 +186,7 @@ void request(uint16_t transaction, const uint8_t* p, unsigned n, bool canAcquire
     else if (op == 1 && n > 6 && n < 198) {
       char* command = lab->command; unsigned size = n - 6; memcpy(command, p + 6, size); command[size] = 0;
       bool ascii = true; for (unsigned i = 0; i < size; ++i) if (command[i] < 32 || command[i] > 126) ascii = false;
-      const bool readOnly = !strcmp(command, "capture config") || !strcmp(command, "cal status") || !strcmp(command, "cal progress") || !strcmp(command, "cal live") ||
+      const bool readOnly = !strcmp(command, "capture config") || !strcmp(command, "cal status") || !strcmp(command, "cal progress") || !strcmp(command, "cal live") || !strcmp(command, "cal protected") ||
         !strcmp(command, "velocity status") || !strcmp(command, "scan status") ||
         !strcmp(command, "led status") || !strcmp(command, "led report");
       // Saves the player asks for may run with keys held; they change no detector settings.
@@ -202,8 +202,9 @@ void request(uint16_t transaction, const uint8_t* p, unsigned n, bool canAcquire
         if (!strcmp(command, "led lease 0")) {
           reply.println("error,led_test_requires_lease"); replyPending = true; return;
         }
-        if (!strcmp(command, "cal start")) hallOwned = true;
-        if (!strcmp(command, "cal start") || !strncmp(command, "cal lights ", 11)) {
+        const bool startsHall = !strncmp(command, "cal start", 9);
+        if (startsHall) hallOwned = true;
+        if (startsHall || !strncmp(command, "cal lights ", 11)) {
           ledOwned = true; LedDiagnostics::setPowerLeaseMs(10000);
         }
         SerialConsole::calibrationCommand(command, reply);

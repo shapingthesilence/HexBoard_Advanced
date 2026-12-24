@@ -40,6 +40,7 @@ void baseline(){
   cycle();assert(stage()==Stage::Press);
 }
 void allKeys(){for(auto& raw:incoming.raw)raw=3650;incoming.raw[1]=750;Calibration::update(incoming);cycle();release();}
+void selectionLimits(){deepest=4095;median=1000;}
 int main(){
   using namespace DeviceCalibration;using MenuNavigation::Action;
   Calibration::begin();incoming.valid_count=133;release();
@@ -83,10 +84,53 @@ int main(){
   input(Action::Back);assert(stage()==Stage::Discard);input(Action::Back);assert(stage()==Stage::Test);
   input(Action::Back);input(Action::Select);assert(!active()&&Calibration::key(0).firm_raw_delta==1448);
   assert(LittleFS.files[kCalibrationPath]==savedFile&&!power&&!overlay);
+  // Fix a few keys: tap to choose, measure rest, press those, compare, save.
+  const auto tap=[&](unsigned key){incoming.raw[key]=2500;cycle();release();};
+  incoming.raw[7]=2230;assert(begin(Mode::Few)&&quiet);cycle();assert(stage()==Stage::Choose);cycle();
+  input(Action::Select);cycle();assert(stage()==Stage::Choose&&!strcmp(screen.lines[8],"Tap a key first"));
+  incoming.raw[8]=2240;cycle();release();assert(!chosen.count()); // A brush chooses nothing.
+  tap(7);tap(20);tap(21);tap(21);assert(chosen.count()==2&&chosen.has(7)&&chosen.has(20)&&!strcmp(screen.values[6],"2"));
+  assert(palette[20].value==255&&palette[21].value==48);
+  const auto others=Calibration::key(21).firm_raw_delta;
+  baseline();assert(!strcmp(screen.values[4],"0/2"));
+  incoming.raw[21]=2700;Calibration::update(incoming);cycle();release();assert(completed==0&&selected==count); // Not a chosen key.
+  incoming.raw[7]=3650;Calibration::update(incoming);cycle();release();
+  incoming.raw[20]=3300;Calibration::update(incoming);cycle();release();assert(completed==2&&light==1&&palette[20].hue==3000);
+  input(Action::Select);cycle();assert(stage()==Stage::Press&&keepLight&&!strcmp(screen.lines[2],"Press purple keys"));
+  incoming.raw[20]=3600;Calibration::update(incoming);cycle();release();assert(!light&&!keepLight);
+  incoming.raw[3]=2300;input(Action::Select);cycle();assert(stage()==Stage::Press&&!strcmp(screen.lines[8],"Key 3 not at rest"));
+  release();input(Action::Select);assert(stage()==Stage::Test&&!quiet);
+  assert(Calibration::key(20).firm_raw_delta==1398&&Calibration::key(21).firm_raw_delta==others&&Calibration::summary().valid_keys==133);
+  input(Action::Back);input(Action::Select);assert(!active()&&Calibration::key(20).firm_raw_delta==1448);
+  assert(LittleFS.files[kCalibrationPath]==savedFile);
+  // Light presses may be kept on a second flick.
+  assert(begin(Mode::Few));cycle();cycle();tap(20);baseline();incoming.raw[20]=3300;Calibration::update(incoming);cycle();release();
+  input(Action::Select);assert(stage()==Stage::Press);input(Action::Select);assert(stage()==Stage::Test&&Calibration::key(20).firm_raw_delta==1098);
+
+  // Key range orders the keys, shows a firmer press and hands the weak ones to Fix a few keys.
+  input(Action::Select);input(Action::Select);assert(stage()==Stage::Saving);synth=false;pending=false;fake_millis+=200;service();
+  assert(stage()==Stage::Saved);cancel();
+  assert(begin(Mode::Range)&&!quiet);cycle();assert(stage()==Stage::Range&&weakKeys==1&&!strcmp(screen.values[8],"1")&&palette[20].hue==0);
+  input(Action::Decrease);cycle();assert(selected==20&&!strcmp(screen.values[4],"1098")&&!strcmp(screen.values[5],"76%")&&!strcmp(screen.values[6],"1"));
+  input(Action::Decrease);assert(rankOf(selected)==1);input(Action::Increase);assert(selected==20);
+  incoming.raw[20]=3500;cycle();release();assert(deepest==1298&&!strcmp(screen.values[7],"1298"));
+  input(Action::Select);assert(stage()==Stage::Choose&&quiet&&chosen.count()==1&&chosen.has(20));
+  input(Action::Back);assert(!active()&&!quiet&&!overlay);
+
+  // Restore: refused with no copy; some keys or all, heard before it is saved.
+  LittleFS.files.erase(kProtectedPath);Calibration::begin();assert(!begin(Mode::Restore)&&!quiet);
+  LittleFS.files[kProtectedPath]=originalFile;Calibration::begin();
+  assert(Calibration::protectedCopy()==Calibration::Protected::Factory&&Calibration::key(20).firm_raw_delta==1098&&Calibration::setRawPeak(30,1200));
+  assert(begin(Mode::Restore));cycle();cycle();assert(!strcmp(screen.values[7],"Factory"));tap(20);
+  input(Action::Select);assert(stage()==Stage::Test&&!quiet&&Calibration::key(20).firm_raw_delta==1448&&Calibration::key(30).firm_raw_delta==1200);
+  input(Action::Back);input(Action::Select);assert(!active()&&Calibration::key(20).firm_raw_delta==1098);
+  assert(begin(Mode::Restore));cycle();input(Action::Select);assert(Calibration::key(20).firm_raw_delta==1448&&Calibration::key(30).firm_raw_delta==1448);
+  input(Action::Back);input(Action::Select);assert(!active());
   // Fit every prompt (including confirmation/error stages) inside the OLED's
   // twenty-character body width, with a gap before any right-aligned value.
-  for(unsigned i=0;i<=unsigned(Stage::Discard);++i){
-    phase=Stage(i);screen={};draw(screen);
+  selected=132;selectionLimits();
+  for(const Mode m:{Mode::All,Mode::Few,Mode::Restore,Mode::Range})for(unsigned i=0;i<=2*unsigned(Stage::Range)+1;++i){
+    phase=Stage(i/2);mode=m;keepLight=i&1;light=i&1;screen={};draw(screen);
     assert(strlen(screen.lines[0])<=16); // Battery occupies the remaining header.
     for(unsigned row=1;row<MenuDisplay::kRows;++row){
       assert(strlen(screen.lines[row])<=20);

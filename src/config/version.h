@@ -5,4 +5,4 @@
 // releases as three numbers. Anything else (plain ASCII) is a build of your own,
 // which Sync leaves alone.
 // Raise it for every firmware file that leaves the bench, then `make release`.
-constexpr char kFirmwareVersion[] = "1.0.6";
+constexpr char kFirmwareVersion[] = "1.0.7";

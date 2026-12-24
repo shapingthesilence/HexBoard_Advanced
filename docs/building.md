@@ -61,8 +61,9 @@ To go back, install the official firmware file from the
 ## If the firmware won't start
 
 You can always reach the USB drive with the bootloader button, whatever is
-installed. Two buttons sit next to the USB port: the one that is easy to press is
-the power button, and the one that is harder to press is the bootloader button.
+installed. Of the two small buttons next to the USB port, it is the one closer to
+the top edge of the board than to the left edge. The other, which is easier to
+press, is the power button.
 
 1. Unplug USB.
 2. Hold the bootloader button while you plug USB back in.

@@ -936,6 +936,13 @@ void sync(const uint8_t* bytes, unsigned size) {
     static_assert(sizeof(kFirmwareVersion)<=32,"Sync shows at most 31 characters");
     response(0x61,transaction,reinterpret_cast<const uint8_t*>(kFirmwareVersion),sizeof(kFirmwareVersion)-1);return;
   }
+  // Which of Sync's factory sound sets this board has been offered: read, or
+  // remembered with the other preferences. Firmware up to 1.0.6 refuses it.
+  if(type==0x62){
+    if(n>1){nack(type,transaction,3);return;}
+    if(n)UserSettings::set(&UserSettings::Values::factorySounds,p[0]);
+    response(0x63,transaction,&UserSettings::get().factorySounds,1);return;
+  }
   if(DeviceCalibration::active()&&type!=1&&type!=0x20){nack(type,transaction,8);return;}
   if(type==0x34&&((transfer&&objectType>=12)||settingsSaveRequested)&&n>=2&&p[1]!=0&&p[1]!=2){nack(type,transaction,8);return;}
   if (type == 0x34) { synthRequest(transaction, p, n); return; }

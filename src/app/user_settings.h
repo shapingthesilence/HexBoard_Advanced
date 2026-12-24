@@ -80,6 +80,10 @@ struct Values {
   MidiIn::Config midiIn;    // The MIDI inputs, and whose clock sets the tempo.
   uint8_t stickHold = kDefaultStickHold;
   uint8_t spare4[3] = {};   // Zero.
+  // factorySounds: the newest set of Sync's factory sounds this board was given
+  // or turned down; 0 (older records too) is a board that was never asked.
+  uint8_t factorySounds = 0;
+  uint8_t spare5[3] = {};   // Zero.
   // Add new preferences here, at the end, with their defaults. Stored records
   // carry their length, so older ones load with the newer fields defaulted.
 };
@@ -87,7 +91,8 @@ void begin();
 const Values& get();
 void set(uint8_t Values::*field, uint8_t value);
 // Every preference back to a new board's, except what is not the menu's to set:
-// the sound that plays, the volume, and the turn that follows the layout.
+// the sound that plays, the volume, the turn that follows the layout, and
+// which factory sounds Sync has offered.
 void restoreDefaults();
 void rememberLevels(uint16_t levels);
 void rememberPower(const BatteryPolicy::Settings& power);

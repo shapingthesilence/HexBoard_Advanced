@@ -182,7 +182,7 @@ constexpr Row kSettingsRows[]={
   value("Split sketches",[]{const unsigned at=UserSettings::get().sketchGap;static char text[8];snprintf(text,sizeof(text),"%u.%u s",at/2,at%2*5);
       return Shown{text,0,"",at,UserSettings::kMinSketchGap,UserSettings::kMaxSketchGap};},
     [](int d){UserSettings::set(&Preferences::sketchGap,uint8_t(adjust(UserSettings::get().sketchGap,d,1,UserSettings::kMinSketchGap,UserSettings::kMaxSketchGap)));}),
-  action("Calibrate keys","Start \x1a",[]{if(!DeviceMenu::calibrate())refuse(millis(),true);}),
+  opens("Calibrate keys",Page::CalibrateKeys),
   action("Save settings now","Save \x1a",[]{if(!WebControl::saveSettings())refuse(millis());}),
   opens("Restore defaults",Page::RestoreDefaults),
   opens("Scanner diagnostics",Page::Diagnostics),
@@ -191,6 +191,18 @@ constexpr Row kSettingsRows[]={
   // Read only: the front of the processor's own ID, which USB reports as the
   // serial number. HexBoard Setup files the board and its order under it.
   action("Serial no.","",[]{},[]{static char text[10];const char* id=rp2040.getChipID();snprintf(text,sizeof(text),"%.4s-%.4s",id,id+4);return Shown{text};}),
+};
+
+// ---- Calibrate keys ----
+void calibrateKeys(DeviceCalibration::Mode mode){if(!DeviceMenu::calibrate(mode))refuse(millis(),true);}
+bool keysCalibrated(){if(Calibration::summary().valid_keys)return true;say("Calibrate all first");return false;}
+constexpr Row kCalibrateKeysRows[]={
+  action("Key range","Look \x1a",[]{if(keysCalibrated())calibrateKeys(DeviceCalibration::Mode::Range);}),
+  action("Fix a few keys","Start \x1a",[]{if(keysCalibrated())calibrateKeys(DeviceCalibration::Mode::Few);}),
+  action("Calibrate all keys","Start \x1a",[]{calibrateKeys(DeviceCalibration::Mode::All);}),
+  // The copy HexBoard Setup saved, or the board's first calibration.
+  action("Restore","Open \x1a",[]{if(Calibration::protectedCopy()==Calibration::Protected::None)say("No copy to restore");else calibrateKeys(DeviceCalibration::Mode::Restore);},
+    []{const auto copy=Calibration::protectedCopy();return Shown{copy==Calibration::Protected::Factory?"Factory":copy==Calibration::Protected::Original?"Original":"None"};}),
 };
 
 // ---- Stick ----
@@ -468,6 +480,7 @@ constexpr ListPage kPages[]={
   listPage(Page::Arpeggiator,"Arpeggiator",0,kArpeggiatorRows),
   listPage(Page::Glide,"Glide",0,kGlideRows,glideExtra),
   listPage(Page::Settings,"Settings",-1,kSettingsRows),
+  listPage(Page::CalibrateKeys,"Calibrate keys",5,kCalibrateKeysRows),
   listPage(Page::Stick,"Stick",5,kStickRows,stickExtra),
   listPage(Page::Profiles,"Profiles",5,kProfilesRows,nullptr,profileNotice,profileLabel,profileMarked),
   listPage(Page::ProfileSlot,"Profile",5,kProfileSlotRows,profileSlotExtra,profileNotice),
@@ -496,9 +509,9 @@ const Row& currentRow(const ListPage& page){return rowAt(page,navigation.row);}
 // Rows the menu returns to by name.
 constexpr bool sameName(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
 template<size_t N> constexpr unsigned rowNamed(const Row (&rows)[N],const char* name){unsigned i=0;while(i<N&&!sameName(rows[i].name,name))++i;return i;}
-constexpr unsigned kEditSoundRow=rowNamed(kSynthRows,"Edit sound"),kCalibrateStickRow=rowNamed(kStickRows,"Calibrate joystick"),kTryStickRow=rowNamed(kStickRows,"Try it"),kCalibrateKeysRow=rowNamed(kSettingsRows,"Calibrate keys"),kRestoreRow=rowNamed(kSettingsRows,"Restore defaults"),
+constexpr unsigned kEditSoundRow=rowNamed(kSynthRows,"Edit sound"),kCalibrateStickRow=rowNamed(kStickRows,"Calibrate joystick"),kTryStickRow=rowNamed(kStickRows,"Try it"),kCalibrateAllRow=rowNamed(kCalibrateKeysRows,"Calibrate all keys"),kRestoreRow=rowNamed(kSettingsRows,"Restore defaults"),
   kMidiInRow=rowNamed(kMidiRows,"MIDI In"),kRetuneMotionRow=rowNamed(kDynamicJiRows,"Retune motion"),kPurityMotionRow=rowNamed(kDynamicJiRows,"Purity motion");
-static_assert(kMidiInRow<std::size(kMidiRows)&&kEditSoundRow<std::size(kSynthRows)&&kCalibrateStickRow<std::size(kStickRows)&&kTryStickRow<std::size(kStickRows)&&kCalibrateKeysRow<std::size(kSettingsRows)&&kRestoreRow<std::size(kSettingsRows)&&
+static_assert(kMidiInRow<std::size(kMidiRows)&&kEditSoundRow<std::size(kSynthRows)&&kCalibrateStickRow<std::size(kStickRows)&&kTryStickRow<std::size(kStickRows)&&kCalibrateAllRow<std::size(kCalibrateKeysRows)&&kRestoreRow<std::size(kSettingsRows)&&
               kRetuneMotionRow<std::size(kDynamicJiRows)&&kPurityMotionRow<std::size(kDynamicJiRows),"A row the menu returns to was renamed");
 
 void leaveRestore(){navigation.page=Page::Settings;navigation.row=kRestoreRow;navigation.requireCenter();}

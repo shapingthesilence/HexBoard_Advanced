@@ -1409,8 +1409,12 @@ bool browseContent(unsigned category,unsigned ordinal){
   navigation.row=0;navigation.editing=false;navigation.requireCenter();
   refreshed=0;menuWakeRequested=true;MenuDisplay::activity();return true;
 }
-bool calibrate(){
-  if(updateVisible||stickWizard.stage!=JoystickCalibration::Stage::Off||!DeviceCalibration::begin())return false;
+// Leaving any key calibration screen returns to the row that opened it.
+static unsigned calibrationRow=kCalibrateAllRow;
+static void leaveKeyCalibration(){navigation.page=MenuNavigation::Page::CalibrateKeys;navigation.row=calibrationRow;navigation.requireCenter();}
+bool calibrate(DeviceCalibration::Mode mode){
+  if(updateVisible||stickWizard.stage!=JoystickCalibration::Stage::Off||!DeviceCalibration::begin(mode))return false;
+  calibrationRow=navigation.page==MenuNavigation::Page::CalibrateKeys?navigation.row:kCalibrateAllRow;
   navigation.page=MenuNavigation::Page::Calibration;navigation.editing=false;
   navigation.requireCenter();refreshed=0;MenuDisplay::activity();return true;
 }
@@ -1433,7 +1437,7 @@ void cancelCalibration(){
   }
   if(!DeviceCalibration::active())return;
   DeviceCalibration::cancel();
-  if(!DeviceCalibration::active()){navigation.page=MenuNavigation::Page::Settings;navigation.row=kCalibrateKeysRow;navigation.requireCenter();refreshed=0;}
+  if(!DeviceCalibration::active()){leaveKeyCalibration();refreshed=0;}
 }
 // A new board's settings. Calibration, the playing sound, the volume and
 // everything in the libraries stay.
@@ -1837,7 +1841,7 @@ void loop(){
   if(DeviceCalibration::active()){
     if(navigation.page!=Page::Calibration){DeviceCalibration::cancel();if(DeviceCalibration::active())navigation.page=Page::Calibration;navigation.requireCenter();}
     else DeviceCalibration::input(action);
-    if(!DeviceCalibration::active()&&navigation.page==Page::Calibration){navigation.page=Page::Settings;navigation.row=kCalibrateKeysRow;navigation.requireCenter();}
+    if(!DeviceCalibration::active()&&navigation.page==Page::Calibration)DeviceMenu::leaveKeyCalibration();
     if(action!=Action::None)refreshed=0;
     if(transportWork)return; // Calibration services every visit; keep its slice bound.
     if(now-refreshed>=50){format(input.valid,now);return;}

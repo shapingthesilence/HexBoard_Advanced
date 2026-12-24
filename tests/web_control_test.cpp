@@ -39,7 +39,7 @@ CalibrationSummary summary() {
   s.valid_keys = validKeys;
   return s;
 }
-bool start(const HallScanFrame&) {
+bool start(const HallScanFrame&, const HallKeySet*) {
   return true;
 }
 bool finish() {
@@ -239,6 +239,14 @@ void testFirmwareVersion(){
   for(const char* c=kFirmwareVersion;*c;++c)assert(uint8_t(*c)<128);
   MidiUSB.packets.clear();inject(syncFrame(0x60,{1}));for(unsigned i=0;i<16;++i)MidiTransport::service();r=lastSysex();
   assert(r[5]==7&&r[8]==0x60&&r[9]==3);
+}
+// The factory sound set Sync last offered: kept with the preferences.
+void testFactorySounds(){
+  const auto ask=[](std::vector<uint8_t> request){MidiUSB.packets.clear();inject(syncFrame(0x62,request));for(unsigned i=0;i<16;++i)MidiTransport::service();return lastSysex();};
+  auto r=ask({});assert(r.size()==10&&r[5]==0x63&&r[8]==0);
+  r=ask({2});assert(r[5]==0x63&&r[8]==2&&UserSettings::get().factorySounds==2&&UserSettings::pending());
+  r=ask({1,1});assert(r[5]==7&&r[8]==0x62&&r[9]==3);
+  ask({0});assert(UserSettings::get().factorySounds==0);
 }
 // Profile requests: what every place has in common, one place, and a new name.
 void testProfiles(){
@@ -955,6 +963,7 @@ int main() {
   testSketchbook();testProfiles();
   testMenuWhere();
   testFirmwareVersion();
+  testFactorySounds();
   { // Dynamic JI (request 98): read, each edit, and what it refuses.
     using DynamicTuning::SoundSettings;
     const auto pairs=[](const SoundSettings& s){std::vector<uint8_t> out;uint8_t bytes[sizeof(s)];memcpy(bytes,&s,sizeof(s));for(uint8_t b:bytes){out.push_back(b>>7);out.push_back(b&127);}return out;};

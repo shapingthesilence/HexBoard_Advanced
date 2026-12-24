@@ -177,7 +177,7 @@ void printHelp() {
   Serial.println("  midi jacktest send [count]|listen|status|stop  (factory test of the MIDI jacks)");
   Serial.println("  web status|stop|use tuning|layout|scale INDEX|save (explicit content setup save)");
   Serial.println("  strike status|reset  (alias)");
-  Serial.println("  cal start|finish|save|load|clear|erase|dump|pressed");
+  Serial.println("  cal start [KEYS]|finish|save|load|restore [KEYS]|protected|save_factory|clear|erase|dump|pressed");
   Serial.println("  metronome status|on|off (shares arpeggiator tempo)");
   Serial.print("  menu status|reset|synth|edit|stick X Y [P] [MS]|preset save|load ID(1-");Serial.print(PresetCatalog::kCapacity);
   Serial.println(")|bench|calibrate|joystick|power|cancel|browse tuning|layout|scale INDEX");
@@ -369,8 +369,27 @@ bool copyLatestFrameForCommand(HallScanFrame& frame, Stream& out = Serial) {
   return true;
 }
 
-void dispatchCalibrationCommand(char* subcommand, Stream& out = Serial) {
-  if(DeviceCalibration::active()&&subcommand&&strcmp(subcommand,"status")&&strcmp(subcommand,"dump")&&strcmp(subcommand,"progress")){
+// 34 hex digits, one for each four keys from key 0: bit 0 of the first is key 0.
+bool parseKeySet(const char* text, HallKeySet& keys) {
+  constexpr unsigned kDigits = (HexBoardHardware::kMainKeyCount + 3u) / 4u;
+  if (!text || strlen(text) != kDigits) return false;
+  keys = {};
+  for (unsigned i = 0; i < kDigits; ++i) {
+    const char c = text[i];
+    const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    if (digit < 0) return false;
+    for (unsigned bit = 0; bit < 4; ++bit) if (digit >> bit & 1) {
+      if (i * 4 + bit >= HexBoardHardware::kMainKeyCount) return false;
+      keys.add(i * 4 + bit);
+    }
+  }
+  return keys.count() != 0;
+}
+
+void dispatchCalibrationCommand(char* subcommand, Stream& out = Serial, const char* chosen = nullptr) {
+  HallKeySet keys;
+  if (chosen && !parseKeySet(chosen, keys)) { out.println("error,cal_keys"); return; }
+  if(DeviceCalibration::active()&&subcommand&&strcmp(subcommand,"status")&&strcmp(subcommand,"dump")&&strcmp(subcommand,"progress")&&strcmp(subcommand,"protected")){
     out.println("error,device_calibration_busy");return;
   }
   if (!subcommand) {
@@ -380,7 +399,7 @@ void dispatchCalibrationCommand(char* subcommand, Stream& out = Serial) {
 
   if (strcmp(subcommand, "start") == 0) {
     HallScanFrame frame;
-    if (!copyLatestFrameForCommand(frame, out) || !Calibration::start(frame)) {
+    if (!copyLatestFrameForCommand(frame, out) || !Calibration::start(frame, chosen ? &keys : nullptr)) {
       out.println("cal,start_failed");
       return;
     }
@@ -413,6 +432,24 @@ void dispatchCalibrationCommand(char* subcommand, Stream& out = Serial) {
       return;
     }
     Calibration::printSummary(out);
+    return;
+  }
+
+  // The factory (or first) calibration, into RAM: all keys or those named.
+  if (strcmp(subcommand, "restore") == 0) {
+    if (!Calibration::restoreProtected(chosen ? &keys : nullptr)) { out.println("cal,restore_failed"); return; }
+    Calibration::printSummary(out);
+    return;
+  }
+
+  // Bench console only: HexBoard Setup, after its own capture is saved.
+  if (strcmp(subcommand, "save_factory") == 0) {
+    out.println(Calibration::saveFactory() ? "cal,save_factory" : "cal,save_factory_failed");
+    return;
+  }
+
+  if (strcmp(subcommand, "protected") == 0) {
+    Calibration::printProtected(out);
     return;
   }
 
@@ -1171,7 +1208,7 @@ void printCaptureConfig(Stream& out) {
       snprintf(line, sizeof(line), "tr,v,%u,%lu", i, static_cast<unsigned long>(manual.point_speed_um_s[i]));
       out.println(line);
     }
-    out.println("tr,cap,curve_speed,curve_dense,engine_settings,pressure_dense,release_velocity,pressure_watch,pressure_ends,pressure_curve,engines,raw_damper,cal_peaks,cal_live,cal_peak_edit,pressure_smoothing");
+    out.println("tr,cap,curve_speed,curve_dense,engine_settings,pressure_dense,release_velocity,pressure_watch,pressure_ends,pressure_curve,engines,raw_damper,cal_peaks,cal_live,cal_peak_edit,cal_keys,pressure_smoothing");
     snprintf(line, sizeof(line), "tr,pressure,%u,%u,%u,%u", static_cast<unsigned>(config.pressure_mode), config.pressure_start_travel16, config.pressure_full_end16, config.pressure_damper_end16);
     out.println(line);
     // The engine in use's pressure curve, and the points and bends it was drawn from.
@@ -1827,7 +1864,9 @@ void dispatchCommand(char* line) {
   }
 
   if (strcmp(command, "cal") == 0) {
-    dispatchCalibrationCommand(strtok_r(nullptr, " \t", &saveptr));
+    char* const action = strtok_r(nullptr, " \t", &saveptr);
+    const char* const chosen = action && (!strcmp(action, "start") || !strcmp(action, "restore")) ? strtok_r(nullptr, " \t", &saveptr) : nullptr;
+    dispatchCalibrationCommand(action, Serial, chosen);
     return;
   }
 
@@ -1960,9 +1999,11 @@ void calibrationCommand(char* text, Stream& out) {
     dispatchVelocityCommand(action, command, tail, out);
     if (!strcmp(action, "cal")) ThresholdStrike::printStatus(out);
   } else if (!strcmp(command, "cal") && allowed(action,
-      "|status||progress||dump||start||finish||save||load||clear||erase|")) {
+      "|status||progress||dump||start||finish||save||load||clear||erase||restore||protected|")) {
+    // Start and restore may name the keys they are for.
+    const char* chosen = strcmp(action, "start") && strcmp(action, "restore") ? nullptr : strtok_r(nullptr, " \t", &tail);
     if (strtok_r(nullptr, " \t", &tail)) { out.println("error,cal_extra_argument"); return; }
-    dispatchCalibrationCommand(action, out);
+    dispatchCalibrationCommand(action, out, chosen);
   } else if (!strcmp(command, "cal") && !strcmp(action, "peak")) {
     const char* keyText = strtok_r(nullptr, " \t", &tail);
     const char* deltaText = strtok_r(nullptr, " \t", &tail);

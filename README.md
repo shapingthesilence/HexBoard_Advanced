@@ -11,6 +11,11 @@ To update your board, download the firmware file from the
 [latest release](https://github.com/shapingthesilence/HexBoard_Advanced/releases/latest).
 Each release lists what changed and how to install it.
 
+If an update fails or the board won't start, hold the bootloader button while you
+plug in USB, then copy the file onto the drive that appears. Of the two small
+buttons next to the USB port, it is the one closer to the top edge of the board
+than to the left edge.
+
 ## What is here
 
 | Folder | Contents |

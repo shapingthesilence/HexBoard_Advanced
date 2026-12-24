@@ -213,9 +213,14 @@ int main() {
    auto& file=LittleFS.files[settingsPath];memset(&file[8+offsetof(UserSettings::Values,stick)],0,3);const uint32_t crc=AudioUpdateProtocol::crc32(file.data(),file.size()-4);memcpy(&file[file.size()-4],&crc,4);
    PowerControl::begin();assert(stickPlays.across==StickJobs::Bend&&stickPlays.upDown==StickJobs::Modulation&&stickPlays.bend==8);}
   // Restoring defaults keeps the volume and the sound that starts the board, a profile's own included.
-  {using V=UserSettings::Values;LittleFS.files.clear();PowerControl::begin();UserSettings::rememberSound(UserSettings::Sound::Flash,12);UserSettings::set(&V::profileSound,4);UserSettings::set(&V::profile,4);UserSettings::set(&V::noteDisplay,3);
+  {using V=UserSettings::Values;LittleFS.files.clear();PowerControl::begin();UserSettings::rememberSound(UserSettings::Sound::Flash,12);UserSettings::set(&V::profileSound,4);UserSettings::set(&V::profile,4);UserSettings::set(&V::noteDisplay,3);UserSettings::set(&V::factorySounds,2);
    UserSettings::rememberLevels(ListeningLevels::pack(2,3));UserSettings::restoreDefaults();const auto& v=UserSettings::get();
-   assert(v.sound.slot==12&&v.profileSound==4&&!v.profile&&v.noteDisplay==1&&v.levels==ListeningLevels::pack(2,3)&&UserSettings::pending());}
+   assert(v.sound.slot==12&&v.profileSound==4&&!v.profile&&v.noteDisplay==1&&v.levels==ListeningLevels::pack(2,3)&&v.factorySounds==2&&UserSettings::pending());
+   assert(UserSettings::save());UserSettings::begin();assert(UserSettings::get().factorySounds==2);
+   // A record from before factory sounds were counted ends where they begin.
+   auto older=LittleFS.files[settingsPath];const uint16_t bytes=offsetof(V,factorySounds);older.resize(8+bytes+4);memcpy(&older[6],&bytes,2);
+   const uint32_t crc=AudioUpdateProtocol::crc32(older.data(),8+bytes);memcpy(&older[8+bytes],&crc,4);LittleFS.files[settingsPath]=older;
+   UserSettings::begin();assert(!UserSettings::get().factorySounds&&UserSettings::get().sound.slot==12);}
   // The record carries its length. A longer one from newer firmware loads the part this firmware
   // knows, a shorter one than the first release is refused, and the development format is read once.
   {

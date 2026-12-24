@@ -1,11 +1,14 @@
 #include "calibration.h"
 #include "../app/main_storage.h"
+#include "../app/threshold_strike.h"
 #include <pico.h>
 
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <stddef.h>
 #include <string.h>
+#include <memory>
+#include <new>
 #include "linearization_lut.h"
 
 namespace {
@@ -24,12 +27,17 @@ static constexpr uint16_t kCalibrationVersion = 3;
 static constexpr uint8_t kCalibrationFlagValid = 0x01;
 static const char kCalibrationPath[] = "/hexboard-cal-v2.bin";
 static const char kCalibrationTempPath[] = "/hexboard-cal-v2.tmp";
+// The same record, with Calibration::Protected in `reserved`.
+static const char kProtectedPath[] = "/hexboard-cal-factory.bin";
+static const char kProtectedTempPath[] = "/hexboard-cal-factory.tmp";
+static constexpr uint16_t kWeakMarginAdc = 100;
 
 enum class CalibrationSource : uint8_t {
   None,
   Fresh,
   Flash,
-  Saved
+  Saved,
+  Protected
 };
 
 enum class CalibrationPhase : uint8_t {
@@ -62,6 +70,9 @@ uint32_t g_rest_sum[kMainKeyCount];
 bool g_active = false;
 bool g_calibrated = false;
 bool g_storage_ready = false;
+bool g_partial = false;  // Measuring only g_chosen; g_keys keeps the rest.
+HallKeySet g_chosen;
+Calibration::Protected g_protected = Calibration::Protected::None;
 CalibrationPhase g_phase = CalibrationPhase::Idle;
 uint32_t g_frames = 0;
 uint32_t g_rest_frames = 0;
@@ -82,6 +93,9 @@ uint16_t spanBelow(uint16_t base, uint16_t low) {
 uint16_t __not_in_flash_func(rawDeltaToTravel16)(uint16_t delta) {
   return HallLinearization::adcDeltaToTravel16(delta);
 }
+
+// A key this sweep leaves alone.
+bool untouched(uint16_t key) { return g_partial && !g_chosen.has(key); }
 
 uint16_t guardedRestMax(uint16_t value) {
   const uint32_t guarded = static_cast<uint32_t>(value) + kRestGuardCounts;
@@ -195,7 +209,7 @@ void clearRam() {
   memset(g_rest_min, 0, sizeof(g_rest_min));
   memset(g_rest_max, 0, sizeof(g_rest_max));
   memset(g_rest_sum, 0, sizeof(g_rest_sum));
-  g_active = false;
+  g_active = g_partial = false;
   g_calibrated = false;
   g_phase = CalibrationPhase::Idle;
   g_frames = 0;
@@ -245,33 +259,45 @@ bool blobLooksValid(const CalibrationBlobV3& blob) {
   return true;
 }
 
-bool readBlob(CalibrationBlobV3& blob) {
-  if (!ensureStorageReady()) {
-    return false;
-  }
+// On the heap: a record is a third of core 0's stack.
+using Record = std::unique_ptr<CalibrationBlobV3>;
+Record newRecord() { return Record(new (std::nothrow) CalibrationBlobV3); }
 
-  File file = LittleFS.open(kCalibrationPath, "r");
-  if (!file) {
-    return false;
-  }
+bool readBlob(const char* path, CalibrationBlobV3& blob) {
+  return ensureStorageReady() && MainStorage::read(path, &blob, sizeof(blob)) && blobLooksValid(blob);
+}
 
-  const bool ok = file.size() == sizeof(blob) &&
-                  file.read(reinterpret_cast<uint8_t*>(&blob), sizeof(blob)) == sizeof(blob) &&
-                  blobLooksValid(blob);
-  file.close();
-  return ok;
+bool coversEveryKey(const CalibrationBlobV3& blob) {
+  for (const auto& entry : blob.keys) if (!(entry.flags & kCalibrationFlagValid) || !entry.firm_raw_delta) return false;
+  return true;
+}
+
+bool publishProtected(CalibrationBlobV3& blob, Calibration::Protected kind) {
+  blob.reserved = static_cast<uint16_t>(kind);
+  blob.crc32 = computeBlobCrc(blob);
+  if (!MainStorage::publish(kProtectedPath, kProtectedTempPath, &blob, sizeof(blob), true)) return false;
+  g_protected = kind;
+  return true;
+}
+
+// Before a save replaces the only calibration a board has had. False stops the
+// save. A protected file this version cannot read is left as it is.
+bool keepOriginal(CalibrationBlobV3& scratch) {
+  if (LittleFS.exists(kProtectedPath) || !readBlob(kCalibrationPath, scratch) || !coversEveryKey(scratch)) return true;
+  return publishProtected(scratch, Calibration::Protected::Original);
+}
+
+void applyKey(uint16_t key, const CalibrationBlobKeyV3& entry) {
+  const bool valid = (entry.flags & kCalibrationFlagValid) != 0;
+  g_keys[key].baseline = entry.baseline;
+  g_keys[key].firm_endpoint = valid ? entry.firm_endpoint : 0;
+  g_keys[key].firm_raw_delta = valid ? entry.firm_raw_delta : 0;
+  g_keys[key].polarity = entry.polarity < 0 ? -1 : 1;
+  g_keys[key].valid = valid;
 }
 
 void applyBlob(const CalibrationBlobV3& blob, CalibrationSource source) {
-  for (uint16_t key = 0; key < kMainKeyCount; ++key) {
-    const CalibrationBlobKeyV3& entry = blob.keys[key];
-    const bool valid = (entry.flags & kCalibrationFlagValid) != 0;
-    g_keys[key].baseline = entry.baseline;
-    g_keys[key].firm_endpoint = valid ? entry.firm_endpoint : 0;
-    g_keys[key].firm_raw_delta = valid ? entry.firm_raw_delta : 0;
-    g_keys[key].polarity = entry.polarity < 0 ? -1 : 1;
-    g_keys[key].valid = valid;
-  }
+  for (uint16_t key = 0; key < kMainKeyCount; ++key) applyKey(key, blob.keys[key]);
 
   memset(g_base, 0, sizeof(g_base));
   memset(g_min, 0, sizeof(g_min));
@@ -279,7 +305,7 @@ void applyBlob(const CalibrationBlobV3& blob, CalibrationSource source) {
   memset(g_rest_min, 0, sizeof(g_rest_min));
   memset(g_rest_max, 0, sizeof(g_rest_max));
   memset(g_rest_sum, 0, sizeof(g_rest_sum));
-  g_active = false;
+  g_active = g_partial = false;
   g_calibrated = true;
   g_phase = CalibrationPhase::Idle;
   g_frames = 0;
@@ -301,7 +327,7 @@ bool checkpoint(Snapshot& out) {
 }
 void restore(const Snapshot& saved) {
   memcpy(g_keys,saved.keys,sizeof(g_keys));g_summary=saved.summary;
-  g_active=false;g_calibrated=saved.summary.calibrated;g_frames=saved.summary.frames;
+  g_active=g_partial=false;g_calibrated=saved.summary.calibrated;g_frames=saved.summary.frames;
   g_phase=CalibrationPhase::Idle;g_source=CalibrationSource(saved.source);++g_revision;
 }
 bool capturedKeyValid(uint16_t key_id) {
@@ -311,23 +337,29 @@ bool capturedKeyValid(uint16_t key_id) {
 void begin() {
   clearRam();
 
-  CalibrationBlobV3 blob;
-  if (readBlob(blob)) {
-    applyBlob(blob, CalibrationSource::Flash);
-  }
+  g_protected = Protected::None;
+  const Record blob = newRecord();
+  if (!blob) return;
+  const bool copy = readBlob(kProtectedPath, *blob);
+  if (copy) g_protected = blob->reserved == uint16_t(Protected::Original) ? Protected::Original : Protected::Factory;
+  if (readBlob(kCalibrationPath, *blob)) applyBlob(*blob, CalibrationSource::Flash);
+  // Missing or damaged: play from the protected copy rather than not at all.
+  else if (copy && readBlob(kProtectedPath, *blob)) applyBlob(*blob, CalibrationSource::Protected);
 }
 
-bool start(const HallScanFrame& frame) {
-  if (frame.valid_count != kMainKeyCount) {
+bool start(const HallScanFrame& frame, const HallKeySet* only) {
+  if (frame.valid_count != kMainKeyCount || (only && (g_active || !g_calibrated || !only->count()))) {
     return false;
   }
+  g_partial = only != nullptr;
+  if (only) g_chosen = *only;
   startRestSampling(frame);
   g_active = true;
   g_calibrated = false;
   g_source = CalibrationSource::None;
   ++g_revision;
   g_frames = 1;
-  memset(g_keys, 0, sizeof(g_keys));
+  if (!g_partial) memset(g_keys, 0, sizeof(g_keys));
   g_summary = {};
   g_summary.active = true;
   return true;
@@ -366,7 +398,7 @@ void __not_in_flash_func(update)(const HallScanFrame& frame) {
 
 uint16_t capturedRawDelta(uint16_t key_id) {
   if (key_id >= kMainKeyCount) return 0;
-  if (!g_active) return g_keys[key_id].firm_raw_delta;
+  if (!g_active || untouched(key_id)) return g_keys[key_id].firm_raw_delta;
   if (g_phase != CalibrationPhase::Capture) return 0;
   const bool positive = spanAbove(g_max[key_id], g_base[key_id]) >= spanBelow(g_base[key_id], g_min[key_id]);
   return positive ? spanAbove(g_max[key_id], guardedRestMax(g_rest_max[key_id]))
@@ -404,7 +436,8 @@ void printProgress(Stream& out) {
     if (rawDeltaToTravel16(mid) < kMoveFloor) low = mid + 1;
     else high = mid;
   }
-  out.print("cal,peak_edit,min="); out.println(low);
+  out.print("cal,peak_edit,min="); out.print(low);
+  out.print(",weak="); out.println(weakBelow());
 }
 
 bool finish() {
@@ -413,6 +446,7 @@ bool finish() {
   }
 
   for (uint16_t key = 0; key < kMainKeyCount; ++key) {
+    if (untouched(key) || (g_partial && !capturedKeyValid(key))) continue;
     const uint16_t average_base = g_base[key];
     const uint16_t up_delta = spanBelow(average_base, g_min[key]);
     const uint16_t down_delta = spanAbove(g_max[key], average_base);
@@ -430,7 +464,7 @@ bool finish() {
                                   : 0;
   }
 
-  g_active = false;
+  g_active = g_partial = false;
   g_calibrated = true;
   g_phase = CalibrationPhase::Idle;
   g_source = CalibrationSource::Fresh;
@@ -463,38 +497,62 @@ bool save() {
     return false;
   }
 
-  CalibrationBlobV3 blob;
-  fillBlob(blob);
-
-  MainStorage::remove(kCalibrationTempPath);
-  File file = MainStorage::create(kCalibrationTempPath);
-  if (!file) {
-    return false;
-  }
-
-  const bool written = file.write(reinterpret_cast<const uint8_t*>(&blob), sizeof(blob)) == sizeof(blob);
-  file.close();
-  if (!written) {
-    MainStorage::remove(kCalibrationTempPath);
-    return false;
-  }
-
-  if (!MainStorage::rename(kCalibrationTempPath, kCalibrationPath)) {
-    MainStorage::remove(kCalibrationTempPath);
-    return false;
-  }
+  const Record blob = newRecord();
+  if (!blob || !keepOriginal(*blob)) return false;
+  fillBlob(*blob);
+  if (!MainStorage::publish(kCalibrationPath, kCalibrationTempPath, blob.get(), sizeof(*blob))) return false;
 
   g_source = CalibrationSource::Saved;
   return true;
 }
 
 bool load() {
-  CalibrationBlobV3 blob;
-  if (!readBlob(blob)) {
-    return false;
-  }
-  applyBlob(blob, CalibrationSource::Flash);
+  const Record blob = newRecord();
+  if (!blob || !readBlob(kCalibrationPath, *blob)) return false;
+  applyBlob(*blob, CalibrationSource::Flash);
   return true;
+}
+
+bool saveFactory() {
+  if (!g_calibrated || g_active || !ensureStorageReady()) return false;
+  const Record blob = newRecord();
+  if (!blob) return false;
+  fillBlob(*blob);
+  return coversEveryKey(*blob) && publishProtected(*blob, Protected::Factory);
+}
+
+Protected protectedCopy() { return g_protected; }
+
+const char* protectedText() {
+  return g_protected == Protected::Factory ? "factory" : g_protected == Protected::Original ? "original" : "none";
+}
+
+bool restoreProtected(const HallKeySet* only) {
+  if (g_active || (only && (!g_calibrated || !only->count()))) return false;
+  const Record blob = newRecord();
+  if (!blob || !readBlob(kProtectedPath, *blob)) return false;
+  if (!only) { applyBlob(*blob, CalibrationSource::Fresh); return true; }
+  for (uint16_t key = 0; key < kMainKeyCount; ++key)
+    if (only->has(key) && (blob->keys[key].flags & kCalibrationFlagValid)) applyKey(key, blob->keys[key]);
+  g_source = CalibrationSource::Fresh;
+  ++g_revision;
+  rebuildSummaryFromKeys(g_frames);
+  return true;
+}
+
+uint16_t weakBelow() {
+  return HallLinearization::travel16ToAdcDelta(ThresholdStrike::Config{}.pressure_start_travel16) + kWeakMarginAdc;
+}
+
+void printProtected(Stream& out) {
+  const Record blob = newRecord();
+  const bool readable = blob && readBlob(kProtectedPath, *blob);
+  if (readable) {
+    out.print("cal,protected_peaks");
+    for (const auto& entry : blob->keys) { out.print(','); out.print(entry.firm_raw_delta); }
+    out.println();
+  }
+  out.print("cal,protected,copy="); out.println(readable ? protectedText() : "none");
 }
 
 bool eraseSaved() {
@@ -541,7 +599,7 @@ const char* statusText() {
   if (!g_calibrated) {
     return "idle";
   }
-  if (g_source == CalibrationSource::Flash) {
+  if (g_source == CalibrationSource::Flash || g_source == CalibrationSource::Protected) {
     return "loaded";
   }
   if (g_source == CalibrationSource::Saved) {
@@ -555,6 +613,7 @@ const char* sourceText() {
     case CalibrationSource::Fresh: return "ram";
     case CalibrationSource::Flash: return "flash";
     case CalibrationSource::Saved: return "saved";
+    case CalibrationSource::Protected: return "protected";
     case CalibrationSource::None:
     default:
       return "none";
@@ -647,6 +706,7 @@ void printSummary(Stream& out) {
   unsigned raw_endpoints = 0;
   for (const auto& key : g_keys) if (key.valid && key.firm_raw_delta) ++raw_endpoints;
   out.print(",raw_endpoints="); out.print(raw_endpoints);
+  out.print(",protected="); out.print(protectedText());
   out.print(",min_firm=");
   out.print(s.min_firm_endpoint);
   out.print(",max_firm=");
