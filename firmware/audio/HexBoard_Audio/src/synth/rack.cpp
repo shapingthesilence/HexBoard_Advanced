@@ -105,13 +105,14 @@ __attribute__((noinline))
 float distortionLevel(const FxRack& rack, float drive) {
   return SynthFx::distortionOutput(rack.values[0][SynthFx::kDistortionOutput]) * SynthFx::distortionTrim(std::clamp(drive, 0.f, 1.f)) / kDistortionLevelScale;
 }
-// Control rate: the delay's time, from a note length (0: none) and the tempo
-// or from Time. Called when one of them has moved; the lengths are a flash table.
+// Control rate: the delay's times, from a note length (0: none) and the tempo
+// or from Time, then the sides' Skew and Offset. Called when one of them has
+// moved; the lengths are a flash table.
 #if defined(ARDUINO_ARCH_RP2040)
-__attribute__((noinline))
+__attribute__((noinline,noclone))
 #endif
-float delayTime(unsigned division, unsigned bpm10, float time) {
-  return division ? SynthFx::delaySyncSeconds(division, bpm10) : SynthFx::delaySeconds(time);
+void delayTime(unsigned division, unsigned bpm10, float time, unsigned offset, unsigned skew, float seconds[4]) {
+  SynthFx::delayTimes(division, bpm10, time, offset, skew, seconds);
 }
 Bell peaking(float gain, float hz, float q) {
   Bell bell; const float amplitude = std::sqrt(gain), w = 6.283185307f * std::min(hz, 20000.f) / kRate;
@@ -297,8 +298,9 @@ struct ChannelRun {
   Eq eq; float eqValues[kEqValues] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   // Bitcrusher: cycles of the reduced rate per sample, and quantizer steps per unit.
   float crushStep = 1, crushLevels = 32768;
-  // The delay's time last worked out, and the Time, division and tempo it was for.
-  float delaySeconds = 0, delayKnob = -1; uint16_t delayDivision = 0, delayTempo = 0;
+  // The delay's times last worked out (each line's, then each side as heard),
+  // and the Time, division, tempo, Offset and Skew they were for.
+  float delaySeconds[4] = {}, delayKnob = -1; uint16_t delayDivision = 0, delayTempo = 0, delayOffset = 0, delaySkew = 0;
   unsigned bypass = 0;  // One bit per effect switched off (bit id - 1).
   float peaks[2][SynthFx::kEffects] = {};
 };
@@ -474,11 +476,12 @@ HB_RACK_HOT void process(Fixed::Sample* samples, unsigned len) {
       const uint16_t* choice = s.activeFx.values[SynthFx::kDelayRow2];
       const uint16_t division = choice[SynthFx::kDelaySync] ? uint16_t(SynthFx::delayDivision(unsigned(delayPosition * 65535.f + .5f))) : 0;
       const float knob = division ? 0 : v[SynthFx::kDelayTime];
-      if (division != run.delayDivision || tempoBpm10 != run.delayTempo || knob != run.delayKnob) {
-        run.delayDivision = division; run.delayTempo = tempoBpm10; run.delayKnob = knob;
-        run.delaySeconds = delayTime(division, tempoBpm10, knob);
+      const uint16_t offset = choice[SynthFx::kDelayOffset], skew = choice[SynthFx::kDelaySkew];
+      if (division != run.delayDivision || tempoBpm10 != run.delayTempo || knob != run.delayKnob || offset != run.delayOffset || skew != run.delaySkew) {
+        run.delayDivision = division; run.delayTempo = tempoBpm10; run.delayKnob = knob; run.delayOffset = offset; run.delaySkew = skew;
+        delayTime(division, tempoBpm10, knob, offset, skew, run.delaySeconds);
       }
-      RackDelay::process(s.delay, samples, samples + len, s.delayWet, run.delaySeconds, v[SynthFx::kDelayFeedbackValue], v[SynthFx::kDelayMix], v[SynthFx::kDelayTone], choice[SynthFx::kDelayMode] == SynthFx::kDelayPingPong);
+      RackDelay::process(s.delay, samples, samples + len, s.delayWet, run.delaySeconds, v[SynthFx::kDelayFeedbackValue], v[SynthFx::kDelayMix], v[SynthFx::kDelayTone], choice[SynthFx::kDelayMode]);
     } else {
       s.reverb.process(samples, samples + len, len, v[0], v[1], v[2], v[3], s.fxSmoothed[SynthFx::kShared][SynthFx::kRoomSize]);
     }

@@ -89,6 +89,22 @@ void inject(const std::vector<uint8_t>& bytes) {
     { WebControl::service(); MidiTransport::service(); }
   MidiTransport::service();
 }
+// As inject, but the byte at `alone` travels in a single-byte packet (code
+// index 15), as macOS sends the 751st byte of a long SysEx, and a realtime
+// clock byte follows it the same way.
+void injectWithSingleByte(const std::vector<uint8_t>& bytes, size_t alone) {
+  for (size_t offset = 0; offset < bytes.size();) {
+    if (offset == alone) { MidiUSB.incoming.push_back({0x0f, bytes[offset++], 0, 0}); MidiUSB.incoming.push_back({0x0f, 0xf8, 0, 0}); continue; }
+    size_t n = std::min(size_t(3), bytes.size() - offset);
+    MidiUSB.incoming.push_back({uint8_t(offset + n == bytes.size() ? 4 + n : 4), bytes[offset],
+                                n > 1 ? bytes[offset + 1] : uint8_t(0),
+                                n > 2 ? bytes[offset + 2] : uint8_t(0)});
+    offset += n;
+  }
+  for (unsigned i = 0; i < 1000 && !MidiUSB.incoming.empty(); ++i)
+    { WebControl::service(); MidiTransport::service(); }
+  MidiTransport::service();
+}
 std::vector<uint8_t> syncFrame(uint8_t type, std::vector<uint8_t> payload = {}) {
   std::vector<uint8_t> b = {0xf0, 0x7d, 0x10, 1, 0, type, 0, 1};
   b.insert(b.end(), payload.begin(), payload.end());
@@ -237,6 +253,14 @@ void testFirmwareVersion(){
   assert(r.size()>=9&&r[5]==0x61);
   assert(std::string(r.begin()+8,r.end()-1)==kFirmwareVersion);
   for(const char* c=kFirmwareVersion;*c;++c)assert(uint8_t(*c)<128);
+  // A computer may send any byte of a frame alone, in a single-byte packet, and
+  // realtime bytes between: the frame still arrives whole. (macOS does this
+  // with the 751st byte of a long SysEx; taken for realtime, it was lost.)
+  const auto whole=r;const auto request=syncFrame(0x60);
+  for(size_t alone=0;alone<request.size();++alone){
+    MidiUSB.packets.clear();injectWithSingleByte(request,alone);for(unsigned i=0;i<16;++i)MidiTransport::service();
+    assert(lastSysex()==whole);
+  }
   MidiUSB.packets.clear();inject(syncFrame(0x60,{1}));for(unsigned i=0;i<16;++i)MidiTransport::service();r=lastSysex();
   assert(r[5]==7&&r[8]==0x60&&r[9]==3);
 }
@@ -416,7 +440,7 @@ int main() {
   constexpr unsigned kValueCount=MusicalSpi::kFxRows*MusicalSpi::kFxParameters;static_assert(kValueCount==64);
   constexpr unsigned kWordCount=kValueCount+16,kWordsAt=10,kRoutesAt=kWordsAt+(16*kWordCount+6)/7,kRackBytes=kRoutesAt+kRouteCount*3;
   static_assert(kRoutesAt-kWordsAt==183);
-  // With its nine-byte frame and the schema tag, a write is 707 bytes: inside the 750 the board receives whole.
+  // With its nine-byte frame and the schema tag, a write is 707 bytes: inside the 750 that firmware 1.0.8 receives whole.
   static_assert(kRackBytes+1+9==707);
   std::vector<uint8_t> rack(kRackBytes,0);rack[0]=17;rack[1]=11;rack[2]=4;rack[3]=2;rack[4]=1;
   uint16_t rackWords[kWordCount];

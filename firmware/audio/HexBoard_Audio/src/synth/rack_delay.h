@@ -23,6 +23,11 @@
 // A change of Time moves the read point at up to one and a half times or down
 // to half speed, as tape does, so the repeats bend instead of clicking. The
 // faster limit also bounds what a block fetches: half as much again.
+//
+// Each line has its own length, so one side can repeat at a ratio of the
+// other or a little later each time. A side can also be heard from further
+// back than its line feeds itself: one more read of that line, only while
+// the two differ.
 namespace RackDelay {
 using Fixed::Sample;
 constexpr unsigned kBlock = SynthAudio::kBlockFrames, kRate = SynthAudio::kSampleRate;
@@ -45,7 +50,7 @@ struct State {
   float* ring = nullptr;    // Left's kFrames, then right's.
   uint32_t write = 0;       // The next frame to write.
   uint32_t valid = 0;       // Frames written since the last clear, up to kFrames.
-  int32_t length = 0;       // The delay now, in frames * kUnit.
+  int32_t length[4] = {};   // The delays now, in frames * kUnit: each line's, then each side as heard.
   float low[2] = {}, high[2] = {};  // Each line's tone filters.
   float lowCoef = 1, highCoef = 0;
   float tone = -1;
@@ -54,7 +59,12 @@ struct State {
   void clear() { valid = 0; low[0] = low[1] = high[0] = high[1] = 0; }
 };
 
-// Control rate: the two one-pole corners for a moved Tone.
+// Control rate: the two one-pole corners for a moved Tone. Kept out of its
+// caller, in flash: it runs only when Tone has moved, and the rack's image
+// has no room for it (tools/render_memory_review.txt lists the call).
+#if defined(ARDUINO_ARCH_RP2040)
+__attribute__((noinline,noclone))
+#endif
 inline void resolveTone(State& s, float tone) {
   s.tone = tone;
   s.lowCoef = 1 - std::exp2(-9.064720f * SynthFx::delayLowHz(tone) / kRate);
@@ -68,8 +78,12 @@ inline void resolveTone(State& s, float tone) {
 // 64-bit fixed-point product took several for.
 #if defined(ARDUINO_ARCH_RP2040)
 #define HB_RACK_DELAY(part) __attribute__((noinline,noclone,optimize("O3"),section(".hb_rack_code.delay_" part)))
+// The block's own work runs once a block, so it is built for size: the rack's
+// image has little room, and what it does per sample is in read and write.
+#define HB_RACK_DELAY_BLOCK __attribute__((noinline,noclone,optimize("Os"),section(".hb_rack_code.delay_block")))
 #else
 #define HB_RACK_DELAY(part)
+#define HB_RACK_DELAY_BLOCK
 #endif
 // One line's past for this block into `wet`, from `length` behind the write
 // point and moving `step` (frames * kUnit) across the block.
@@ -131,32 +145,66 @@ HB_RACK_DELAY("write") inline void write(State& s, unsigned line, unsigned from,
   s.low[from] = low; s.high[from] = high;
 }
 
-// One block in place. `scratch` holds two blocks. `seconds` is the delay asked
-// for; feedback and mix run 0 to 1.
-HB_RACK_DELAY("block") inline void process(State& s, Sample* left, Sample* right, float* scratch, float seconds, float feedback, float mix, float tone, bool pingPong) {
+// One block in place. `scratch` holds two blocks. `seconds` are the delays
+// asked for: the left and right lines', then each side as heard (its line's,
+// or later). Feedback and mix run 0 to 1. `mode` is SynthFx's: stereo,
+// ping-pong from the left, or from the right.
+HB_RACK_DELAY_BLOCK inline void process(State& s, Sample* left, Sample* right, float* scratch, const float seconds[4], float feedback, float mix, float tone, unsigned mode) {
   if (!s.ring) return;
   if (tone != s.tone) resolveTone(s, tone);
-  const int32_t target = int32_t(std::clamp(unsigned(seconds * kRate + .5f), kShortest, kLongest)) * kUnit;
   // Empty lines take a new length at once; sounding ones glide to it, a
   // sixteenth of the way each block (about 50 ms to close most of a small
   // change) and no faster than tape at one and a half times or half speed.
-  int32_t step = 0;
-  if (!s.valid || !s.length) s.length = target;
-  else if (const int32_t apart = target - s.length) step = apart > -16 && apart < 16 ? apart : std::clamp(apart / 16, -kFastest, kSlowest);
-  float* const wetLeft = scratch; float* const wetRight = scratch + kBlock;
-  read(s, 0, wetLeft, s.length, step);
-  read(s, 1, wetRight, s.length, step);
-  const float gain = SynthFx::kDelayFeedback * std::clamp(feedback, 0.f, 1.f), blend = std::clamp(mix, 0.f, 1.f);
-  if (pingPong) {
-    // Left takes both inputs and what right returns; right takes left's output.
-    write(s, 0, 1, left, right, wetRight, left, wetLeft, gain, blend);
-    write(s, 1, 0, nullptr, nullptr, wetLeft, right, wetRight, gain, blend);
-  } else {
-    write(s, 0, 0, left, nullptr, wetLeft, left, wetLeft, gain, blend);
-    write(s, 1, 1, right, nullptr, wetRight, right, wetRight, gain, blend);
+  int32_t step[4];  // Each set below: an initializer here would be a call to memset, in flash.
+  for (unsigned k = 0; k < 4; ++k) {
+    step[k] = 0;
+    // Written out, as the limits below are: built for size, the library's
+    // clamp would be a call into flash.
+    unsigned frames = unsigned(seconds[k] * kRate + .5f);
+    if (frames < kShortest) frames = kShortest;
+    if (frames > kLongest) frames = kLongest;
+    const int32_t target = int32_t(frames) * kUnit;
+    if (!s.valid || !s.length[k]) { s.length[k] = target; continue; }
+    const int32_t apart = target - s.length[k];
+    int32_t move = apart / 16;
+    if (move < -kFastest) move = -kFastest;
+    if (move > kSlowest) move = kSlowest;
+    step[k] = apart > -16 && apart < 16 ? apart : move;
   }
-  s.length += step;
+  float* const wet[2] = {scratch, scratch + kBlock};
+  read(s, 0, wet[0], s.length[0], step[0]);
+  read(s, 1, wet[1], s.length[1], step[1]);
+  const float gain = SynthFx::kDelayFeedback * (feedback < 0 ? 0.f : feedback > 1 ? 1.f : feedback), blend = mix < 0 ? 0.f : mix > 1 ? 1.f : mix;
+  // A side heard from further back than its line is fed is mixed after both
+  // lines are written, when a block of scratch is free for that read.
+  bool late[2];
+  for (unsigned k = 0; k < 2; ++k) late[k] = s.length[2 + k] != s.length[k] || step[2 + k] != step[k];
+  Sample* const side[2] = {left, right};
+  const float blends[2] = {late[0] ? 0.f : blend, late[1] ? 0.f : blend};
+  // In stereo each line takes its own side's input and its own return. In
+  // ping-pong the first line (left, or right for Ping-pong R) takes both
+  // inputs and what the other returns, and the other takes only its output.
+  const bool bounce = mode != 0;
+  const unsigned first = mode == SynthFx::kDelayPingPongRight, second = first ^ 1u, fed = bounce ? second : first;
+  write(s, first, fed, side[first], bounce ? side[second] : nullptr, wet[fed], side[first], wet[first], gain, blends[first]);
+  write(s, second, bounce ? first : second, bounce ? nullptr : side[second], nullptr, wet[bounce ? first : second], side[second], wet[second], gain, blends[second]);
+  for (unsigned k = 0; k < 2; ++k) if (late[k]) {
+    read(s, k, wet[0], s.length[2 + k], step[2 + k]);
+    constexpr float kUnity = 1 / Fixed::kOne;
+    Sample* const out = side[k];
+    for (unsigned i = 0; i < kBlock; ++i) {
+      const float dry = float(out[i]) * kUnity;
+      out[i] = Sample((dry + blend * (wet[0][i] - dry)) * Fixed::kOne);
+    }
+  }
+  for (unsigned k = 0; k < 4; ++k) s.length[k] += step[k];
   s.write = (s.write + kBlock) % kFrames;
-  s.valid = std::min<uint32_t>(s.valid + kBlock, kFrames);
+  s.valid += kBlock;
+  if (s.valid > kFrames) s.valid = kFrames;
+}
+// Both sides at one time, as before the right side had its own.
+inline void process(State& s, Sample* left, Sample* right, float* scratch, float seconds, float feedback, float mix, float tone, bool pingPong) {
+  const float all[4] = {seconds, seconds, seconds, seconds};
+  process(s, left, right, scratch, all, feedback, mix, tone, pingPong ? SynthFx::kDelayPingPong : 0u);
 }
 }

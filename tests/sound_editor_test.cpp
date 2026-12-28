@@ -426,6 +426,42 @@ int main(){
     home();
   }
 
+  // The Delay's sides: Ping-pong from either side, and two centred knobs.
+  // Offset makes one side late, Skew makes one side's repeats take longer;
+  // both are stored about their middle, so an earlier sound has neither.
+  {
+    reopen();for(auto& id:sound.effects.order)id=0;sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass]=0;
+    for(auto& v:sound.effects.values[SynthFx::kDelayRow2])v=0;
+    sound.effects.values[SynthFx::kDelayRow][SynthFx::kDelayTime]=SynthFx::kDelayDefaults[0];
+    part(4);for(unsigned i=0;i<SynthFx::kDelay-1;++i)down();click();right();assert(page("Delay"));
+    const auto* side=sound.effects.values[SynthFx::kDelayRow2];
+    const auto reads=[](const char* name,const char* text){draw();for(unsigned i=0;i<MenuDisplay::kRows;++i)if(!std::strcmp(scene.lines[i],name))return !std::strcmp(scene.values[i],text);return false;};
+    const auto shown=[](const char* name){draw();for(unsigned i=0;i<MenuDisplay::kRows;++i)if(!std::strcmp(scene.lines[i],name))return std::string(scene.values[i]);return std::string();};
+    for(unsigned i=0;i<7;++i)down();
+    assert(reads("Mode","Stereo"));right();up();assert(side[SynthFx::kDelayMode]==SynthFx::kDelayPingPong&&reads("Mode","Ping-pong L"));
+    up();assert(side[SynthFx::kDelayMode]==SynthFx::kDelayPingPongRight&&reads("Mode","Ping-pong R"));up();assert(side[SynthFx::kDelayMode]==SynthFx::kDelayPingPongRight);
+    // Offset: off in the middle; up delays the right side, down the left, and it stops at the middle on the way across.
+    left();down();assert(reads("Offset","Off")&&!side[SynthFx::kDelayOffset]);
+    right();up();up();assert(SynthFx::delayTurn(side[SynthFx::kDelayOffset])>0&&shown("Offset").rfind("R ",0)==0);
+    down();down();assert(!side[SynthFx::kDelayOffset]&&reads("Offset","Off"));
+    down();assert(SynthFx::delayTurn(side[SynthFx::kDelayOffset])<0&&shown("Offset").rfind("L ",0)==0);
+    up();assert(!side[SynthFx::kDelayOffset]);
+    // Skew, free: the same in the middle; up makes the right side's repeats take longer, and reads that side's time.
+    left();down();assert(reads("Skew","Same")&&!side[SynthFx::kDelaySkew]);
+    right();for(unsigned i=0;i<10;++i)up();assert(SynthFx::delayTurn(side[SynthFx::kDelaySkew])>0&&reads("Skew","R 312ms"));
+    for(unsigned i=0;i<20;++i)down();assert(SynthFx::delayTurn(side[SynthFx::kDelaySkew])<0&&reads("Skew","L 312ms"));
+    for(unsigned i=0;i<10;++i)up();assert(!side[SynthFx::kDelaySkew]&&reads("Skew","Same"));
+    // With Sync on, Time (300 ms) is a dotted eighth and each flick of Skew is the next note length: a quarter, then a half triplet.
+    left();for(unsigned i=0;i<6;++i)up();right();assert(side[SynthFx::kDelaySync]==1);
+    for(unsigned i=0;i<6;++i)down();assert(reads("Skew","Same"));
+    right();up();assert(side[SynthFx::kDelaySkew]==SynthFx::delaySkewStepWord(4)&&reads("Skew","R 1/4"));
+    up();assert(reads("Skew","R 1/2 trip"));up();up();assert(side[SynthFx::kDelaySkew]==SynthFx::delaySkewStepWord(6)&&reads("Skew","R 1/4 dot"));
+    for(unsigned i=0;i<4;++i)down();assert(side[SynthFx::kDelaySkew]==SynthFx::delaySkewStepWord(2)&&reads("Skew","L 1/4"));
+    up();assert(!side[SynthFx::kDelaySkew]&&reads("Skew","Same"));
+    assert(MusicalSpi::validFxValues(sound.effects));
+    home();
+  }
+
   // Order, on an effect's page: its place in the rack. Up plays it later, down
   // earlier; the others close up, keeping their own order, and one Undo takes it back.
   {

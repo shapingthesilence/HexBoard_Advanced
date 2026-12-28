@@ -15,6 +15,9 @@ MusicalSpi::FxRack randomRack() {
   for (unsigned id = 1; id <= SynthFx::kEffects; ++id) if (!pick(3)) rack.order[slot++] = uint8_t(id);
   rack.values[SynthFx::kEqRow4][SynthFx::kBypass] = uint16_t(pick(3) ? 0 : pick(256));
   rack.values[4][0] = uint16_t(pick(2) * 20000);
+  // The Delay's Offset, either way, and its Skew.
+  rack.values[SynthFx::kDelayRow2][SynthFx::kDelayOffset] = uint16_t(pick(3) * 30000);
+  rack.values[SynthFx::kDelayRow2][SynthFx::kDelaySkew] = uint16_t(pick(3) * 20000);
   for (auto& target : rack.routes) for (auto& depth : target) if (!pick(12)) depth = 1000;
   return rack;
 }

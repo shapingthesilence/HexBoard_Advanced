@@ -45,7 +45,7 @@ constexpr uint32_t capabilities =
 // The longest frame is Physical Strings' modulation (1804 reply payload bytes);
 // at most 605 USB MIDI packets, inside the transport's bulk queue.
 constexpr unsigned objectCapacity = 16384, frameCapacity = MidiTransport::kMaxSysexBytes;
-constexpr unsigned kIncomingFrameBytes = 750;  // The longest frame known to arrive whole; see the FX rack request.
+constexpr unsigned kIncomingFrameBytes = 750;  // What firmware up to 1.0.8 receives whole from a Mac; see the FX rack request.
 Preview active, staging;
 bool activeTwelveEqual=true; // The playing tuning has twelve equal steps (the default layout does).
 HexBoardContent::Key resolved[133];
@@ -468,13 +468,12 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       constexpr unsigned kOrder=1,kWords=kOrder+MusicalSpi::kFxCount,kValueCount=MusicalSpi::kFxRows*MusicalSpi::kFxParameters;
       constexpr unsigned kRoutes=kWords+packedBytes(kValueCount+MusicalSpi::kVolumeSteps),kSize=kRoutes+3*SynthFx::kTargets*SynthFx::kSources;
       static_assert(kSize+10<=frameCapacity,"FX rack must fit the bounded SysEx frame");
-      // A frame sent to the board must also stay within 750 bytes: a longer one
-      // arrives without its 751st byte (measured over USB from a Mac, December
-      // 27 2026, at every length tried from 755 to 909; the firmware's own
-      // receiver gets what the USB stack hands it). A write is kSize + 2 bytes
-      // in a nine-byte frame: packing the words is what keeps it inside. Replies
-      // of any size up to frameCapacity arrive whole.
-      static_assert(kSize+2+9<=kIncomingFrameBytes,"A rack write must fit the frame the board receives whole");
+      // Firmware 1.0.8 takes this write too, and it loses the 751st byte of a
+      // longer frame from a Mac (service() says why), so the write stays within
+      // 750 bytes: kSize + 2 in a nine-byte frame, which packing the words
+      // keeps inside. A request that only later firmware takes may be as long
+      // as frameCapacity.
+      static_assert(kSize+2+9<=kIncomingFrameBytes,"A rack write must fit the frame that 1.0.8 receives whole");
       if(p[1]==11) {
         if(n!=kSize+2||p[n-1]!=SynthFx::kRoomSchema)break;
         auto& fx=work<MusicalSpi::FxRack>();
@@ -1422,7 +1421,12 @@ void service() {
       uint8_t packet[4];
       if (!MidiTransport::readPacket(packet))
         break;
-      if((packet[0]&15)==15){MidiIn::usbRealtime(packet[1]);continue;}
+      // A single byte (USB MIDI code index 15): a realtime message, or one byte
+      // of a SysEx that the computer chose to send alone. macOS sends the 751st
+      // byte of every SysEx of 753 bytes or more this way, once, and everything
+      // else three to a packet. Up to 1.0.8 these were all taken for realtime,
+      // so a long frame arrived one byte short.
+      if((packet[0]&15)==15){if(packet[1]>=0xf8)MidiIn::usbRealtime(packet[1]);else receiveByte(packet[1]);continue;}
       if((packet[0]&15)>=8){MidiIn::usbPacket(packet+1);continue;}  // Notes and controls.
       unsigned cin = packet[0] & 15, n = cin == 4 || cin == 7 ? 3 : cin == 6 ? 2 : cin == 5 ? 1 : 0;
       for (unsigned j = 0; j < n; ++j)

@@ -76,11 +76,19 @@ EmberTape has its own chain in `sampler_effects.h` and shares the reverb.
 - The Delay is `rack_delay.h`. Its two three-second lines live in the audio
   processor's external RAM, which is a serial bus: read and write it in whole
   runs, one line at a time, as that file does.
+- The rack's code runs from RAM, and its image has under a hundred bytes to
+  spare before every engine loses a 4 KiB page of heap: `make check-bundle`
+  prints `rack_bytes` and `heap_pages`. `RackDelay::process` is built for size
+  for that reason. Built that way, library helpers such as `std::clamp` and
+  array initializers become calls into flash, which the render audit refuses,
+  so its limits are written out.
 - A new control that takes motion goes at the end of `kTargetIds`. Saved sounds
   and SkyBow's matrix name targets by their place there.
-- A message sent to the board must stay within 750 bytes: longer ones have
-  arrived with a byte missing. Sync's rack write is 707, and each new target
-  adds 21. `web_control.cpp` refuses to build past the limit.
+- Sync's rack write must stay within 750 bytes, because firmware 1.0.8 also
+  takes it and loses a byte from longer messages sent by a Mac. It is 707, and
+  each new target adds 21. `web_control.cpp` refuses to build past the limit.
+  Later firmware receives longer messages whole, so a new message need not
+  stay within it.
 
 ## Change lights
 

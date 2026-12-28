@@ -29,7 +29,7 @@ enum Kind : uint8_t { Cont, Choice, Switch, Ratio, Link, Raw, EffectOn, Pick, Pr
 enum Space : uint8_t { P, M1, M2, F, None, B, BX };
 enum Format : uint8_t { fPct, fFade, fAttackGain, fPosition, fSpread, fHarmonics, fDetune, fBeat, fOffset, fFine, fHz, fQ, fFilterDb, fTime, fLevel, fDegrees,
   fDrive, fTune, fRing, fBodyDb, fAttackPitch, fStereo, fWarp, fRate, fSmooth, fDistDrive, fDistOut, fRoomTime, fRoomSize, fBpm, fChorusHz,
-  fTimes, fEqDb, fBellHz, fLowHz, fHighHz, fBits, fCrushHz, fGain, fBend, fDelayTime, fDelayTone,
+  fTimes, fEqDb, fBellHz, fLowHz, fHighHz, fBits, fCrushHz, fGain, fBend, fDelayTime, fDelayTone, fDelayOffset, fDelaySkew,
   fAlong, fStringRing, fStringRelease, fHold, fVolume, fFine200, fBalance, fPan, fTouchPos, fSurface, fMarbles, fSpread90, fBodyMix, fBodyTune, fBodyMorph, fBodyDecay };
 struct Control { const char* name; const char* brief; uint8_t kind,space,id,format; const char* const* names; uint8_t count; };
 const char* const kWarps[]={"Off","Bend +","Bend -","Bend +/-","Mirror","PWM","Sync","Custom"};
@@ -51,7 +51,7 @@ const char* const kCharacters[]={"Warm","Clip","Fold","Diode","Crush"};
 const char* const kRackFilters[]={"Low-pass","Band-pass","High-pass"};
 const char* const kEnsembles[]={"Duo","Quad"};
 const char* const kDelayLengths[SynthFx::kDelayDivisions]={"1/32","1/16 trip","1/16","1/8 trip","1/16 dot","1/8","1/4 trip","1/8 dot","1/4","1/2 trip","1/4 dot","1/2","1 bar"};
-const char* const kDelayModes[]={"Stereo","Ping-pong"};
+const char* const kDelayModes[]={"Stereo","Ping-pong L","Ping-pong R"};
 const char* const kContactModes[]={"Rattle","Mute","Marbles"};
 const char* const kContactStarts[]={"Note on","Note off"};
 const char* const kPickups[]={"Standard","Bright","Twin coil","Magnetic"};
@@ -177,6 +177,7 @@ enum PageId : uint8_t { Hex, Wave, Unison, Pitch, Mixer, Osc2, Sub, Attack, Filt
   X(DlyOn,"On","",EffectOn,None,9,fPct,nullptr,0) X(DlyTime,"Time","Delay time",Cont,F,56,fDelayTime,nullptr,0) X(DlyFeedback,"Feedback","Dly feedbk",Cont,F,57,fPct,nullptr,0) \
   X(DlyMix,"Mix","Delay mix",Cont,F,58,fPct,nullptr,0) X(DlyTone,"Tone","Delay tone",Cont,F,59,fDelayTone,nullptr,0) \
   X(DlySync,"Sync","",Switch,F,60,fPct,nullptr,0) X(DlyMode,"Mode","",Raw,F,61,fPct,kDelayModes,SynthFx::kDelayModes) \
+  X(DlyOffset,"Offset","",Cont,F,62,fDelayOffset,nullptr,0) X(DlySkew,"Skew","",Cont,F,63,fDelaySkew,nullptr,0) \
   X(FxOrder,"Order","FX order",Order,None,0,fPct,nullptr,0) X(InGain,"Input gain","Input gain",Cont,F,32,fGain,nullptr,0) X(OutGain,"Output gain","Out gain",Cont,F,46,fGain,nullptr,0) \
   BOW_CONTROLS(X)
 enum : uint8_t {
@@ -220,7 +221,7 @@ const uint8_t rRackFilter[]={cFltOn,cFxOrder,cFltCutoff,cFltRes,cFltMix,cFltMode
 const uint8_t rEnsemble[]={cEnsOn,cFxOrder,cEnsMix,cEnsWidth,cEnsVoices,cEnsRate};
 const uint8_t rEq[]={cEqOn,cFxOrder,cEqLow,cEqLowHz,cEqMid1,cEqMid1Hz,cEqMid1Q,cEqMid2,cEqMid2Hz,cEqMid2Q,cEqHigh,cEqHighHz};
 const uint8_t rCrusher[]={cCrushOn,cFxOrder,cCrushBits,cCrushRate,cCrushMix};
-const uint8_t rDelay[]={cDlyOn,cFxOrder,cDlyTime,cDlySync,cDlyFeedback,cDlyMix,cDlyTone,cDlyMode};
+const uint8_t rDelay[]={cDlyOn,cFxOrder,cDlyTime,cDlySync,cDlyFeedback,cDlyMix,cDlyTone,cDlyMode,cDlyOffset,cDlySkew};
 // SkyBow. A page lists every row it can hold; the exciter, Contact mode and a
 // part's switch decide which of them show (bowShown).
 const uint8_t rBowExciter[]={cSExciter,cSStriker,cSHardness,cSStrikerRes,cSBowSpeed,cSBowForce,cSTexture,cSDirect,cSPosition};
@@ -421,7 +422,12 @@ const char* controlBrief(Host& h,unsigned control);
 unsigned wordOf(const Control& c){return c.space==M1?modBase(0)+c.id:c.space==M2?modBase(1)+c.id:c.id;}
 uint32_t raw(Host& h,const Control& c){
   if(c.space==B)return bowBase(h,c.id);
-  if(c.space==F){const uint16_t v=h.fx(c.id/4,c.id%4);return c.format==fDistOut&&!v?SynthFx::kDistortionUnity:v;}
+  if(c.space==F){
+    const uint16_t v=h.fx(c.id/4,c.id%4);
+    // The Delay's Offset and Skew are stored about their middle (0: none); their controls are centred.
+    if(c.format==fDelayOffset||c.format==fDelaySkew)return SynthFx::delayKnob(v);
+    return c.format==fDistOut&&!v?SynthFx::kDistortionUnity:v;
+  }
   // Attack gain is stored signed (0: as recorded); its control is centred.
   if(c.format==fAttackGain)return h.word(wordOf(c))^0x8000u;
   return word(h,wordOf(c));
@@ -452,7 +458,7 @@ bool switchOn(Host& h,const Control& c){
 // Controls with a middle that means "none": a glide pauses there.
 bool centred(const Control& c){
   if(c.space==B)return c.format==fOffset||c.format==fFine200||c.format==fBalance||c.format==fPan||c.format==fSurface||c.format==fBodyTune||c.id==BW::PairRing;
-  return c.kind==Cont&&(c.format==fOffset||c.format==fFine||c.format==fStereo||c.format==fFilterDb||c.format==fEqDb||c.format==fAttackPitch||c.format==fAttackGain||c.format==fBend||c.format==fDistOut||c.format==fTimes);
+  return c.kind==Cont&&(c.format==fOffset||c.format==fFine||c.format==fStereo||c.format==fFilterDb||c.format==fEqDb||c.format==fAttackPitch||c.format==fAttackGain||c.format==fBend||c.format==fDistOut||c.format==fTimes||c.format==fDelayOffset||c.format==fDelaySkew);
 }
 // How many options a control offers, and what each is called.
 unsigned choiceCount(Host& h,const Control& c){return c.kind==Order?effectsInRack(h):c.space==BX?bowChoiceCount(h,c):c.count;}
@@ -536,6 +542,18 @@ void describe(Host& h,const Control& c,uint32_t word,char* out,unsigned size){
     case fCrushHz:hertz(t,SynthFx::crusherHz(v));break;
     // With Sync on the knob picks a note length, and the tempo gives its time.
     case fDelayTime:if(h.fx(SynthFx::kDelayRow2,SynthFx::kDelaySync))t.s(kDelayLengths[SynthFx::delayDivision(word)-1]);else seconds(t,SynthFx::delaySeconds(v));break;
+    // Which side is late, and by how much.
+    case fDelayOffset:{const float late=1000*SynthFx::kDelayOffsetLongest*SynthFx::delayTurn(word^0x8000u);if(late==0)t.s("Off");else t.s(late>0?"R ":"L ").f(fabsf(late),1).s("ms");break;}
+    // The side whose repeats take longer, and its time: a note length with Sync on.
+    case fDelaySkew:{
+      const unsigned stored=word^0x8000u;const bool synced=h.fx(SynthFx::kDelayRow2,SynthFx::kDelaySync);
+      if(synced?SynthFx::delaySkewStep(stored)==SynthFx::kDelaySkewNone:word==32768){t.s("Same");break;}
+      t.s(SynthFx::delaySkewRight(stored,synced)?"R ":"L ");
+      const unsigned time=h.fx(SynthFx::kDelayRow,SynthFx::kDelayTime);
+      if(synced)t.s(kDelayLengths[SynthFx::delaySkewDivision(SynthFx::delayDivision(time),stored)-1]);
+      else seconds(t,SynthFx::delaySkewSeconds(SynthFx::delaySeconds(float(time)*(1.f/65535.f)),stored));
+      break;
+    }
     case fDelayTone:if(fabsf(v-.5f)<.004f)t.s("Flat");else if(v<.5f){t.s("Dark ");hertz(t,SynthFx::delayLowHz(v));}else{t.s("Thin ");hertz(t,SynthFx::delayHighHz(v));}break;
     case fGain:if(word==SynthFx::kGainUnity)t.s("0.0dB");else decibels(t,SynthFx::gainOf(v));break;
     case fBend:{const float b=Modulators::bend(uint16_t(word));if(b==0)t.s("Linear");else t.s(b<0?"Fast ":"Slow ").f(100*fabsf(b),0).s("%");break;}
@@ -779,7 +797,10 @@ bool setOrder(Host& h,const uint8_t* order){
 }
 bool setControl(Host& h,const Control& c,uint32_t value,bool quiet=false){
   if(c.space==B)return setBowBase(h,c.id,value,quiet);
-  if(c.space==F)return setFx(h,c.id,c.format==fDistOut?std::max<uint32_t>(1,value):value,quiet);
+  if(c.space==F){
+    if(c.format==fDelayOffset||c.format==fDelaySkew)value=SynthFx::delayKnob(value);
+    return setFx(h,c.id,c.format==fDistOut?std::max<uint32_t>(1,value):value,quiet);
+  }
   return setWord(h,wordOf(c),c.format==fAttackGain?value^0x8000u:value,quiet);
 }
 #include "sound_editor_skybow.h"
@@ -1622,6 +1643,9 @@ void editTick(Host& h,const Input& in,int dead,float dt){
     // The delay's Time with Sync on: one note length a flick.
     if(&c==&controls[cDlyTime]&&h.fx(SynthFx::kDelayRow2,SynthFx::kDelaySync))
       next=SynthFx::delayDivisionWord(unsigned(std::clamp<int>(int(SynthFx::delayDivision(unsigned(was)))+step,1,int(SynthFx::kDelayDivisions))));
+    // Its Skew with Sync on: one note length a flick.
+    if(&c==&controls[cDlySkew]&&h.fx(SynthFx::kDelayRow2,SynthFx::kDelaySync))
+      next=int32_t(SynthFx::delayKnob(SynthFx::delaySkewStepWord(unsigned(std::clamp<int>(int(SynthFx::delaySkewStep(SynthFx::delayKnob(unsigned(was))))+step,0,int(SynthFx::kDelaySkewSteps)-1)))));
     if(centred(c)&&(was-32768)*(next-32768)<0)next=32768;
     setControl(h,c,uint32_t(next));s->working[0]=false;s->sentAt=s->now;return;
   }

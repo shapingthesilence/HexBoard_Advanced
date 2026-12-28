@@ -206,8 +206,9 @@ SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::distortio
 (anonymous namespace)::resolveConfigs((anonymous namespace)::Runtime&) -> data Modulators::kLfoStart
 SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::resolveEq(float const*)
 # The delay's time: its tempo divisions are a flash table, read when the division, the tempo or Time has moved.
-SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::delayTime(unsigned int, unsigned int, float)
-(anonymous namespace)::delayTime(unsigned int, unsigned int, float) -> data SynthFx::kDelayBeats24
+SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::delayTime(unsigned int, unsigned int, float, unsigned int, unsigned int, float*)
+RackDelay::process(RackDelay::State&, long*, long*, float*, float const*, float, float, float, unsigned int) -> code RackDelay::resolveTone(RackDelay::State&, float)
+(anonymous namespace)::delayTime(unsigned int, unsigned int, float, unsigned int, unsigned int, float*) -> data SynthFx::kDelayBeats24
 # December 5, round three: the EQ's shelf corners became settings, so their
 # one-pole coefficients are worked out with the bells when a setting moves.
 # The Wavetable warp and drive curves are tabulated in flash when the warp

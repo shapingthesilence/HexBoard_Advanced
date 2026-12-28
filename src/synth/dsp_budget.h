@@ -20,11 +20,20 @@ constexpr unsigned kRackConnectionUs = 3;
 // A source on the delay's Time keeps the repeats gliding, and a gliding block
 // fetches up to half as much again from external RAM.
 constexpr unsigned kDelayMovingUs = 45;
+// An Offset reads the late side's line once more each block, and that read
+// glides too while a source moves Time.
+constexpr unsigned kDelayOffsetUs = 40, kDelayOffsetMovingUs = 15;
+inline bool delayHeardLate(const MusicalSpi::FxRack& rack) {
+  return rack.values[SynthFx::kDelayRow2][SynthFx::kDelayOffset] != 0;  // Stored about its middle: 0 is none.
+}
 inline unsigned cost(const MusicalSpi::FxRack& rack) {
   unsigned us = 0; bool delay = false;
   for (auto id : rack.order) if (!SynthFx::bypassed(rack.values[SynthFx::kEqRow4][SynthFx::kBypass], id)) { us += kEffectUs[id]; delay |= id == SynthFx::kDelay; }
   for (const auto& target : rack.routes) for (auto depth : target) us += depth ? kRackConnectionUs : 0;
-  if (delay) for (auto depth : rack.routes[SynthFx::target(SynthFx::kDelayRow * 4 + SynthFx::kDelayTime)]) if (depth) { us += kDelayMovingUs; break; }
+  if (!delay) return us;
+  const bool late = delayHeardLate(rack);
+  if (late) us += kDelayOffsetUs;
+  for (auto depth : rack.routes[SynthFx::target(SynthFx::kDelayRow * 4 + SynthFx::kDelayTime)]) if (depth) { us += kDelayMovingUs + (late ? kDelayOffsetMovingUs : 0); break; }
   return us;
 }
 
