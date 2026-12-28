@@ -1,5 +1,6 @@
 #include "../src/content/preview.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstring>
