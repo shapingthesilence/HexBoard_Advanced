@@ -393,8 +393,10 @@ int main() {
   assert(!batch && !transfer && applied == 2);
   inject({0xf0, 0x7d, 7, 2, 0, 0, 0, 1, 0xf7});
   assert(sessionToken == 1);
+  LedDiagnostics::userBrightness=137;
   inject({0xf0, 0x7d, 7, 2, 0, 0, 0, 1, 0xf7});
   assert(sessionToken == 1);
+  assert(LedDiagnostics::config().brightness==137);  // A lesson keeps the player's brightness.
   e.type = HallVelocityEventType::NoteOn;
   e.key_id = 132;
   MidiOutput::handleVelocityEvent(e);

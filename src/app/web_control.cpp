@@ -1299,7 +1299,7 @@ void message(const uint8_t* bytes, unsigned size) {
     MidiOutput::setDelegated(true);
     for (auto& color : lessonColors)
       color = {0, 0, 0};
-    LedDiagnostics::setBrightness(4);
+    // Lesson lights keep the player's brightness; Sync sets only each key's level.
     LedDiagnostics::setWebColors(lessonColors,false);
     LedDiagnostics::setPowerEnabled(true);
     sessionStatus(token, 1);
