@@ -162,7 +162,7 @@ void panic(){staging=false;for(auto& voice:voices)voice={};for(auto& voice:modul
 void reset(){EngineMemory::construct<Workspace, EngineMemory::kModulationOffset, EngineMemory::kModulationBytes>();for(unsigned i=0;i<MusicalSpi::kModSettings;++i)settings[i]=MusicalSpi::defaultModSetting(i);for(auto& voice:voices)voice={};phase=0;globalSteps.seed(0x6a09e667);staging=false;resolve();}
 HB_PHYSICAL_HOT void beginBlock(float dt){if(any()||RackInputGain::controls.reads(SynthFx::kLfoSource))Modulators::advanceClock(controls,dt,phase,globalSteps);if(modulation.secondActive()||RackInputGain::controls.reads(SynthFx::kLfo2Source))modulation.secondClock.advance(modulation.secondControls,dt); }
 
-void start(unsigned voice,uint32_t seed){if(voice<kVoices){voices[voice].start(controls,seed);modulation.secondVoices[voice].start(modulation.secondControls,seed^0xc2b2ae35u);}}
+HB_PHYSICAL_HOT void start(unsigned voice,uint32_t seed){if(voice<kVoices){voices[voice].start(controls,seed);modulation.secondVoices[voice].start(modulation.secondControls,seed^0xc2b2ae35u);}}
 void off(unsigned voice){if(voice<kVoices){voices[voice].off();modulation.secondVoices[voice].off();}}
 HB_PHYSICAL_HOT void advance(unsigned voice,float dt,bool held){if(voice>=kVoices)return;
  if(any()||RackInputGain::controls.reads(SynthFx::kLfoSource))voices[voice].advance(controls,dt,phase,held,&globalSteps);

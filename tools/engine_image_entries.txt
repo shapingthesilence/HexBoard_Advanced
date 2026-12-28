@@ -6,25 +6,23 @@
 
 # Physical Strings (physical_engine.cpp) dispatches into its own image and the
 # rack. block() and renderUpperStrings() run only while it is prepared;
-# PhysicalEngine::event(), panic() and startNote() return before any of it
-# unless `initialized`, and begin() runs after EngineMemory::begin loaded the
-# image. startString() and PhysicalModel::noteOff() are a note's start and
-# release, called from those; pitchTarget() runs from startString and from
-# Physical's own render.
+# PhysicalEngine::event() and panic() return before any of it unless
+# `initialized`, and begin() runs after EngineMemory::begin loaded the image.
+# A note's start is in the image: event() and begin() reach startNote() and
+# noteOn(), and event() starts a note over through PhysicalModel::pressure().
+# PhysicalModel::noteOff() is its release.
+(anonymous namespace)::block() -> physical: PhysicalEngine::serviceSteals()
+(anonymous namespace)::block() -> physical: PhysicalModel::beginBlock()
 (anonymous namespace)::block() -> physical: (anonymous namespace)::physicalOutput(float*, unsigned long&, unsigned long&)
 (anonymous namespace)::block() -> physical: PhysicalModel::mix()
 (anonymous namespace)::block() -> physical: PhysicalModel::render(unsigned int, unsigned int, unsigned int)
 (anonymous namespace)::block() -> physical: PhysicalModulation::beginBlock(float)
 (anonymous namespace)::block() -> physical: PhysicalModulation::shapedSum(unsigned int, unsigned int, Modulation::Sources const&)
 (anonymous namespace)::block() -> rack: SynthRack::outputGain()
-(anonymous namespace)::pitchTarget(unsigned int) -> physical: PhysicalModulation::shapedSum(unsigned int, unsigned int, Modulation::Sources const&)
-(anonymous namespace)::pitchTarget(unsigned int) -> physical: (anonymous namespace)::readAll(Modulation::Sources&, unsigned int)
 (anonymous namespace)::renderUpperStrings() -> physical: PhysicalModel::render(unsigned int, unsigned int, unsigned int)
-(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::control(unsigned int, unsigned int)
-(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::directControl(unsigned int)
-(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::levelGain(unsigned int)
-(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::readAll(Modulation::Sources&, unsigned int)
-(anonymous namespace)::startString(unsigned int) -> physical: (anonymous namespace)::targets(unsigned int, float)
+PhysicalEngine::begin(void (*)()) -> physical: PhysicalModel::noteOn(unsigned int, float)
+PhysicalEngine::event(MusicalSpi::Event const&) [clone .part.0] -> physical: PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double)
+PhysicalModel::pressure(unsigned int, unsigned short, bool) -> physical: (anonymous namespace)::startString(unsigned int)
 PhysicalEngine::begin(void (*)()) -> rack: SynthRack::outputGain()
 PhysicalModel::noteOff(unsigned int) -> physical: (anonymous namespace)::control(unsigned int, unsigned int)
 
@@ -71,11 +69,6 @@ PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::owne
 PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::polyGlide
 PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::stealPending
 PhysicalEngine::panic() [clone .part.0] -> physical: (anonymous namespace)::sustained
-PhysicalEngine::serviceSteals() -> physical: (anonymous namespace)::stealPending
-PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::owners
-PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::polyGlide
-PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::stealPending
-PhysicalEngine::startNote(unsigned int, MusicalSpi::Event const&, double) -> physical: (anonymous namespace)::sustained
 # Engine-session state (HB_WAVETABLE_DATA). The warp and drawn-drive tables are
 # rebuilt by configure() for each runtime; Engine* staging (transfer) is
 # reached only through WavetableEngine::event of a prepared Wavetable.

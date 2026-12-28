@@ -102,9 +102,9 @@ void checkWaiting() {
   const unsigned struck = cost(sound); parameters[ExcitationMode] = 65535; const unsigned bowed = cost(sound);
   modulation[2 * BowSpeed] = 9000; settings[PhysicalPitch::kSpringRoutes + BowForce] = 50000;
   const unsigned cell = BowSpeed * PhysicalMatrix::kColumns + 5; matrix.words[0] = uint16_t(1024 | cell); matrix.words[PhysicalMatrix::kAssignments] = uint16_t(cell + 1); matrix.words[PhysicalMatrix::kAssignments + 2] = 9000;
-  assert(cost(sound) == bowed + 2 * 19 + 5 + 6); parameters[ExcitationMode] = 0; assert(cost(sound) == struck);
+  assert(cost(sound) == bowed + 2 * 7 + 5 + 6); parameters[ExcitationMode] = 0; assert(cost(sound) == struck);
   routes[3 * MarbleRate] = routes[3 * Clearance] = 9000; assert(cost(sound) == struck);
-  parameters[ContactMode] = 65535; assert(cost(sound) == struck + 70 + 19); parameters[ContactMode] = 0;
+  parameters[ContactMode] = 65535; assert(cost(sound) == struck + 340 + 7); parameters[ContactMode] = 0;
   assert(contactMode(0) == 0 && contactMode(16384) == 1 && contactMode(32768) == 2 && contactMode(49151) == 3 && contactMode(65535) == 4);
 }
 

@@ -209,14 +209,18 @@ bool begin(const Host& host, State* memory) {
   // remaining memory split into spans too small for it and refuse the start.
   for (auto& line : state->chorus) line = chorusLine();
   state->ensembleRing = static_cast<float*>(SynthMemory::allocateWith(kEnsembleFrames * sizeof(float), SynthMemory::kPreferEngineRam));
+  void* const delayTransfer = SynthMemory::allocateWith(sizeof(RackDelay::Transfer), SynthMemory::kPreferEngineRam);
+  const bool delayReady = RackDelay::begin(state->delay, delayTransfer);
   if (!state->chorus[0] || !state->chorus[1] || !state->ensembleRing) { FailureProbe::note(9); end(); return false; }
   FailureProbe::mark(9);
   if (!state->reverb.begin()) { FailureProbe::note(8); end(); return false; }
   FailureProbe::mark(8);
   // The delay's lines live in external RAM. Without them the effect passes
   // its input through, and the rest of the rack still starts.
-  state->delayMemory = SynthMemory::allocateWith(RackDelay::kBytes, SynthMemory::kExternalRam);
-  if (state->delayMemory) state->delay.ring = SynthMemory::direct(reinterpret_cast<float*>(static_cast<uint8_t*>(state->delayMemory) + RackDelay::kGuardBytes));
+  if (delayReady) {
+    void* const lines = state->delay.transfer->lines = SynthMemory::allocateWith(RackDelay::kBytes, SynthMemory::kExternalRam);
+    if (lines) state->delay.ring = SynthMemory::direct(reinterpret_cast<float*>(static_cast<uint8_t*>(lines) + RackDelay::kGuardBytes));
+  }
   std::fill_n(state->ensembleRing, kEnsembleFrames, 0.f);
   state->ensemble2.ring = state->ensemble4.ring = state->ensembleRing; state->ensemble2.mask = state->ensemble4.mask = kEnsembleFrames - 1;
   resetSmoothing();
@@ -226,7 +230,9 @@ void end() {
   RackInputGain::controls={};
   if (!state) return;
   state->reverb.end();
-  SynthMemory::release(state->delayMemory);
+  RackDelay::end(state->delay);
+  if (state->delay.transfer) SynthMemory::release(state->delay.transfer->lines);
+  SynthMemory::release(state->delay.transfer);
   for (auto* line : state->chorus) SynthMemory::release(line);
   SynthMemory::release(state->ensembleRing);
   void* storage = state->ownsMemory ? state : nullptr;

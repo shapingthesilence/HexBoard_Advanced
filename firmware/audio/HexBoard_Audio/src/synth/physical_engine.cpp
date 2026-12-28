@@ -520,7 +520,7 @@ void event(const MusicalSpi::Event& e) {
   if(owners[slot].id&&PhysicalModel::audible(slot))++stats.steals;
   startNote(unsigned(slot),e,pitch);
 }
-void startNote(unsigned slot,const MusicalSpi::Event& e,double pitch){
+HB_PHYSICAL_HOT void startNote(unsigned slot,const MusicalSpi::Event& e,double pitch){
    {
     if(monoConfig.mode()){
       const bool overlap=owners[slot].held;
@@ -543,7 +543,7 @@ void startNote(unsigned slot,const MusicalSpi::Event& e,double pitch){
 // A Physical note waiting for a stolen slot starts once the old string has
 // faded. Note intake, like event dispatch, so it stays out of line.
 #if defined(ARDUINO_ARCH_RP2040)
-__attribute__((noinline))
+HB_PHYSICAL_HOT __attribute__((noinline))
 #endif
 void serviceSteals(){
   for(unsigned i=0;i<std::min(slots,PhysicalModel::kObjects);++i){

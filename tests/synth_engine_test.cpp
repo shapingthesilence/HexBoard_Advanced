@@ -69,6 +69,7 @@ double phaseFrequency(const std::vector<double>& samples, double nominal) {
 
 // The rack's delay on its own: where its repeats land, how loud they come
 // back, and what a change of time or a clear does to them.
+static RackDelay::Transfer delayTransfers[3];
 static void rackDelay(){
   using namespace RackDelay;
   std::vector<float> ring(2*kFrames,.5f),scratch(2*kBlock);  // Stale memory, as external RAM holds at start.
@@ -89,7 +90,7 @@ static void rackDelay(){
   {
     // Fully wet, the impulse comes back a delay later on its own side, then
     // again at Feedback's level; nothing arrives early and nothing stale plays.
-    State s;s.ring=ring.data();const auto out=run(s,110,.1f,.5f,1,flat,false);
+    State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=run(s,110,.1f,.5f,1,flat,false);
     for(unsigned i=0;i<kEcho;++i)assert(!out.left[i]&&!out.right[i]);
     assert(out.left[kEcho]==one);
     // Flat is a 20 kHz low-pass and a 20 Hz high-pass in the loop: the second
@@ -104,38 +105,38 @@ static void rackDelay(){
   }
   {
     // Ping-pong: left, then right at twice the time, each bounce at Feedback's level.
-    State s;s.ring=ring.data();const auto out=run(s,120,.1f,.5f,1,flat,true);
+    State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=run(s,120,.1f,.5f,1,flat,true);
     assert(out.left[kEcho]==one/2&&!out.right[kEcho]);
     const float right=Fixed::to(out.right[2*kEcho]),leftAgain=Fixed::to(out.left[3*kEcho]);
     assert(!out.left[2*kEcho]&&right>.85f*g/2&&right<g/2&&leftAgain>.7f*g*g/2&&leftAgain<g*g/2);
   }
   {
     // Mix is a crossfade: at half, half the dry and half the repeat.
-    State s;s.ring=ring.data();const auto out=run(s,40,.1f,0,.5f,flat,false);
+    State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=run(s,40,.1f,0,.5f,flat,false);
     assert(out.left[0]==one/2&&out.left[kEcho]==one/2);
   }
   {
     // Tone below its centre darkens each repeat; above it, thins it.
-    const auto peak=[&](float tone){State s;s.ring=ring.data();const auto out=run(s,40,.1f,0,1,tone,false);return Fixed::to(out.left[kEcho]);};
+    const auto peak=[&](float tone){State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=run(s,40,.1f,0,1,tone,false);return Fixed::to(out.left[kEcho]);};
     assert(peak(0)==1&&peak(1)==1);  // The first repeat is the input itself; the filters shape what is fed back.
-    const auto second=[&](float tone){State s;s.ring=ring.data();const auto out=run(s,80,.1f,1,1,tone,false);return Fixed::to(out.left[2*kEcho]);};
+    const auto second=[&](float tone){State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=run(s,80,.1f,1,1,tone,false);return Fixed::to(out.left[2*kEcho]);};
     assert(second(0)<.1f&&second(1)>.5f&&second(1)<second(flat));
   }
   {
     // The longest and shortest times, and a time outside both.
-    State s;s.ring=ring.data();auto out=run(s,1040,SynthFx::kDelayLongest,0,1,flat,false);assert(out.left[kLongest]==one);
-    State t;t.ring=ring.data();out=run(t,8,0,0,1,flat,false);assert(out.left[kShortest]==one);
-    State u;u.ring=ring.data();out=run(u,1040,10,0,1,flat,false);assert(out.left[kLongest]==one);
+    State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);auto out=run(s,1040,SynthFx::kDelayLongest,0,1,flat,false);assert(out.left[kLongest]==one);
+    State t;t.ring=ring.data();RackDelay::begin(t,delayTransfers+1);out=run(t,8,0,0,1,flat,false);assert(out.left[kShortest]==one);
+    State u;u.ring=ring.data();RackDelay::begin(u,delayTransfers+2);out=run(u,1040,10,0,1,flat,false);assert(out.left[kLongest]==one);
   }
   {
     // A clear forgets what the lines hold without touching them.
-    State s;s.ring=ring.data();run(s,10,.1f,.9f,1,flat,false);s.clear();
+    State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);run(s,10,.1f,.9f,1,flat,false);s.clear();
     const auto out=run(s,60,.1f,.9f,1,flat,false,false);for(auto v:out.left)assert(!v);
   }
   {
     // A change of time while sounding glides: a steady tone stays continuous
     // (no step larger than the tone's own) and settles at the new length.
-    State s;s.ring=ring.data();float phase=0;Fixed::Sample last=0;double worst=0;
+    State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);float phase=0;Fixed::Sample last=0;double worst=0;
     const float step=6.2831853f*220/kRate;const double slope=std::sin(step)*1.6;  // One and a half times the speed, and a little.
     for(unsigned b=0;b<1200;++b){
       Fixed::Sample left[kBlock],right[kBlock];for(unsigned i=0;i<kBlock;++i){left[i]=right[i]=Fixed::from(std::sin(phase));phase+=step;}
@@ -162,45 +163,45 @@ static void rackDelay(){
     constexpr unsigned kLate=441;  // 10 ms.
     {
       // A ratio: the right repeats at 150 ms while the left repeats at 100.
-      State s;s.ring=ring.data();const auto out=sides(s,120,.1f,.15f,.15f,.5f,0);
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=sides(s,120,.1f,.15f,.15f,.5f,0);
       assert(out.left[kEcho]==one&&out.right[kEcho*3/2]==one&&!out.right[kEcho]&&near(out.left[2*kEcho],g)&&near(out.right[kEcho*3],g));
     }
     {
       // Offset: every right repeat is 10 ms late, and
       // the left is untouched. Nothing is heard from the right at its line's own time.
-      State s;s.ring=ring.data();const auto out=sides(s,120,.1f,.1f,.11f,.5f,0);
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=sides(s,120,.1f,.1f,.11f,.5f,0);
       assert(out.left[kEcho]==one&&near(out.left[2*kEcho],g));
       assert(out.right[kEcho+kLate]==one&&near(out.right[2*kEcho+kLate],g)&&!out.right[kEcho]&&!out.right[2*kEcho]);
       for(unsigned i=0;i<2*kEcho+kLate;++i)assert(i==kEcho+kLate||!out.right[i]);
     }
     {
       // The same Offset on the left: the mirror, sample for sample.
-      State s;s.ring=ring.data();const float seconds[4]={.1f,.1f,.11f,.1f};Run out;
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const float seconds[4]={.1f,.1f,.11f,.1f};Run out;
       for(unsigned b=0;b<120;++b){
         Fixed::Sample left[kBlock]={},right[kBlock]={};if(!b)left[0]=right[0]=one;
         process(s,left,right,scratch.data(),seconds,.5f,1,flat,0);
         out.left.insert(out.left.end(),left,left+kBlock);out.right.insert(out.right.end(),right,right+kBlock);
       }
-      State t;t.ring=ring.data();const auto mirror=sides(t,120,.1f,.1f,.11f,.5f,0);
+      State t;t.ring=ring.data();RackDelay::begin(t,delayTransfers+1);const auto mirror=sides(t,120,.1f,.1f,.11f,.5f,0);
       assert(out.left==mirror.right&&out.right==mirror.left&&out.left[kEcho+kLate]==one&&out.right[kEcho]==one);
     }
     {
       // A longer right line: 10 ms late, then 20.
-      State s;s.ring=ring.data();const auto out=sides(s,120,.1f,.11f,.11f,.5f,0);
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=sides(s,120,.1f,.11f,.11f,.5f,0);
       assert(out.right[kEcho+kLate]==one&&near(out.right[2*(kEcho+kLate)],g)&&!out.right[2*kEcho+kLate]);
     }
     {
       // Ping-pong R is Ping-pong's mirror: right, then left at twice the time.
-      State s;s.ring=ring.data();const auto out=sides(s,120,.1f,.1f,.1f,.5f,1,true);
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);const auto out=sides(s,120,.1f,.1f,.1f,.5f,1,true);
       assert(out.right[kEcho]==one/2&&!out.left[kEcho]&&near(out.left[2*kEcho],g/2)&&!out.right[2*kEcho]&&near(out.right[3*kEcho],g*g/2));
-      State t;t.ring=ring.data();const auto mirror=sides(t,120,.1f,.1f,.1f,.5f,-1,true);
+      State t;t.ring=ring.data();RackDelay::begin(t,delayTransfers+1);const auto mirror=sides(t,120,.1f,.1f,.1f,.5f,-1,true);
       assert(mirror.left==out.right&&mirror.right==out.left);
     }
     {
       // Part of the way, every repeat swings that far and no further: the
       // favoured side at full level and the other short of it, changing over
       // each time. At half, two to one, for as long as they last.
-      const auto turned=[&](float turn){State s;s.ring=ring.data();return sides(s,180,.1f,.1f,.1f,.9f,turn);};
+      const auto turned=[&](float turn){State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);return sides(s,180,.1f,.1f,.1f,.9f,turn);};
       const auto level=[&](const std::vector<Fixed::Sample>& side,unsigned repeat){double sum=0;for(unsigned i=0;i<64;++i){const double v=Fixed::to(side[repeat*kEcho+i]);sum+=v*v;}return std::sqrt(sum);};
       for(float turn:{-.25f,-.5f,-.75f,.5f}){
         const auto out=turned(turn);const float less=1-std::abs(turn);
@@ -215,7 +216,7 @@ static void rackDelay(){
     {
       // Turned while a tone sounds, it moves there over a few blocks rather
       // than at once, passes the middle without stopping, and lands exactly.
-      State s;s.ring=ring.data();float phase=0;const float step=6.2831853f*220/kRate;float before=0,most=0;
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);float phase=0;const float step=6.2831853f*220/kRate;float before=0,most=0;
       const float seconds[4]={.1f,.1f,.1f,.1f};
       for(unsigned b=0;b<400;++b){
         Fixed::Sample left[kBlock],right[kBlock];for(unsigned i=0;i<kBlock;++i){left[i]=right[i]=Fixed::from(.5f*std::sin(phase));phase+=step;}
@@ -227,16 +228,16 @@ static void rackDelay(){
     }
     {
       // In either ping-pong the Offset still delays only what the right is heard to play.
-      State s;s.ring=ring.data();auto out=sides(s,120,.1f,.1f,.11f,.5f,1,true);
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);auto out=sides(s,120,.1f,.1f,.11f,.5f,1,true);
       assert(out.right[kEcho+kLate]==one/2&&!out.right[kEcho]&&near(out.left[2*kEcho],g/2)&&near(out.right[3*kEcho+kLate],g*g/2));
-      State t;t.ring=ring.data();out=sides(t,120,.1f,.1f,.11f,.5f,-1,true);
+      State t;t.ring=ring.data();RackDelay::begin(t,delayTransfers+1);out=sides(t,120,.1f,.1f,.11f,.5f,-1,true);
       assert(out.left[kEcho]==one/2&&near(out.right[2*kEcho+kLate],g/2)&&!out.right[2*kEcho]&&near(out.left[3*kEcho],g*g/2));
     }
     {
       // Offset turned while a tone sounds: the right side glides to it and
       // back, with no step larger than tape allows, and the extra read stops
       // once the two times meet again.
-      State s;s.ring=ring.data();float phase=0;Fixed::Sample last=0;double worst=0;
+      State s;s.ring=ring.data();RackDelay::begin(s,delayTransfers+0);float phase=0;Fixed::Sample last=0;double worst=0;
       const float step=6.2831853f*220/kRate;const double slope=std::sin(step)*1.6;
       for(unsigned b=0;b<900;++b){
         Fixed::Sample left[kBlock],right[kBlock];for(unsigned i=0;i<kBlock;++i){left[i]=right[i]=Fixed::from(std::sin(phase));phase+=step;}

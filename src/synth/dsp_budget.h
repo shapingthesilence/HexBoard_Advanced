@@ -15,11 +15,12 @@ constexpr unsigned kLimitUs = 2873;
 inline bool accepts(unsigned before, unsigned after) { return after <= kLimitUs || after <= before; }
 
 // Distortion, Reverb, Volume Steps, Chorus, Filter, Ensemble, EQ, Crusher, Delay.
-constexpr unsigned kEffectUs[SynthFx::kEffects + 1] = {0, 60, 220, 40, 200, 200, 86, 70, 60, 170};
+constexpr unsigned kEffectUs[SynthFx::kEffects + 1] = {0, 60, 220, 40, 200, 200, 86, 70, 60, 120};
 constexpr unsigned kRackConnectionUs = 3;
-// A source on the delay's Time keeps the repeats gliding, and a gliding block
-// fetches up to half as much again from external RAM.
-constexpr unsigned kDelayMovingUs = 45;
+// Steady lines are read ahead in the background. A source on the delay's Time
+// keeps the repeats gliding, and a gliding block waits for its reads, of up to
+// half as much again.
+constexpr unsigned kDelayMovingUs = 95;
 // An Offset reads the late side's line once more each block, and that read
 // glides too while a source moves Time.
 constexpr unsigned kDelayOffsetUs = 40, kDelayOffsetMovingUs = 15;
@@ -96,25 +97,28 @@ inline unsigned cost(const Strings& s) {
   const auto on = [&](unsigned id) { return s.parameters[id] > 0 || s.connections(id); };
   const bool bow = s.parameters[ExcitationMode] > 32767;
 
-  // Price two competing peaks. Replacing tails costs more at note start,
-  // while sustained modulation can cost more once all voices are moving.
-  // Only the measured polyphonic string path uses both envelopes.
-  const bool burst = !s.mono && (bow || !s.sample);
-  unsigned running = us(1250, 650), starting = 1820;
-  const auto peaks = [&](unsigned run, unsigned start) { running += run; starting += start; };
-  const auto motion = [&](unsigned run) { peaks(run, 3); };
+  // A polyphonic string is priced from its own measured peaks, December 28:
+  // what each part adds to a string alone, and to one with its Partner. The
+  // total is the peak plus 170 us, so the limit falls where the output begins
+  // to run dry. Mono sounds and recorded exciters keep the earlier prices.
+  const bool string = !s.mono && (bow || !s.sample), pair = s.settings[PhysicalPitch::kPartner] != 0;
+  const auto now = [&](unsigned alone, unsigned paired, unsigned poly, unsigned mono) { return string ? pair ? paired : alone : us(poly, mono); };
   const auto mode = s.parameters[ExcitationMode];
-  unsigned total = s.rack->values[4][0] ? 145 : 0;
+  unsigned total = string ? 1625 : us(1250, 650);
+  if (s.rack->values[4][0]) total += now(85, 140, 145, 145);
   if (bow) {
-    if (mode >= kReed && mode <= kEbow) peaks(us(600,150),360);
-    else peaks(us(350,100),mode==kBrush ? 150 : 350);
+    if (mode == kReed) total += now(305, 505, 600, 150);
+    else if (mode == kJet) total += now(390, 465, 600, 150);
+    else if (mode == kEbow) total += now(330, 530, 600, 150);
+    else if (mode == kBrush) total += now(40, 230, 350, 100);
+    else total += now(25, 340, 350, 100);
   }
   else if (s.sample) total += us(770, 200);
-  else if (s.parameters[ExcitationMode]==kDoubleStrike) total += us(200, 55);
-  else if (s.parameters[ExcitationMode]==kScrape) total += us(60, 20);
-  if (on(Drive)) total += stringDriveModel(s.parameters[DriveCharacter])>=6 ? us(350, 90) : us(150, 40);
-  if (on(Preparation)) total += us(110, 30);
-  if (s.settings[PhysicalPitch::kPartner]) peaks(us(310, 80),300);
+  else if (mode==kDoubleStrike) total += us(200, 55);
+  else if (mode==kScrape) total += us(60, 20);
+  if (on(Drive)) total += stringDriveModel(s.parameters[DriveCharacter])>=6 ? now(180, 200, 350, 90) : now(150, 150, 150, 40);
+  if (on(Preparation)) total += now(70, 200, 110, 30);
+  if (pair) total += now(0, 250, 310, 80);
   bool pairRetune=false;
   for(unsigned row=0;row<PhysicalPitch::kDetailCount;++row){
     if(row<3&&!s.settings[PhysicalPitch::kPartner])continue;
@@ -122,48 +126,49 @@ inline unsigned cost(const Strings& s) {
     for(unsigned i=0;i<PhysicalPitch::kSourceCount;++i)
       count+=s.settings[PhysicalPitch::detailStart(row)+i]!=PhysicalPitch::kNeutral;
     if(row==8){
-      if(count){motion(us(120,40));total+=count*us(3,1);}
+      if(count){total+=now(60,60,120,40)+count*us(3,1);}
       continue;
     }
     if(row>=4){
       if(count){
         total+=3*count;
-        if(row!=4)motion(30);
-        else if(!s.rack->values[4][0])total+=145;
+        if(row!=4)total+=now(10,10,30,30);
+        else if(!s.rack->values[4][0])total+=now(85,140,145,145);
       }
       continue;
     }
     if(row==0&&count)pairRetune=true;
-    if(count){motion(row==0?us(90,25):us(16,5));total+=count*us(3,1);}
-    if(row==3&&(count||s.settings[PhysicalPitch::kSurface]))total+=us(145,40);
+    if(count)total+=(row==0?now(40,40,90,25):now(5,5,16,5))+count*us(3,1);
+    if(row==3&&(count||s.settings[PhysicalPitch::kSurface]))total+=now(30,30,145,40);
   }
-  if (s.settings[PhysicalPitch::kPickup]) total += us(135, 40);
-  if (on(Irregularity)) total += us(60, 20);
-  if (s.parameters[ContactMode]) total += us(70, 25);
+  if (s.settings[PhysicalPitch::kPickup]) total += now(240, 150, 135, 40);
+  if (on(Irregularity)) total += now(20, 20, 60, 20);
+  switch (contactMode(s.parameters[ContactMode])) {  // Bounce and Marbles cost most on a string that is always driven.
+    case 1: total += bow ? now(585, 540, 70, 25) : now(225, 380, 70, 25); break;
+    case 2: total += now(205, 290, 70, 25); break;
+    case 3: total += now(185, 220, 70, 25); break;
+    case 4: total += bow ? now(550, 390, 70, 25) : now(340, 415, 70, 25); break;
+  }
 
   // Each control something moves, and each connection to it; Pitch retunes the string.
-  for (unsigned id = 0; id < kPhysicalParameters; ++id) if (const unsigned n = s.connections(id)) total += us(16, 5) + us(3, 1) * n;
+  for (unsigned id = 0; id < kPhysicalParameters; ++id) if (const unsigned n = s.connections(id)) total += now(5, 5, 16, 5) + now(2, 2, 3, 1) * n;
   unsigned pitch = s.settings[PhysicalPitch::kKeyRoutes+kPhysicalParameters]!=PhysicalPitch::kNeutral;
   for (unsigned i = 0; i < PhysicalPitch::kSourceCount; ++i) pitch += s.settings[PhysicalPitch::pitchRouteWord(i)] != PhysicalPitch::kNeutral;
   unsigned coarse=s.settings[PhysicalPitch::kKeyRoutes+kPhysicalParameters+1]!=PhysicalPitch::kNeutral;
   for(unsigned i=0;i<PhysicalPitch::kSourceCount;++i)coarse+=s.settings[PhysicalPitch::kCoarseRoutes+i]!=PhysicalPitch::kNeutral;
-  if(pitch||coarse)total+=us(200,65)+us(3,1)*(pitch+coarse);
+  if(pitch||coarse)total+=now(40,40,200,65)+now(2,2,3,1)*(pitch+coarse);
   if(pitch&&coarse)total+=us(16,5);  // Two rows share one retune.
   for(unsigned row=0;row<PhysicalPitch::ExtensionCount;++row){
     if(!PhysicalPitch::extensionActive(s.settings,row))continue;
     const unsigned start=PhysicalPitch::extension(row);
     unsigned n=0;
     for(unsigned i=1;i<=PhysicalPitch::kExtSources;++i)n+=s.settings[start+i]!=PhysicalPitch::kNeutral;
-    if(n){motion(row==PhysicalPitch::PairPitch&&!pairRetune?us(90,25):us(16,5));total+=n*us(3,1);}
+    if(n)total+=(row==PhysicalPitch::PairPitch&&!pairRetune?now(40,40,90,25):now(5,5,16,5))+n*us(3,1);
     if(s.settings[start]||n){
-      if(row==PhysicalPitch::PairAM)peaks(us(65,20),50);
-      if(row==PhysicalPitch::PairFeed){
-        // A strike feeds only its pulse. Continuous exciters can inject every sample.
-        const bool pulse=burst && !bow && !s.parameters[ContactMode] && mode==0;
-        peaks(us(pulse?110:180,55),pulse?45:mode==kBrush?90:bow?280:180);
-      }
-      if(row==PhysicalPitch::PairWidth)total+=us(80,25);
-      if(row==PhysicalPitch::Regeneration)peaks(us(135,40),95);
+      if(row==PhysicalPitch::PairAM)total+=now(0,105,65,20);
+      if(row==PhysicalPitch::PairFeed)total+=now(0,mode==kBrush?75:185,180,55);
+      if(row==PhysicalPitch::PairWidth)total+=now(0,80,80,25);
+      if(row==PhysicalPitch::Regeneration)total+=now(65,65,135,40);
     }
   }
   if(s.matrix){
@@ -182,6 +187,6 @@ inline unsigned cost(const Strings& s) {
       if(m[0]&&m[2]&&plays(m[0]-1u))total+=us(m[1]>>4?10:6,3);
     }
   }
-  return total + (burst && starting>running ? starting : running) + cost(*s.rack);
+  return total + cost(*s.rack);
 }
 }

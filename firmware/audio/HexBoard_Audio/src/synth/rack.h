@@ -52,7 +52,7 @@ struct State {
   float lfoPhase = 0, lfo2Phase = 0; Modulators::State lfo, lfo2;
   RackFilter::State filter; VolumeSteps::State volumeSteps;
   SynthReverb::State reverb;
-  RackDelay::State delay; void* delayMemory = nullptr;
+  RackDelay::State delay;
   SynthDelay::Line* chorus[2] = {};
   float* ensembleRing = nullptr; float ensemblePhase[4] = {};
   SynthEnsemble::Ensemble<2> ensemble2; SynthEnsemble::Ensemble<4> ensemble4;
