@@ -426,7 +426,7 @@ int main(){
     home();
   }
 
-  // The Delay's sides: Ping-pong from either side, and two centred knobs.
+  // The Delay's sides, three centred knobs. Ping-pong bounces the repeats, as far as it is turned.
   // Offset makes one side late, Skew makes one side's repeats take longer;
   // both are stored about their middle, so an earlier sound has neither.
   {
@@ -438,8 +438,18 @@ int main(){
     const auto reads=[](const char* name,const char* text){draw();for(unsigned i=0;i<MenuDisplay::kRows;++i)if(!std::strcmp(scene.lines[i],name))return !std::strcmp(scene.values[i],text);return false;};
     const auto shown=[](const char* name){draw();for(unsigned i=0;i<MenuDisplay::kRows;++i)if(!std::strcmp(scene.lines[i],name))return std::string(scene.values[i]);return std::string();};
     for(unsigned i=0;i<7;++i)down();
-    assert(reads("Mode","Stereo"));right();up();assert(side[SynthFx::kDelayMode]==SynthFx::kDelayPingPong&&reads("Mode","Ping-pong L"));
-    up();assert(side[SynthFx::kDelayMode]==SynthFx::kDelayPingPongRight&&reads("Mode","Ping-pong R"));up();assert(side[SynthFx::kDelayMode]==SynthFx::kDelayPingPongRight);
+    // Off in the middle; up starts the bounce on the right, down on the left, and it stops at the middle on the way across.
+    assert(reads("Ping-pong","Off")&&!side[SynthFx::kDelayPingPong]);
+    right();for(unsigned i=0;i<25;++i)up();assert(SynthFx::delayPingPongTurn(side[SynthFx::kDelayPingPong])>.49f&&reads("Ping-pong","R 50%"));
+    // Its ends are the words that meant Ping-pong L and R up to 1.0.10.
+    for(unsigned i=0;i<30;++i)up();assert(side[SynthFx::kDelayPingPong]==SynthFx::kDelayPingPongRight&&reads("Ping-pong","R 100%"));
+    for(unsigned i=0;i<51;++i)down();assert(!side[SynthFx::kDelayPingPong]&&reads("Ping-pong","Off"));
+    down();assert(SynthFx::delayPingPongTurn(side[SynthFx::kDelayPingPong])<0&&reads("Ping-pong","L 2%"));
+    for(unsigned i=0;i<55;++i)down();assert(side[SynthFx::kDelayPingPong]==SynthFx::kDelayPingPongLeft&&reads("Ping-pong","L 100%"));
+    // A sound from before the knob reads at the end it was on, and moves from there.
+    sound.effects.values[SynthFx::kDelayRow2][SynthFx::kDelayPingPong]=2;assert(reads("Ping-pong","R 100%"));
+    down();assert(reads("Ping-pong","R 98%"));
+    sound.effects.values[SynthFx::kDelayRow2][SynthFx::kDelayPingPong]=0;
     // Offset: off in the middle; up delays the right side, down the left, and it stops at the middle on the way across.
     left();down();assert(reads("Offset","Off")&&!side[SynthFx::kDelayOffset]);
     right();up();up();assert(SynthFx::delayTurn(side[SynthFx::kDelayOffset])>0&&shown("Offset").rfind("R ",0)==0);

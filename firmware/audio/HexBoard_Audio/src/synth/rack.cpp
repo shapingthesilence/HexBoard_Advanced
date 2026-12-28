@@ -481,7 +481,7 @@ HB_RACK_HOT void process(Fixed::Sample* samples, unsigned len) {
         run.delayDivision = division; run.delayTempo = tempoBpm10; run.delayKnob = knob; run.delayOffset = offset; run.delaySkew = skew;
         delayTime(division, tempoBpm10, knob, offset, skew, run.delaySeconds);
       }
-      RackDelay::process(s.delay, samples, samples + len, s.delayWet, run.delaySeconds, v[SynthFx::kDelayFeedbackValue], v[SynthFx::kDelayMix], v[SynthFx::kDelayTone], choice[SynthFx::kDelayMode]);
+      RackDelay::process(s.delay, samples, samples + len, s.delayWet, run.delaySeconds, v[SynthFx::kDelayFeedbackValue], v[SynthFx::kDelayMix], v[SynthFx::kDelayTone], SynthFx::delayPingPongTurn(choice[SynthFx::kDelayPingPong]));
     } else {
       s.reverb.process(samples, samples + len, len, v[0], v[1], v[2], v[3], s.fxSmoothed[SynthFx::kShared][SynthFx::kRoomSize]);
     }

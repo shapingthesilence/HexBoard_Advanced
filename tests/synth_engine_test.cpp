@@ -149,11 +149,11 @@ static void rackDelay(){
   }
   {
     // The right side's own time. An impulse on both sides, fully wet.
-    const auto sides=[&](State& s,unsigned blocks,float leftTime,float rightTime,float heard,float feedback,unsigned mode,bool leftOnly=false){
+    const auto sides=[&](State& s,unsigned blocks,float leftTime,float rightTime,float heard,float feedback,float pingPong,bool leftOnly=false){
       Run out;const float seconds[4]={leftTime,rightTime,leftTime,heard};
       for(unsigned b=0;b<blocks;++b){
         Fixed::Sample left[kBlock]={},right[kBlock]={};if(!b){left[0]=one;if(!leftOnly)right[0]=one;}
-        process(s,left,right,scratch.data(),seconds,feedback,1,flat,mode);
+        process(s,left,right,scratch.data(),seconds,feedback,1,flat,pingPong);
         out.left.insert(out.left.end(),left,left+kBlock);out.right.insert(out.right.end(),right,right+kBlock);
       }
       return out;
@@ -191,16 +191,45 @@ static void rackDelay(){
     }
     {
       // Ping-pong R is Ping-pong's mirror: right, then left at twice the time.
-      State s;s.ring=ring.data();const auto out=sides(s,120,.1f,.1f,.1f,.5f,SynthFx::kDelayPingPongRight,true);
+      State s;s.ring=ring.data();const auto out=sides(s,120,.1f,.1f,.1f,.5f,1,true);
       assert(out.right[kEcho]==one/2&&!out.left[kEcho]&&near(out.left[2*kEcho],g/2)&&!out.right[2*kEcho]&&near(out.right[3*kEcho],g*g/2));
-      State t;t.ring=ring.data();const auto mirror=sides(t,120,.1f,.1f,.1f,.5f,SynthFx::kDelayPingPong,true);
+      State t;t.ring=ring.data();const auto mirror=sides(t,120,.1f,.1f,.1f,.5f,-1,true);
       assert(mirror.left==out.right&&mirror.right==out.left);
     }
     {
+      // Part of the way, every repeat swings that far and no further: the
+      // favoured side at full level and the other short of it, changing over
+      // each time. At half, two to one, for as long as they last.
+      const auto turned=[&](float turn){State s;s.ring=ring.data();return sides(s,180,.1f,.1f,.1f,.9f,turn);};
+      const auto level=[&](const std::vector<Fixed::Sample>& side,unsigned repeat){double sum=0;for(unsigned i=0;i<64;++i){const double v=Fixed::to(side[repeat*kEcho+i]);sum+=v*v;}return std::sqrt(sum);};
+      for(float turn:{-.25f,-.5f,-.75f,.5f}){
+        const auto out=turned(turn);const float less=1-std::abs(turn);
+        const auto& first=turn<0?out.left:out.right;const auto& second=turn<0?out.right:out.left;
+        assert(first[kEcho]==one&&std::abs(Fixed::to(second[kEcho])-less)<1e-6f);
+        for(unsigned repeat=1;repeat<=4;++repeat)assert(std::abs(level(repeat%2?second:first,repeat)/level(repeat%2?first:second,repeat)-less)<.001);
+      }
+      // Just off the middle is the middle, to the ear: a centred sound moves out of stereo without a jump.
+      const auto off=turned(0),barely=turned(-.001f);
+      for(unsigned i=0;i<off.left.size();++i)assert(std::abs(Fixed::to(off.left[i]-barely.left[i]))<.002f&&std::abs(Fixed::to(off.right[i]-barely.right[i]))<.002f);
+    }
+    {
+      // Turned while a tone sounds, it moves there over a few blocks rather
+      // than at once, passes the middle without stopping, and lands exactly.
+      State s;s.ring=ring.data();float phase=0;const float step=6.2831853f*220/kRate;float before=0,most=0;
+      const float seconds[4]={.1f,.1f,.1f,.1f};
+      for(unsigned b=0;b<400;++b){
+        Fixed::Sample left[kBlock],right[kBlock];for(unsigned i=0;i<kBlock;++i){left[i]=right[i]=Fixed::from(.5f*std::sin(phase));phase+=step;}
+        process(s,left,right,scratch.data(),seconds,.5f,1,flat,b<100?-1.f:b<200?1.f:b<300?.3f:0.f);
+        if(b)most=std::max(most,std::abs(s.turn-before));before=s.turn;
+        if(b==99)assert(s.turn==-1);if(b==199)assert(s.turn==1);if(b==299)assert(s.turn==.3f);
+      }
+      assert(s.turn==0&&most<.31f);
+    }
+    {
       // In either ping-pong the Offset still delays only what the right is heard to play.
-      State s;s.ring=ring.data();auto out=sides(s,120,.1f,.1f,.11f,.5f,SynthFx::kDelayPingPongRight,true);
+      State s;s.ring=ring.data();auto out=sides(s,120,.1f,.1f,.11f,.5f,1,true);
       assert(out.right[kEcho+kLate]==one/2&&!out.right[kEcho]&&near(out.left[2*kEcho],g/2)&&near(out.right[3*kEcho+kLate],g*g/2));
-      State t;t.ring=ring.data();out=sides(t,120,.1f,.1f,.11f,.5f,SynthFx::kDelayPingPong,true);
+      State t;t.ring=ring.data();out=sides(t,120,.1f,.1f,.11f,.5f,-1,true);
       assert(out.left[kEcho]==one/2&&near(out.right[2*kEcho+kLate],g/2)&&!out.right[2*kEcho]&&near(out.left[3*kEcho],g*g/2));
     }
     {
@@ -220,8 +249,15 @@ static void rackDelay(){
       }
       assert(s.length[3]==s.length[1]&&s.length[2]==s.length[0]&&worst<slope);
     }
-    // The two centred knobs, stored about their middle so that zero is none.
+    // The centred knobs, stored about their middle so that zero is none.
     using namespace SynthFx;
+    // Ping-pong's three earlier words are its middle and its ends; no other turn stores them.
+    assert(delayPingPongTurn(0)==0&&delayPingPongTurn(1)==-1&&delayPingPongTurn(2)==1);
+    for(unsigned k=0;k<65536;++k){
+      const unsigned word=delayPingPongWord(k),back=delayPingPongKnob(word);
+      assert(word<65536&&(back==k||(back==32768&&k>32768&&k<=32770)));
+      assert((word==1)==(k==0)&&(word==2)==(k==65535));
+    }
     const auto knob=[](int turn){return unsigned(uint16_t(32768+turn)^0x8000u);};  // The stored word for a turn of -32768 to 32767.
     const float at300=std::log2(.3f/kDelayShortest)/kDelayOctaves;                   // Time's knob at 300 ms.
     const auto free=[&](float time,unsigned offset,unsigned skew){std::array<float,4> t{};delayTimes(0,1200,time,offset,skew,t.data());return t;};
@@ -254,7 +290,7 @@ static void rackDelay(){
     // Both at once: the right line a note longer, and heard 30 ms later still, but never past the longest.
     {const auto t=synced(6,1200,knob(32767),delaySkewStepWord(5));assert(close(t[1],.375f)&&close(t[3],.405f)&&t[0]==.25f&&t[2]==.25f);}
     {const auto t=free(1,knob(32767),0);assert(t[3]==3);}
-    std::cout<<"Delay: either side can be heard late or repeat longer; Ping-pong R mirrors Ping-pong\n";
+    std::cout<<"Delay: either side can be heard late or repeat longer; Ping-pong swings as far as it is turned, from either side\n";
   }
   // Tempo divisions: a quarter note at 120 BPM is half a second, a dotted
   // eighth at 90 the same, and a bar at 40 BPM halves to fit three seconds.

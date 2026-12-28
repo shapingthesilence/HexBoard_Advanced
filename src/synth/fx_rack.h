@@ -23,6 +23,8 @@ constexpr unsigned kCrusherRow=9,kEqRow2=10,kEqRow3=11,kEqRow4=12,kSpringRow=13,
 constexpr unsigned kEqLowQ=0,kEqHighQ=1,kBypass=2,kSpringDirection=3;
 constexpr unsigned kSpringInput=0,kSpringReturn=1,kSpringWeight=2,kSpringBounce=3;
 constexpr bool bypassed(unsigned mask,unsigned id){return id&&((mask>>(id-1))&1);}
+// 25: the delay's mode word is Ping-pong, a centred knob whose middle and ends
+// are the three modes it held; the layout is 23's.
 // 24: the delay's Ping-pong R, Offset and Right side, in row 15's spare words;
 // the layout is 23's.
 // 23: the delay, as the ninth effect, with two more value rows.
@@ -34,7 +36,7 @@ constexpr bool bypassed(unsigned mask,unsigned id){return id&&((mask>>(id-1))&1)
 // an exponential scale from Q 0.3.
 // 19: decay runs 50 ms to 8 s on an exponential knob, Room size is its own
 // value, and the rack gained EQ, input gain and tilt polarity.
-constexpr unsigned kRoomSchema=24;
+constexpr unsigned kRoomSchema=25;
 // Amount, decay, tone and width. The original rack default maps to the
 // same feedback and damping in the new controls.
 constexpr uint16_t kRoomDefaults[kParameters]={24000,48589,35535,65535};
@@ -99,7 +101,7 @@ inline float crusherBits(float normalized){return 1.f+15.f*normalized;}
 inline float crusherHz(float normalized){return 500.f*std::exp2(6.462707f*normalized);}
 constexpr uint16_t kCrusherDefaults[kParameters]={30583,45254,65535,0};  // 8 bits, 11 kHz, fully wet.
 // Delay. Row 14 holds Time, Feedback, Mix and Tone; row 15 Sync (0 or 1) and
-// the mode. Time is 10 ms to 3 s on an exponential knob; with Sync on, the
+// three centred knobs. Time is 10 ms to 3 s on an exponential knob; with Sync on, the
 // same knob picks a note length instead, its travel shared equally among the
 // thirteen, and the delay takes that length from the tempo. All four of row
 // 14 are modulation targets: a source on Time moves the time, or with Sync on
@@ -108,16 +110,18 @@ constexpr uint16_t kCrusherDefaults[kParameters]={30583,45254,65535,0};  // 8 bi
 // centre leaves the repeats as they are; below it each repeat is darker (a
 // low-pass from 20 kHz down to 500 Hz), above it thinner (a high-pass from
 // 20 Hz up to 2 kHz).
-// Row 15 also holds two centred knobs. Each is stored about its middle (0 is
-// the middle: the knob is the word with its top bit flipped), so earlier
-// sounds have neither. Offset: right of centre the right side is heard late,
+// Each centred knob is stored about its middle (0 is the middle: the knob is
+// the word with its top bit flipped), so earlier sounds have none. Ping-pong:
+// left of centre the repeats bounce between the sides starting on the left,
+// right of centre on the right, and the further it is turned the further they
+// swing; in the middle each side repeats on its own. Offset: right of centre the right side is heard late,
 // left of centre the left, by up to 30 ms; every repeat is that late. Skew:
 // right of centre the right side's repeats take longer than the left's, left
 // of centre the left's take longer; Time is the shorter side's. With Sync off
 // it moves smoothly, up to twice as long (a small turn is an offset that
 // builds with each repeat). With Sync on it steps the longer side through the
 // next three note lengths after Time's.
-constexpr unsigned kDelayTime=0,kDelayFeedbackValue=1,kDelayMix=2,kDelayTone=3,kDelaySync=0,kDelayMode=1,kDelayOffset=2,kDelaySkew=3;
+constexpr unsigned kDelayTime=0,kDelayFeedbackValue=1,kDelayMix=2,kDelayTone=3,kDelaySync=0,kDelayPingPong=1,kDelayOffset=2,kDelaySkew=3;
 constexpr float kDelayShortest=.01f,kDelayLongest=3.f,kDelayOctaves=8.228819f,kDelayFeedback=.97f;
 inline float delaySeconds(float normalized){return kDelayShortest*std::exp2(kDelayOctaves*normalized);}
 inline float delayLowHz(float tone){return tone>=.5f?20000.f:20000.f*std::exp2(-10.643856f*(.5f-tone));}
@@ -127,6 +131,19 @@ constexpr unsigned kDelaySkewSteps=7,kDelaySkewNone=3;
 constexpr unsigned delayKnob(unsigned word){return (word^0x8000u)&0xffffu;}
 // A centred knob's turn: -1 fully left, 0 at the middle, 1 fully right.
 constexpr float delayTurn(unsigned word){const int turn=int(delayKnob(word))-32768;return turn<=-32767?-1.f:float(turn)/32767.f;}
+// Ping-pong was a choice up to firmware 1.0.10: stereo, from the left or from
+// the right, stored as 0, 1 and 2. Those words keep their meanings as the
+// middle and the two ends, so every earlier sound reads as it did and a sound
+// at either end still opens on that firmware. A knob one or two steps right of
+// the middle, whose words they would have been, stores the middle.
+constexpr unsigned kDelayPingPongLeft=1,kDelayPingPongRight=2;
+constexpr unsigned delayPingPongKnob(unsigned word){return word==kDelayPingPongLeft?0:word==kDelayPingPongRight?65535:delayKnob(word);}
+constexpr unsigned delayPingPongWord(unsigned knob){
+  const unsigned word=delayKnob(knob);
+  return !knob?kDelayPingPongLeft:knob==65535?kDelayPingPongRight:word<=kDelayPingPongRight?0:word;
+}
+constexpr float delayPingPongTurn(unsigned word){return delayTurn(delayKnob(delayPingPongKnob(word)));}
+static_assert(delayPingPongTurn(0)==0&&delayPingPongTurn(kDelayPingPongLeft)==-1&&delayPingPongTurn(kDelayPingPongRight)==1&&delayPingPongWord(32769)==0&&delayPingPongWord(32770)==0&&delayPingPongWord(32768)==0,"Ping-pong's stored words");
 // The step (0 to 6; 3 is the same time on both sides) a Skew word picks with
 // Sync on, and the word at the middle of a step's share of the knob.
 constexpr unsigned delaySkewStep(unsigned word){return (delayKnob(word)*kDelaySkewSteps)>>16;}
@@ -136,8 +153,7 @@ static_assert(delaySkewStep(0)==kDelaySkewNone&&delaySkewStepWord(kDelaySkewNone
 // 1/8 triplet, dotted 1/16, 1/8, 1/4 triplet, dotted 1/8, 1/4, 1/2 triplet,
 // dotted 1/4, 1/2 and a whole bar of four. A length longer than the delay
 // can hold at the tempo plays at half its length, and half again if need be.
-// Ping-pong starts on the left; Ping-pong R is its mirror.
-constexpr unsigned kDelayDivisions=13,kDelayModes=3,kDelayPingPong=1,kDelayPingPongRight=2;
+constexpr unsigned kDelayDivisions=13;
 constexpr uint8_t kDelayBeats24[kDelayDivisions]={3,4,6,8,9,12,16,18,24,32,36,48,96};
 // The note length (1 to kDelayDivisions) a Time word picks with Sync on, and
 // the word at the middle of a length's share of the knob.

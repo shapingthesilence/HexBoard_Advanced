@@ -54,6 +54,7 @@ struct State {
   float low[2] = {}, high[2] = {};  // Each line's tone filters.
   float lowCoef = 1, highCoef = 0;
   float tone = -1;
+  float turn = 0;           // Ping-pong now: -1 fully from the left, 0 none, 1 fully from the right.
   // Forgets the lines without touching them: frames older than `valid` read
   // as silence.
   void clear() { valid = 0; low[0] = low[1] = high[0] = high[1] = 0; }
@@ -121,14 +122,15 @@ HB_RACK_DELAY("read") inline void read(const State& s, unsigned line, float* wet
 
 // One line's future: what it is fed plus the filtered output of `from`
 // (its own, or the other line's for ping-pong), written in order. The same
-// pass mixes this channel's output. `input` and `other` are the block's dry
-// channels; with `other` the line is fed their sum, and with neither nothing.
-HB_RACK_DELAY("write") inline void write(State& s, unsigned line, unsigned from, const Sample* input, const Sample* other, const float* fed,
+// pass mixes this channel's output. The line is fed `own` of its channel's dry
+// block, `input`, and `cross` of the `other` channel's.
+HB_RACK_DELAY("write") inline void write(State& s, unsigned line, unsigned from, const Sample* input, const Sample* other, float own, float cross, const float* fed,
                                          Sample* output, const float* wet, float feedback, float mix) {
   float* const begin = s.ring + line * kFrames;
   float low = s.low[from], high = s.high[from];
   const float lowCoef = s.lowCoef, highCoef = s.highCoef;
   constexpr float kUnity = 1 / Fixed::kOne;
+  own *= kUnity; cross *= kUnity;
   unsigned i = 0;
   while (i < kBlock) {
     const unsigned at = (s.write + i) % kFrames, run = std::min(kBlock - i, kFrames - at);
@@ -137,7 +139,7 @@ HB_RACK_DELAY("write") inline void write(State& s, unsigned line, unsigned from,
       const float dry = float(output[i]) * kUnity;
       low += lowCoef * (fed[i] - low);
       high += highCoef * (low - high);
-      const float source = !input ? 0.f : other ? (float(input[i]) + float(other[i])) * (.5f * kUnity) : float(input[i]) * kUnity;
+      const float source = float(input[i]) * own + float(other[i]) * cross;
       to[n] = std::clamp(source + feedback * (low - high), -kCeiling, kCeiling);
       output[i] = Sample((dry + mix * (wet[i] - dry)) * Fixed::kOne);
     }
@@ -147,11 +149,14 @@ HB_RACK_DELAY("write") inline void write(State& s, unsigned line, unsigned from,
 
 // One block in place. `scratch` holds two blocks. `seconds` are the delays
 // asked for: the left and right lines', then each side as heard (its line's,
-// or later). Feedback and mix run 0 to 1. `mode` is SynthFx's: stereo,
-// ping-pong from the left, or from the right.
-HB_RACK_DELAY_BLOCK inline void process(State& s, Sample* left, Sample* right, float* scratch, const float seconds[4], float feedback, float mix, float tone, unsigned mode) {
+// or later). Feedback and mix run 0 to 1. `pingPong` runs from -1, fully
+// from the left, through 0, stereo, to 1, fully from the right.
+HB_RACK_DELAY_BLOCK inline void process(State& s, Sample* left, Sample* right, float* scratch, const float seconds[4], float feedback, float mix, float tone, float pingPong) {
   if (!s.ring) return;
   if (tone != s.tone) resolveTone(s, tone);
+  // Ping-pong follows its knob as the rack smooths the others, and lands on it.
+  const float toGo = pingPong - s.turn;
+  s.turn = !s.valid || (toGo > -.002f && toGo < .002f) ? pingPong : s.turn + .15f * toGo;
   // Empty lines take a new length at once; sounding ones glide to it, a
   // sixteenth of the way each block (about 50 ms to close most of a small
   // change) and no faster than tape at one and a half times or half speed.
@@ -182,12 +187,18 @@ HB_RACK_DELAY_BLOCK inline void process(State& s, Sample* left, Sample* right, f
   Sample* const side[2] = {left, right};
   const float blends[2] = {late[0] ? 0.f : blend, late[1] ? 0.f : blend};
   // In stereo each line takes its own side's input and its own return. In
-  // ping-pong the first line (left, or right for Ping-pong R) takes both
-  // inputs and what the other returns, and the other takes only its output.
-  const bool bounce = mode != 0;
-  const unsigned first = mode == SynthFx::kDelayPingPongRight, second = first ^ 1u, fed = bounce ? second : first;
-  write(s, first, fed, side[first], bounce ? side[second] : nullptr, wet[fed], side[first], wet[first], gain, blends[first]);
-  write(s, second, bounce ? first : second, bounce ? nullptr : side[second], nullptr, wet[bounce ? first : second], side[second], wet[second], gain, blends[second]);
+  // ping-pong each takes what the other returns, so the repeats change sides,
+  // and what feeds the two sets how far they swing: turned fully, the first
+  // line (left, or right for a turn to the right) takes both inputs and the
+  // second none; part of the way, the second keeps that much less of its own.
+  // Sharing out the returns instead would not do: at half they would be equal,
+  // and every repeat after the first would sit in the middle.
+  const unsigned bounce = s.turn != 0, first = s.turn > 0, second = first ^ 1u;
+  const float width = s.turn < 0 ? -s.turn : s.turn, keep = 1 - width;
+  // The first line's pass replaces its side's samples, so the second is only
+  // ever fed its own.
+  write(s, first, first ^ bounce, side[first], side[second], keep + .5f * width, .5f * width, wet[first ^ bounce], side[first], wet[first], gain, blends[first]);
+  write(s, second, second ^ bounce, side[second], side[second], keep, 0, wet[second ^ bounce], side[second], wet[second], gain, blends[second]);
   for (unsigned k = 0; k < 2; ++k) if (late[k]) {
     read(s, k, wet[0], s.length[2 + k], step[2 + k]);
     constexpr float kUnity = 1 / Fixed::kOne;
@@ -205,6 +216,6 @@ HB_RACK_DELAY_BLOCK inline void process(State& s, Sample* left, Sample* right, f
 // Both sides at one time, as before the right side had its own.
 inline void process(State& s, Sample* left, Sample* right, float* scratch, float seconds, float feedback, float mix, float tone, bool pingPong) {
   const float all[4] = {seconds, seconds, seconds, seconds};
-  process(s, left, right, scratch, all, feedback, mix, tone, pingPong ? SynthFx::kDelayPingPong : 0u);
+  process(s, left, right, scratch, all, feedback, mix, tone, pingPong ? -1.f : 0.f);
 }
 }

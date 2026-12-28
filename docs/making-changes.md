@@ -76,7 +76,7 @@ EmberTape has its own chain in `sampler_effects.h` and shares the reverb.
 - The Delay is `rack_delay.h`. Its two three-second lines live in the audio
   processor's external RAM, which is a serial bus: read and write it in whole
   runs, one line at a time, as that file does.
-- The rack's code runs from RAM, and its image has under a hundred bytes to
+- The rack's code runs from RAM, and its image has under two hundred bytes to
   spare before every engine loses a 4 KiB page of heap: `make check-bundle`
   prints `rack_bytes` and `heap_pages`. `RackDelay::process` is built for size
   for that reason. Built that way, library helpers such as `std::clamp` and

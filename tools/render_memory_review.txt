@@ -207,7 +207,7 @@ SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::distortio
 SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::resolveEq(float const*)
 # The delay's time: its tempo divisions are a flash table, read when the division, the tempo or Time has moved.
 SynthRack::process(long*, unsigned int) -> code (anonymous namespace)::delayTime(unsigned int, unsigned int, float, unsigned int, unsigned int, float*)
-RackDelay::process(RackDelay::State&, long*, long*, float*, float const*, float, float, float, unsigned int) -> code RackDelay::resolveTone(RackDelay::State&, float)
+RackDelay::process(RackDelay::State&, long*, long*, float*, float const*, float, float, float, float) -> code RackDelay::resolveTone(RackDelay::State&, float)
 (anonymous namespace)::delayTime(unsigned int, unsigned int, float, unsigned int, unsigned int, float*) -> data SynthFx::kDelayBeats24
 # December 5, round three: the EQ's shelf corners became settings, so their
 # one-pole coefficients are worked out with the bells when a setting moves.

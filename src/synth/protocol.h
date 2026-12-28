@@ -300,8 +300,8 @@ constexpr uint32_t fxOrderBits(unsigned a=0,unsigned b=0,unsigned c=0,unsigned d
 inline bool validFxOrder(uint32_t bits) { unsigned seen=0;bool ended=false;for(unsigned i=0;i<kFxCount;++i){unsigned id=(bits>>(SynthFx::kOrderBits*i))&15;if(id>SynthFx::kEffects || (id && (ended || (seen&(1<<id)))))return false;if(!id)ended=true;seen|=1<<id;}return true; }
 // Discrete values: distortion character, step pattern, filter mode, ensemble
 // voices (0: two, 1: four), the two tilt polarities, the bypass bits, Mod
-// Spring's input and direction, and the delay's Sync switch and mode.
-inline bool validFxValues(const FxRack& f) { return f.values[SynthFx::kEqRow4][SynthFx::kBypass]<(1u<<SynthFx::kEffects)&&f.values[SynthFx::kEqRow4][SynthFx::kSpringDirection]<ModSpring::DirectionCount&&f.values[SynthFx::kSpringRow][SynthFx::kSpringInput]<ModSpring::InputCount&&f.values[0][2]<=4&&f.values[2][3]<=127&&f.values[5][3]<=2&&f.values[6][2]<=1&&f.values[SynthFx::kShared][SynthFx::kTiltX]<=SynthFx::kTiltNegative&&f.values[SynthFx::kShared][SynthFx::kTiltY]<=SynthFx::kTiltNegative&&f.values[SynthFx::kDelayRow2][SynthFx::kDelaySync]<=1&&f.values[SynthFx::kDelayRow2][SynthFx::kDelayMode]<SynthFx::kDelayModes; }
+// Spring's input and direction, and the delay's Sync switch.
+inline bool validFxValues(const FxRack& f) { return f.values[SynthFx::kEqRow4][SynthFx::kBypass]<(1u<<SynthFx::kEffects)&&f.values[SynthFx::kEqRow4][SynthFx::kSpringDirection]<ModSpring::DirectionCount&&f.values[SynthFx::kSpringRow][SynthFx::kSpringInput]<ModSpring::InputCount&&f.values[0][2]<=4&&f.values[2][3]<=127&&f.values[5][3]<=2&&f.values[6][2]<=1&&f.values[SynthFx::kShared][SynthFx::kTiltX]<=SynthFx::kTiltNegative&&f.values[SynthFx::kShared][SynthFx::kTiltY]<=SynthFx::kTiltNegative&&f.values[SynthFx::kDelayRow2][SynthFx::kDelaySync]<=1; }
 struct Event {
   uint32_t generation = 0, timestamp_us = 0;
   int32_t value = 0;
