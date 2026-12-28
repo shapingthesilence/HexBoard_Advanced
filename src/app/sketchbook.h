@@ -76,7 +76,7 @@ bool commitWords();
 bool writable();                   // A write the player asks for can run now, keys held or not.
 uint32_t freeKiB();
 
-// Performance screen: the listening tape, and a count that rises with every key pressed.
+// Performance screen: the tape of the last 20 s, and a count that rises with every key pressed.
 void tape(uint32_t now,SketchbookCore::Tape& out);
 uint32_t heard();
 

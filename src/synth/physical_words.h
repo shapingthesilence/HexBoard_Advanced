@@ -24,6 +24,14 @@ struct Sound {
     for(unsigned i=0;i<MusicalSpi::kModSettings;++i)settings[i]=MusicalSpi::defaultModSetting(i);
   }
 };
+// One plucked string with nothing added, the values of Sync's Init Patch: what
+// a new sound and Start fresh begin from. s is as it was constructed.
+inline void makePlain(Sound& s){
+  static const struct { uint8_t id; uint16_t value; } plain[]={{0,56000},{1,9000},{2,30000},{3,24000},{4,24000},{5,9000},{6,5000},{7,16384},{8,0},{12,0},{14,20000},{15,26000},{16,32768},
+    {21,MusicalSpi::kPluck},{26,0},{28,0},{29,0},{30,20000},{31,0}};
+  for(const auto& word:plain)s.parameters[word.id]=word.value;
+  for(int32_t& depth:s.routes)depth=0;
+}
 inline uint32_t word(const Sound& s,unsigned id){
   if(id<kSettings)return s.parameters[id];
   if(id<kRoutes)return s.settings[id-kSettings];
@@ -86,7 +94,7 @@ constexpr unsigned cellSource(unsigned c){
          (c>=PhysicalMatrix::kCoarse?c-PhysicalMatrix::kCoarse:c)%PhysicalMatrix::kColumns;
 }
 static_assert(cell(Contour,0)==PhysicalMatrix::kContour&&cell(BodyMix,0)==PhysicalMatrix::kBody&&cell(PartnerTune,0)==PhysicalMatrix::kDetail&&
-              cell(TargetCount-1,kKey)+1==PhysicalMatrix::kCells&&cellTarget(cell(PairFeed,7))==PairFeed&&cellSource(cell(PairFeed,7))==7&&
+              cell(TargetCount-1,kKey)+1==PhysicalMatrix::kMoreRack&&cellTarget(cell(PairFeed,7))==PairFeed&&cellSource(cell(PairFeed,7))==7&&
               cellTarget(cell(Coarse,kKey))==Coarse&&cellSource(cell(Surface,11))==11&&cellTarget(cell(Surface,11))==Surface,"Cells follow the matrix");
 
 // Where a connection is kept. A depth word holds its own range

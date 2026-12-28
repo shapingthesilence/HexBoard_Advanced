@@ -398,7 +398,9 @@ int main() {
   inject(syncFrame(0x34, {17, 3, 0, 127, 127, 127}));
   SynthOutput::modelState(model, routes); assert(model[0] == 128);
   std::vector<uint8_t> preset(2 + MusicalSpi::kPhysicalParameters * 12, 0); preset[0] = 17; preset[1] = 7; preset.push_back(0);
-  for (unsigned i = 0; i < MusicalSpi::kPhysicalParameters; ++i) encode(preset.data() + 2 + 3 * i, originalDecay, 3);
+  // Restore decay without switching on every processor before the rack tests.
+  model[0] = originalDecay;
+  for (unsigned i = 0; i < MusicalSpi::kPhysicalParameters; ++i) encode(preset.data() + 2 + 3 * i, model[i], 3);
   for (unsigned i = 0; i < MusicalSpi::kPhysicalParameters * 3; ++i) encode(preset.data() + 2 + MusicalSpi::kPhysicalParameters * 3 + 3 * i, 65536, 3);
   inject(syncFrame(0x34, preset));
   SynthOutput::modelState(model, routes); assert(model[0] == originalDecay && routes[1] == 0);
@@ -408,34 +410,53 @@ int main() {
   // FX preview is atomic and singleton order is validated before RAM changes.
   const auto synthReply=[](std::vector<uint8_t> p){MidiUSB.packets.clear();inject(syncFrame(0x34,p));for(unsigned i=0;i<16;++i)MidiTransport::service();return lastSysex();};
   auto originalFx=SynthOutput::fxState();
-  // Eight order bytes, 56 values, 16 steps and 140 routes as 3-byte words.
-  constexpr unsigned kRouteCount=SynthFx::kTargets*SynthFx::kSources;static_assert(kRouteCount==140);
-  constexpr unsigned kValuesAt=10,kStepsAt=kValuesAt+56*3,kRoutesAt=kStepsAt+16*3,kRackBytes=kRoutesAt+kRouteCount*3;
+  // Eight order bytes; 64 values and 16 steps, sixteen bits each, packed into
+  // seven-bit bytes (the first word's high bits first); 168 routes as 3-byte words.
+  constexpr unsigned kRouteCount=SynthFx::kTargets*SynthFx::kSources;static_assert(kRouteCount==168);
+  constexpr unsigned kValueCount=MusicalSpi::kFxRows*MusicalSpi::kFxParameters;static_assert(kValueCount==64);
+  constexpr unsigned kWordCount=kValueCount+16,kWordsAt=10,kRoutesAt=kWordsAt+(16*kWordCount+6)/7,kRackBytes=kRoutesAt+kRouteCount*3;
+  static_assert(kRoutesAt-kWordsAt==183);
+  // With its nine-byte frame and the schema tag, a write is 707 bytes: inside the 750 the board receives whole.
+  static_assert(kRackBytes+1+9==707);
   std::vector<uint8_t> rack(kRackBytes,0);rack[0]=17;rack[1]=11;rack[2]=4;rack[3]=2;rack[4]=1;
-  for(unsigned i=0;i<56;++i)encode(rack.data()+kValuesAt+i*3,originalFx.values[i/4][i%4],3);
-  for(unsigned i=0;i<16;++i)encode(rack.data()+kStepsAt+i*3,originalFx.steps[i],3);
+  uint16_t rackWords[kWordCount];
+  const auto packRack=[&]{uint32_t held=0;unsigned bits=0;uint8_t* out=rack.data()+kWordsAt;
+    for(const uint16_t word:rackWords){held=(held<<16)|word;bits+=16;while(bits>=7){bits-=7;*out++=uint8_t((held>>bits)&127);}held&=(1u<<bits)-1;}
+    if(bits)*out++=uint8_t((held<<(7-bits))&127);assert(out==rack.data()+kRoutesAt);};
+  // Sets one rack value (row * 4 + column) or, past the values, one volume step.
+  const auto value=[&](unsigned index,unsigned v){rackWords[index]=uint16_t(v);packRack();};
+  for(unsigned i=0;i<kValueCount;++i)rackWords[i]=originalFx.values[i/4][i%4];
+  for(unsigned i=0;i<16;++i)rackWords[kValueCount+i]=originalFx.steps[i];
+  packRack();
   for(unsigned i=0;i<kRouteCount;++i)encode(rack.data()+kRoutesAt+i*3,65536,3);
   inject(syncFrame(0x34,rack));assert(MusicalSpi::fxOrder(SynthOutput::fxState())==MusicalSpi::fxOrder(originalFx));
   rack.push_back(SynthFx::kRoomSchema);
-  encode(rack.data()+kValuesAt+7*3,32768,3); // Reverb width.
+  value(7,32768); // Reverb width.
   inject(syncFrame(0x34,rack));assert(MusicalSpi::fxOrder(SynthOutput::fxState())==MusicalSpi::fxOrderBits(4,2,1));
   assert(SynthOutput::fxState().values[1][3]==32768);
   rack[3]=4;inject(syncFrame(0x34,rack));assert(MusicalSpi::fxOrder(SynthOutput::fxState())==MusicalSpi::fxOrderBits(4,2,1));
-  rack[3]=2;encode(rack.data()+kValuesAt,65536,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[0][0]==originalFx.values[0][0]);
-  // EQ and the bitcrusher are the seventh and eighth effects; a ninth id and a
-  // tilt polarity outside its four choices are refused.
-  encode(rack.data()+kValuesAt,originalFx.values[0][0],3);rack[5]=SynthFx::kEq;rack[6]=SynthFx::kCrusher;inject(syncFrame(0x34,rack));
+  // A packed run whose spare last bit is set is refused whole.
+  rack[3]=2;value(0,originalFx.values[0][0]^1u);rack[kRoutesAt-1]|=1;inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[0][0]==originalFx.values[0][0]);
+  // EQ and the bitcrusher are the seventh and eighth effects and the delay the
+  // ninth; a tenth id, a Sync that is neither off nor on and a tilt polarity
+  // outside its four choices are refused.
+  value(0,originalFx.values[0][0]);rack[5]=SynthFx::kEq;rack[6]=SynthFx::kCrusher;inject(syncFrame(0x34,rack));
   assert(MusicalSpi::fxOrder(SynthOutput::fxState())==MusicalSpi::fxOrderBits(4,2,1,SynthFx::kEq,SynthFx::kCrusher));
-  rack[6]=9;inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().order[4]==SynthFx::kCrusher);
-  rack[6]=0;encode(rack.data()+kValuesAt+(SynthFx::kShared*4+SynthFx::kTiltX)*3,4,3);rack[5]=0;inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().order[3]==SynthFx::kEq);
-  encode(rack.data()+kValuesAt+(SynthFx::kShared*4+SynthFx::kTiltX)*3,SynthFx::kTiltEitherWay,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kShared][SynthFx::kTiltX]==SynthFx::kTiltEitherWay&&SynthOutput::fxState().order[3]==0);
+  rack[6]=SynthFx::kEffects+1;inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().order[4]==SynthFx::kCrusher);
+  rack[6]=SynthFx::kDelay;inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().order[4]==SynthFx::kDelay);
+  {const unsigned sync=SynthFx::kDelayRow2*4+SynthFx::kDelaySync;
+   value(sync,1);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kDelayRow2][SynthFx::kDelaySync]==1);
+   value(sync,2);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kDelayRow2][SynthFx::kDelaySync]==1);
+   value(sync,0);inject(syncFrame(0x34,rack));assert(!SynthOutput::fxState().values[SynthFx::kDelayRow2][SynthFx::kDelaySync]);}
+  rack[6]=0;value(SynthFx::kShared*4+SynthFx::kTiltX,4);rack[5]=0;inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().order[3]==SynthFx::kEq);
+  value(SynthFx::kShared*4+SynthFx::kTiltX,SynthFx::kTiltEitherWay);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kShared][SynthFx::kTiltX]==SynthFx::kTiltEitherWay&&SynthOutput::fxState().order[3]==0);
   // Input gain takes a route (the seventeenth target), and the output gain is a plain value.
-  encode(rack.data()+kRoutesAt+(16*SynthFx::kSources+3)*3,65536+20000,3);encode(rack.data()+kValuesAt+(SynthFx::kOutputRow*4+SynthFx::kOutputGain)*3,30000,3);inject(syncFrame(0x34,rack));
+  encode(rack.data()+kRoutesAt+(16*SynthFx::kSources+3)*3,65536+20000,3);value(SynthFx::kOutputRow*4+SynthFx::kOutputGain,30000);inject(syncFrame(0x34,rack));
   assert(SynthOutput::fxState().routes[SynthFx::target(SynthFx::kShared*4+SynthFx::kInputGain)][3]==20000&&SynthOutput::fxState().values[SynthFx::kOutputRow][SynthFx::kOutputGain]==30000);
   // Mod Spring is the sixth source; bypass is one bit per effect, and a ninth
   // bit, a fourth spring input and a fourth direction are refused.
-  const unsigned kBypassAt=kValuesAt+(SynthFx::kEqRow4*4+SynthFx::kBypass)*3,kInputAt=kValuesAt+(SynthFx::kSpringRow*4+SynthFx::kSpringInput)*3,kDirectionAt=kValuesAt+(SynthFx::kEqRow4*4+SynthFx::kSpringDirection)*3;
-  encode(rack.data()+kRoutesAt+(11*SynthFx::kSources+SynthFx::kSpringSource)*3,65536-12345,3);encode(rack.data()+kBypassAt,0x8a,3);encode(rack.data()+kInputAt,ModSpring::Shake,3);encode(rack.data()+kDirectionAt,ModSpring::Negative,3);inject(syncFrame(0x34,rack));
+  const unsigned kBypassAt=SynthFx::kEqRow4*4+SynthFx::kBypass,kInputAt=SynthFx::kSpringRow*4+SynthFx::kSpringInput,kDirectionAt=SynthFx::kEqRow4*4+SynthFx::kSpringDirection;
+  encode(rack.data()+kRoutesAt+(11*SynthFx::kSources+SynthFx::kSpringSource)*3,65536-12345,3);value(kBypassAt,0x8a);value(kInputAt,ModSpring::Shake);value(kDirectionAt,ModSpring::Negative);inject(syncFrame(0x34,rack));
   assert(SynthOutput::fxState().routes[11][SynthFx::kSpringSource]==-12345&&SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a&&SynthOutput::springInput()==ModSpring::Shake);
   // LFO 2 is the seventh source.
   encode(rack.data()+kRoutesAt+(11*SynthFx::kSources+SynthFx::kLfo2Source)*3,65536+2222,3);
@@ -447,9 +468,9 @@ int main() {
   assert(written[5]==0x37&&written[8]==SynthFx::kRoomSchema);
   assert(std::equal(rack.begin()+2,rack.end()-1,written.begin()+9));
   assert(SynthOutput::fxState().routes[11][SynthFx::kLfo2Source]==2222);
-  encode(rack.data()+kBypassAt,0x100,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
-  encode(rack.data()+kBypassAt,0,3);encode(rack.data()+kInputAt,3,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
-  encode(rack.data()+kInputAt,0,3);encode(rack.data()+kDirectionAt,3,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
+  value(kBypassAt,1u<<SynthFx::kEffects);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
+  value(kBypassAt,0);value(kInputAt,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
+  value(kInputAt,0);value(kDirectionAt,3);inject(syncFrame(0x34,rack));assert(SynthOutput::fxState().values[SynthFx::kEqRow4][SynthFx::kBypass]==0x8a);
   assert(SynthOutput::applyFx(originalFx));
   // Exercise complete USB framing, including the FX room revision.
   for(unsigned operation : {0u,8u,10u,12u,16u,20u,52u,56u}) {
@@ -458,7 +479,7 @@ int main() {
     while(MidiTransport::available()<MidiTransport::kCapacity)MidiTransport::service();
     std::vector<uint8_t> reply;
     for(auto packet:MidiUSB.packets){unsigned n=(packet.header&15)==4?3:(packet.header&15)-4;uint8_t bytes[]={packet.byte1,packet.byte2,packet.byte3};reply.insert(reply.end(),bytes,bytes+n);}
-    const unsigned payloadBytes=operation==52?25:operation==56?5:operation==0?403:operation==8?18:operation==10?645:operation==16?1+3*(MusicalSpi::kModSettings+MusicalSpi::kModRoutes):operation==20?27:210;
+    const unsigned payloadBytes=operation==52?25:operation==56?5:operation==0?403:operation==8?18:operation==10?696:operation==16?1+3*(MusicalSpi::kModSettings+MusicalSpi::kModRoutes):operation==20?27:210;
     assert(reply.size()==payloadBytes+9 && reply[8]==(operation==10?SynthFx::kRoomSchema:17) && reply.back()==0xf7);
   }
   // Envelope/LFO settings use their own bounded reply and preserve signed depths.

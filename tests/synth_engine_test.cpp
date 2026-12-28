@@ -67,7 +67,102 @@ double phaseFrequency(const std::vector<double>& samples, double nominal) {
   return nominal + phase / (2 * M_PI * (starts[1] - starts[0]) / SynthEngine::kSampleRate);
 }
 
+// The rack's delay on its own: where its repeats land, how loud they come
+// back, and what a change of time or a clear does to them.
+static void rackDelay(){
+  using namespace RackDelay;
+  std::vector<float> ring(2*kFrames,.5f),scratch(2*kBlock);  // Stale memory, as external RAM holds at start.
+  const auto one=Fixed::from(1);
+  // Runs `blocks` with an impulse on the left at frame 0, then returns both channels.
+  struct Run{std::vector<Fixed::Sample> left,right;};
+  const auto run=[&](State& s,unsigned blocks,float seconds,float feedback,float mix,float tone,bool pingPong,bool impulse=true){
+    Run out;
+    for(unsigned b=0;b<blocks;++b){
+      Fixed::Sample left[kBlock]={},right[kBlock]={};if(!b&&impulse)left[0]=one;
+      process(s,left,right,scratch.data(),seconds,feedback,mix,tone,pingPong);
+      out.left.insert(out.left.end(),left,left+kBlock);out.right.insert(out.right.end(),right,right+kBlock);
+    }
+    return out;
+  };
+  const float flat=.5f,g=SynthFx::kDelayFeedback*.5f;
+  constexpr unsigned kEcho=4410;  // 100 ms.
+  {
+    // Fully wet, the impulse comes back a delay later on its own side, then
+    // again at Feedback's level; nothing arrives early and nothing stale plays.
+    State s;s.ring=ring.data();const auto out=run(s,110,.1f,.5f,1,flat,false);
+    for(unsigned i=0;i<kEcho;++i)assert(!out.left[i]&&!out.right[i]);
+    assert(out.left[kEcho]==one);
+    // Flat is a 20 kHz low-pass and a 20 Hz high-pass in the loop: the second
+    // repeat is the first through both, most of it still in one frame.
+    const float second=Fixed::to(out.left[2*kEcho]);assert(second>.85f*g&&second<g);
+    // The first repeat is the impulse alone. The second carries no level of
+    // its own (the high-pass): fed back for ever, the lines cannot drift.
+    double first=0,later=0;for(unsigned i=kEcho;i<2*kEcho;++i)first+=std::abs(Fixed::to(out.left[i]));for(unsigned i=2*kEcho;i<3*kEcho;++i)later+=Fixed::to(out.left[i]);
+    assert(first==1&&std::abs(later)<.01*g);
+    for(auto v:out.right)assert(!v);
+    std::cout<<"Delay: an impulse returns after "<<kEcho<<" frames at 1, then at "<<second<<" (Feedback "<<g<<")\n";
+  }
+  {
+    // Ping-pong: left, then right at twice the time, each bounce at Feedback's level.
+    State s;s.ring=ring.data();const auto out=run(s,120,.1f,.5f,1,flat,true);
+    assert(out.left[kEcho]==one/2&&!out.right[kEcho]);
+    const float right=Fixed::to(out.right[2*kEcho]),leftAgain=Fixed::to(out.left[3*kEcho]);
+    assert(!out.left[2*kEcho]&&right>.85f*g/2&&right<g/2&&leftAgain>.7f*g*g/2&&leftAgain<g*g/2);
+  }
+  {
+    // Mix is a crossfade: at half, half the dry and half the repeat.
+    State s;s.ring=ring.data();const auto out=run(s,40,.1f,0,.5f,flat,false);
+    assert(out.left[0]==one/2&&out.left[kEcho]==one/2);
+  }
+  {
+    // Tone below its centre darkens each repeat; above it, thins it.
+    const auto peak=[&](float tone){State s;s.ring=ring.data();const auto out=run(s,40,.1f,0,1,tone,false);return Fixed::to(out.left[kEcho]);};
+    assert(peak(0)==1&&peak(1)==1);  // The first repeat is the input itself; the filters shape what is fed back.
+    const auto second=[&](float tone){State s;s.ring=ring.data();const auto out=run(s,80,.1f,1,1,tone,false);return Fixed::to(out.left[2*kEcho]);};
+    assert(second(0)<.1f&&second(1)>.5f&&second(1)<second(flat));
+  }
+  {
+    // The longest and shortest times, and a time outside both.
+    State s;s.ring=ring.data();auto out=run(s,1040,SynthFx::kDelayLongest,0,1,flat,false);assert(out.left[kLongest]==one);
+    State t;t.ring=ring.data();out=run(t,8,0,0,1,flat,false);assert(out.left[kShortest]==one);
+    State u;u.ring=ring.data();out=run(u,1040,10,0,1,flat,false);assert(out.left[kLongest]==one);
+  }
+  {
+    // A clear forgets what the lines hold without touching them.
+    State s;s.ring=ring.data();run(s,10,.1f,.9f,1,flat,false);s.clear();
+    const auto out=run(s,60,.1f,.9f,1,flat,false,false);for(auto v:out.left)assert(!v);
+  }
+  {
+    // A change of time while sounding glides: a steady tone stays continuous
+    // (no step larger than the tone's own) and settles at the new length.
+    State s;s.ring=ring.data();float phase=0;Fixed::Sample last=0;double worst=0;
+    const float step=6.2831853f*220/kRate;const double slope=std::sin(step)*1.6;  // One and a half times the speed, and a little.
+    for(unsigned b=0;b<1200;++b){
+      Fixed::Sample left[kBlock],right[kBlock];for(unsigned i=0;i<kBlock;++i){left[i]=right[i]=Fixed::from(std::sin(phase));phase+=step;}
+      process(s,left,right,scratch.data(),b<300?.25f:b<600?.05f:.4f,0,1,flat,false);
+      if(b>90)for(unsigned i=0;i<kBlock;++i){worst=std::max(worst,std::abs(double(Fixed::to(left[i]-last))));last=left[i];}else last=left[kBlock-1];
+      if(b==299)assert(s.length==int32_t(.25f*kRate+.5f)*kUnit);
+      if(b==599)assert(s.length==int32_t(.05f*kRate+.5f)*kUnit);
+    }
+    assert(s.length==int32_t(.4f*kRate+.5f)*kUnit&&worst<slope);
+    std::cout<<"Delay: time changes glide; largest step "<<worst<<" against "<<slope<<" allowed\n";
+  }
+  // Tempo divisions: a quarter note at 120 BPM is half a second, a dotted
+  // eighth at 90 the same, and a bar at 40 BPM halves to fit three seconds.
+  assert(SynthFx::delaySyncSeconds(9,1200)==.5f&&SynthFx::delaySyncSeconds(8,900)==.5f&&SynthFx::delaySyncSeconds(13,400)==3.f&&SynthFx::delaySyncSeconds(13,2400)==1.f);
+  assert(std::abs(SynthFx::delaySeconds(0)-SynthFx::kDelayShortest)<1e-6f&&std::abs(SynthFx::delaySeconds(1)-SynthFx::kDelayLongest)<1e-4f);
+  assert(std::abs(SynthFx::delaySeconds(SynthFx::kDelayDefaults[0]/65535.f)-.3f)<1e-4f);
+  // With Sync on, Time's travel is shared equally among the thirteen note
+  // lengths: each length's middle word picks it, as do its two ends.
+  for(unsigned d=1;d<=SynthFx::kDelayDivisions;++d){
+    const unsigned low=((d-1)*65536+SynthFx::kDelayDivisions-1)/SynthFx::kDelayDivisions,high=std::min(65535u,(d*65536-1)/SynthFx::kDelayDivisions);
+    assert(SynthFx::delayDivision(SynthFx::delayDivisionWord(d))==d&&SynthFx::delayDivision(low)==d&&SynthFx::delayDivision(high)==d);
+  }
+  // The default Time, 300 ms, is a dotted eighth with Sync on.
+  assert(SynthFx::delayDivision(SynthFx::kDelayDefaults[0])==8);
+}
 int main() {
+  rackDelay();
   // Every binary32 significand. Other normal-range cubic numerators
   // differ only by a power of two, which leaves rounding unchanged.
   for(unsigned i=0;i<(1u<<23);++i){
@@ -1748,6 +1843,9 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     w[1]=1024+PhysicalMatrix::kKey+id;
     w[57]=1+PhysicalMatrix::kKey+id;w[58]=Modulation::kPhysicalKey;w[59]=32767;
     w[54]=1+PhysicalMatrix::kRack;w[55]=3;w[56]=32767;
+    // And one on a rack connection added since (X tilt to the delay's Time),
+    // whose cell follows every released one.
+    w[60]=1+PhysicalMatrix::rackCellAt(20*SynthFx::kSources);w[61]=3;w[62]=32767;
     assert(patch.valid());
     MusicalSpi::Event e;e.kind=MusicalSpi::PresetBegin;event(e);
     for(unsigned i=0;i<PhysicalMatrix::kWords;i+=4){
@@ -1763,6 +1861,7 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     assert(std::abs(read()-(.25f*.375f*.75f+.25f*.5f))<.00001f);
     float scale[SynthFx::kTargets][SynthFx::kSources];in.value[Modulation::TiltX]=.625f;
     assert(PhysicalModulation::rackScale(scale,in)&&scale[0][0]==.625f&&scale[1][0]==1);
+    assert(SynthFx::kTargetIds[20]==SynthFx::kDelayRow*4+SynthFx::kDelayTime&&scale[20][0]==.625f&&scale[20][1]==1&&scale[21][0]==1);
     stop();
   }
   // The real voice path receives source settings and both routes, including
@@ -1903,6 +2002,18 @@ take();assert(maxStep(mark)<1.5f*before);  // The limiter's block delay included
     // negative depth closes it, and a positive one opens it past unity.
     {const int inputTarget=SynthFx::target(kInput);assert(inputTarget==16);
      assert(energy(0,-1,0,inputTarget,-65536)<dry*1e-3&&energy(0,-1,0,inputTarget,20000)>dry*1.5);}
+    // The delay's four knobs are targets, the last in the rack. Expression at
+    // full with a full negative depth closes its Mix, leaving the dry sound.
+    // With Sync on, a source on Time picks another note length: the repeat
+    // lands elsewhere.
+    {constexpr int kTime=SynthFx::kDelayRow*4+SynthFx::kDelayTime,kMix=SynthFx::kDelayRow*4+SynthFx::kDelayMix,kSync=SynthFx::kDelayRow2*4+SynthFx::kDelaySync;
+     for(int i=0;i<4;++i)assert(SynthFx::target(kTime+i)==20+i);
+     const double delayed=energy(SynthFx::kDelay),closed=energy(SynthFx::kDelay,-1,0,SynthFx::target(kMix),-65536);
+     std::cout<<"Delay: x"<<delayed/dry<<" of dry; with Mix moved to zero x"<<closed/dry<<"\n";
+     // The rack smooths a moved value over a few blocks, so a trace of the mix it started from remains.
+     assert(std::abs(delayed-dry)>dry*.1&&std::abs(closed-dry)<dry*.01);
+     const double synced=energy(SynthFx::kDelay,kSync,1),moved=energy(SynthFx::kDelay,kSync,1,SynthFx::target(kTime),30000);
+     assert(std::abs(synced-moved)>dry*.001);}
     // Output gain follows the rack: silent at zero, untouched at unity, and at
     // -12 dB a hard-clipping distortion ahead of it sounds the same, 12 dB down.
     {constexpr int kOutput=SynthFx::kOutputRow*4+SynthFx::kOutputGain;const unsigned quarter=unsigned(std::lround(65535*std::cbrt(.25/4)));

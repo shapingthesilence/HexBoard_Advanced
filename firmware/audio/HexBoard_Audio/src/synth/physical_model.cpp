@@ -545,8 +545,7 @@ HB_PHYSICAL_PART("targets") void targets(unsigned osc, float frequency) {
 #pragma GCC pop_options
 #endif
 // With startOver set, this starts a note over at the pressure that arrived
-// before its first block: nothing was rendered, so its ring is still clear and
-// its glide is kept.
+// before its first block. Preserve its glide and clear history only on render.
 // Out of line: with two callers the compiler would otherwise split it.
 __attribute__((noinline)) void startString(unsigned osc) {
   if (osc >= PhysicalModel::kObjects || !delayRings[osc]) return;
@@ -585,7 +584,6 @@ __attribute__((noinline)) void startString(unsigned osc) {
   s.contact.random = s.noise ^ 0xa511e9b3u;
   s.outputPeak=.5f*voices[osc].velocity;
   s.bow.random=(s.noise ^ (0x9e3779b9u+osc*0x85ebca6bu))|1u;
-  if(!again)memset(delayRings[osc],0,(ringMask(osc)+1)*sizeof(float));
   // Sample owns its attack and spectrum; do not add a synthetic striker ring.
   if(!s.bowed && SampleExciter::buffer().enabled && SampleExciter::buffer().length){
     StringImpact::beginSample(s.samplePulse,SampleExciter::buffer(),voices[osc].velocity,
@@ -624,16 +622,17 @@ struct ReadTap {
     for (unsigned k = 0; k < 4; ++k) c[k] = t.c[k];
   }
   inline float read(const float* ring, unsigned write,unsigned mask) const {
-    const unsigned p = (write - delay) & mask;
-    return c[0] * ring[(p + 1) & mask] + c[1] * ring[p] + c[2] * ring[(p - 1) & mask] + c[3] * ring[(p - 2) & mask];
+    const unsigned p = write - delay;
+    return c[0] * ring[(p + 1) & mask] + c[1] * ring[p & mask] + c[2] * ring[(p - 1) & mask] + c[3] * ring[(p - 2) & mask];
   }
 };
 struct PickupTap {
   unsigned delay; float fraction;
   explicit PickupTap(float d) : delay(unsigned(d)), fraction(d - delay) {}
   inline float read(const float* ring, unsigned write,unsigned mask) const {
-    const unsigned p = (write - delay) & mask;
-    return ring[p] + fraction * (ring[(p - 1) & mask] - ring[p]);
+    const unsigned p = write - delay;
+    const float x=ring[p & mask];
+    return x + fraction * (ring[(p - 1) & mask] - x);
   }
 };
 __attribute__((always_inline)) inline float saturateWave(float value,unsigned character,float edge,float foldLimit,float warmLimit,float cubic) {
@@ -659,6 +658,7 @@ HB_PHYSICAL_HOT __attribute__((noinline,flatten)) float impactPulse(StringImpact
 }
 struct Injection {
   PickupTap front,back;
+  Injection() : front(0),back(0) {}
   Injection(float delay,float a,float b):front(delay*a),back(delay*b){}
 };
 HB_PHYSICAL_HOT __attribute__((noinline)) void injectWave(float* ring,unsigned write,float force,const Injection& injection,float budget,unsigned mask){
@@ -743,13 +743,15 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   if(toolActive&&!sustained)tool.prepare(s.tool,s.bow,blockBowForce,s.targetBowForce,blockBowSpeed);
   const NaturalBow::Block naturalBlock=naturalBow && !toolActive ? NaturalBow::prepare(natural,s.bowForce,blockBowForce,s.bowSpeed,blockBowSpeed,control(MusicalSpi::Irregularity,osc),s.cachedFrequency) : NaturalBow::Block{};
   float naturalVb=naturalBlock.vb,naturalRho=naturalBlock.rho,naturalRoom=0,naturalForce=s.bow.force;
-  Injection injections[3]={{blockDelay,s.impact.pulses[0].front,s.impact.pulses[0].back},
-                          {blockDelay,s.impact.pulses[1].front,s.impact.pulses[1].back},
-                          {blockDelay,s.impact.front,s.impact.back}};
+  // Most blocks have no strike left. A collision can restart it mid-block.
+  bool impacting=s.impact.tail||s.impact.pulses[0].length||s.impact.pulses[1].length;
+  Injection injections[3];
   const auto refreshInjections=[&](){
+    impacting=true;
     for(unsigned j=0;j<2;++j)injections[j]=Injection(blockDelay,s.impact.pulses[j].front,s.impact.pulses[j].back);
     injections[2]=Injection(blockDelay,s.impact.front,s.impact.back);
   };
+  if(impacting)refreshInjections();
   float bowSample=s.bow.force, bowDelta=0;
   auto contact = s.contactCoefficients;
   if(contact.mode==4)contact.strength*=1+.6f*contact.strength;
@@ -841,6 +843,13 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   float coupling=s.coupling,other=s.pairLoss;
   const bool coupled=feeding||coupling>0||targetCoupling>0;
   const float couplingStep=(targetCoupling-coupling)/kBlock;
+  // Fixed Coupling is common even on moving pitches. Reuse the exact
+  // rotation until the knob or a route starts a ramp.
+  const auto retention=[](float cross){
+    // The squared norm stays <= 1 throughout the 0..0.2 range.
+    return 1-cross*cross*(.5f+.14f*cross*cross);
+  };
+  float cross=.2f*coupling,keep=retention(cross);
   const float mixTarget=std::clamp(.01f*modes[PhysicalPitch::kPartnerMix]+movement(1),0.f,1.f);
   // The strings pan apart: each fades from the side the other moves to.
   const float panTarget=interval?std::clamp(float(int(modes[PhysicalPitch::kPartnerPan])-int(PhysicalPitch::kPanCentre))*.01f+
@@ -909,7 +918,12 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
     // Direct excitation can write ahead of the travelling wave, and the width
     // taps read without checking. Silence only history this note has not
     // written, once when either starts.
-    for(unsigned j=s.pairValid;j<pairSamples;++j)line[(s.write-1-j)&(pairSamples-1)]=0;
+    // Unwritten cells run forward from the write head up to the oldest
+    // valid sample. Clear at most two contiguous spans across wraparound.
+    const unsigned head=s.write&(pairSamples-1),count=pairSamples-s.pairValid;
+    const unsigned first=std::min(count,pairSamples-head);
+    memset(line+head,0,first*sizeof(float));
+    if(first<count)memset(line,0,(count-first)*sizeof(float));
     s.pairValid=pairSamples;
   }
 
@@ -918,12 +932,12 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   if(s.ageBlocks<56)++s.ageBlocks;
   const float regen=s.released||s.ageBlocks<42?0:ext(PhysicalPitch::Regeneration);
   const float goal=.085f*regen*regen;
-  const float gainTarget=1+std::clamp((16.f*regen/s.cachedFrequency)*
+  const float gainTarget=regen==0?1:1+std::clamp((16.f*regen/s.cachedFrequency)*
       ((goal-s.power)/(goal+.001f)),-.006f,.045f);
   const float freezeTarget=s.ageBlocks<56?0:std::clamp(10*regen-9,0.f,1.f);
   const float freezeEnd=s.freeze+std::clamp(freezeTarget-s.freeze,-.125f,.125f);
   const bool holding=freezeEnd>0||s.freeze>0;
-  const ReadTap loop(std::clamp(period,3.f,float(mask-2)));
+  const ReadTap loop(holding?std::clamp(period,3.f,float(mask-2)):3.f);
   float hold=s.freeze,restore=s.returnGain,blockPower=0;
   const float holdStep=(freezeEnd-hold)/kBlock,restoreStep=(gainTarget-restore)/kBlock;
 
@@ -950,6 +964,7 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
   const float directStep=(directEnd-directGain)/kBlock;
   // No other reader needs intermediate tap positions. Keep the running
   // values local so ring writes cannot force them back to voice memory.
+  const unsigned validAtStart=s.pairValid;
   unsigned write=s.write;
   float delay=s.delay;
   float positions[4]={s.pickup[0],s.pickup[1],s.pickup[2],s.pickup[3]};
@@ -1007,16 +1022,16 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
     if(coupled){
       // A new or re-enabled string sees silence in unwritten history.
       // Avoid clearing 8 KiB on a note or an envelope crossing zero.
-      const unsigned valid=s.pairValid+i;
+      const unsigned valid=validAtStart+i;
       float v=valid>pairTap.delay?pairTap.read(line,write,(pairSamples-1)):0.f;
       if(movingPair&&valid>oldTap.delay)v+=(oldTap.read(line,write,(pairSamples-1))-v)*(1-float(i+1)/kBlock);
       other+=response*(v-other);
-      const float cross=.2f*coupling;
-      // The squared norm stays <= 1 throughout the 0..0.2 range.
-      const float keep=1-cross*cross*(.5f+.14f*cross*cross);
       line[write&(pairSamples-1)]=pairGain*(keep*other+cross*wave);
       wave=keep*wave-cross*other;
-      coupling+=couplingStep;
+      if(couplingStep!=0){
+        coupling+=couplingStep;
+        cross=.2f*coupling;keep=retention(cross);
+      }
     }
     if(driven) {
       // All three shapes are bounded and never increase absolute loop energy.
@@ -1089,7 +1104,7 @@ template<unsigned pickupMode, Exciter exciter> __attribute__((always_inline)) in
     }
     float sampleDirect=0;
     if(sampling){const float force=impactPulse(s.samplePulse,&s.sampleReader);sampleDirect=s.samplePulse.direct;inject(force,sampleInjection);directGain+=directStep;}
-    {
+    if(impacting){
       float ringing=s.impact.tail ? StringImpact::ring(s.impact) : 0;
       for(unsigned j=0;j<2;++j) {
         auto& pulse=s.impact.pulses[j];if(!pulse.length)continue;
@@ -1219,7 +1234,12 @@ HB_PHYSICAL_HOT float renderString(float* buffer, unsigned osc) {
     s.outputPeak=0;return 0;
   }
   if(s.released)++s.releaseBlocks;
-  s.unstarted=false;
+  // Each render core clears its own new strings. Keep this out of serial
+  // note intake, including when several tails are replaced together.
+  if(s.unstarted){
+    memset(delayRings[osc],0,(mask+1)*sizeof(float));
+    s.unstarted=false;
+  }
   PressureStep::follow(s.pressure,s.pressureTarget*(1.f/65535),PressureStep::soundStep);
   const float previousKey=s.control.value[Modulation::KeyTracking];
   readTouch(s.control,osc);
@@ -1394,7 +1414,14 @@ float attackSeconds(){const auto e=neededExciter();return e==EngineMemory::Physi
 void retireVoice(unsigned osc){if(osc>=kObjects)return;reuseVoice(osc);objects[osc].retiring=1;}
 namespace {
 void copyHistory(void* dest,unsigned destMask,const void* src,unsigned srcMask,unsigned write,unsigned count){
- for(unsigned age=0;age<count;++age)memcpy(static_cast<char*>(dest)+4*((write-1-age)&destMask),static_cast<const char*>(src)+4*((write-1-age)&srcMask),4);
+ // Copy chronological spans up to either ring's next wrap.
+ unsigned pos=write-count;
+ while(count){
+  const unsigned to=pos&destMask,from=pos&srcMask;
+  const unsigned n=std::min(count,std::min(destMask-to,srcMask-from)+1);
+  memcpy(static_cast<float*>(dest)+to,static_cast<const float*>(src)+from,n*sizeof(float));
+  pos+=n;count-=n;
+ }
 }
 }
 void bassVoice(int osc,bool fresh){
@@ -1500,7 +1527,16 @@ HB_PHYSICAL_PART("output") void mixString(unsigned osc,const float* left,unsigne
   // local and calculate the outgoing slope once per block.
   static_assert(kBlock>=2);
   float prevL=0,prevR=0,lastL=0,lastR=0;
-  for(unsigned i=0;i<unsigned(kBlock);++i){
+  unsigned i=0;
+  if(!fading&&!replacing){
+    // The steady path needs no history until the last two samples.
+    for(;i<kBlock-2;++i){
+      const float l=gainL*left[i],r=gainR*right[i];
+      output[i]+=l;output[kBlock+i]+=r;
+      gainL+=stepL;gainR+=stepR;
+    }
+  }
+  for(;i<unsigned(kBlock);++i){
     float l=gainL*left[i],r=gainR*right[i];
     if(fading){const float g=state.stealFade.gain(i);l*=g;r*=g;}
     if(replacing){

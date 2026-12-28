@@ -67,6 +67,12 @@ int contentTranspose();                 // Tuning steps.
 int contentMaxTranspose();              // How far it goes either way in this tuning.
 bool adjustContentTranspose(int delta); // Tuning steps; stops at the ends of its range.
 unsigned contentDivisions();            // Tuning steps to the octave, or whatever the tuning repeats at.
+// Performance's ring: where a pitch (Q8.24 MIDI) falls in the tuning's octave,
+// 0 to 1535 clockwise from middle C, and a step's place and light colour
+// (RGB565, dim where the scale leaves the step out).
+uint16_t contentRingPlace(int32_t pitch);
+unsigned contentRingSteps();
+void contentRingStep(unsigned degree,uint16_t& place,uint16_t& color);
 unsigned contentColorMode();
 const char* contentColorModeName();
 bool adjustContentColorMode(int delta);

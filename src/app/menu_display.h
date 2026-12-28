@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "ring_label.h"
 namespace SketchbookCore { struct RollNote; }
 namespace MenuDisplay {
 constexpr unsigned kRows=12,kRowHeight=10,kVisibleOptions=10,kFooter=11;
@@ -65,7 +66,7 @@ struct Scene { char lines[kRows][22]={},values[kRows][13]={}; int8_t loadProgres
   bool headphones=false;           // Sound preview marker: headphones, else speaker.
   uint8_t art=0;                   // Nonzero: the page shows the sound editor's art (setArt).
   uint32_t powerSince=0;           // millis() when a power card or shutdown began.
-  Tween reveal{0,0,kFull,kFull};  // Quick-menu hexagon: 0 at the screen corners, kFull seated, kPressed held.
+  Tween reveal{0,0,kFull,kFull};  // Quick-menu hexagon: 0 on Performance's ring, kFull seated, kPressed held.
   uint8_t sketch=0;                // kSketch* artwork drawn with this page's text.
   uint8_t sketchRollCount=0;       // Notes in sketchRoll.
   int16_t sketchPlayhead=-1;       // Roll position 0-255 while playing (tape: where a keep starts), -1 none.
@@ -89,27 +90,58 @@ struct Scene { char lines[kRows][22]={},values[kRows][13]={}; int8_t loadProgres
   uint8_t noStatus=0;
   uint8_t alert=0;                 // Nonzero: an error pop-up (Alerts::Code).
   uint32_t turnSince=0;
+  uint8_t icon[kRows]={};          // kIcon* before a row's label, in the label's colour; 0 none.
+  uint8_t ring=0;                  // Nonzero: Performance's ring (setRing) and its tape beside it.
+  uint8_t keepHint=0;              // The footer's value is the Sketchbook's: a notebook before it, in paper.
+  uint8_t spare[2]={};
 };
 // Scenes are compared bytewise at frame boundaries; keep the layout padding-free.
-static_assert(sizeof(Scene)==700&&sizeof(Tween)==12,"Scene layout has padding");
+static_assert(sizeof(Scene)==716&&sizeof(Tween)==12,"Scene layout has padding");
 // Turn marks: a quarter turn clockwise, a half turn, a quarter turn anticlockwise.
 constexpr uint8_t kTurnClockwise=1,kTurnAround=2,kTurnAnticlockwise=3;
 // The turn card, drawn the way the board is held now: it fades in, a picture
 // of the board turns the way to turn it under a growing arrow, holds, and
 // fades to black. Then the screen and stick turn and the page fades in.
+void setTurnKeys(const uint16_t* colors); // Each of the 133 keys' light, RGB565, 0 dark; read as the card draws.
 constexpr uint32_t kTurnFadeInMs=120,kTurnStartMs=300,kTurnSpinMs=650,kTurnHoldUntilMs=1250,kTurnCardMs=1500;
 // Sketchbook artwork. The card draws its own name, roll, sound and hint lines
 // (2-3 name, 9 sound/duration, 10 hint); list and idea pages draw the roll above
 // the sound line (4 list, 5 idea), whose value is the tuning in amber.
 constexpr uint8_t kSketchCard=1,kSketchNotice=2,kSketchList=3,kSketchIdea=4;
-// Performance listening tape: line 6 is the Listening row (value: the phrase's
-// length) and the tape below it scrolls the last 20 s. Its notes are too many to
+// Row icons: the quick menu's own for a sound, a layout and a tuning, its
+// hexagon for the menu, and the Sketchbook's notebook.
+constexpr uint8_t kIconSound=1,kIconLayout=2,kIconTuning=3,kIconMenu=5,kIconSketchbook=6;
+// Performance's recorder, right of the ring: line 6 is the Recording row, and
+// the tape below it scrolls the last 20 s over the phrase's length (its value). Its notes are too many to
 // copy with every Scene: sketchRollCount says how many, and setTape() names the
 // caller's array, which a frame copies when it latches the scene. A tape note's
 // level is velocity/2 in its low six bits plus the flags below (as SketchbookCore's).
 constexpr uint8_t kSketchTape=5,kSketchSounding=1,kTapePhrase=0x80,kTapeSounding=0x40;
-constexpr int kTapeTop=76,kTapeBase=110;
+constexpr int kTapeLeft=60,kTapeRight=127,kTapeTop=74,kTapeBase=107;
 void setTape(const SketchbookCore::RollNote* notes); // Kept current with each Scene; up to kTapeNotes.
+// Performance's ring: a hexagon whose one turn, clockwise from the top, is the
+// tuning's octave (or whatever it repeats at) from middle C. Dots mark the
+// tuning's steps in their key lights' colours, and the notes held now light up
+// and join into the chord's shape. Holding the stick grows it into the quick
+// menu's hexagon. Places are 0 to kRingTurn-1; notes are in order of place.
+// Two notes purely in tune are joined by a white line, and with none held the
+// key and scale stand in the middle.
+struct Ring {
+  static constexpr unsigned kSteps=72,kNotes=16,kTurn=1536;
+  struct Dot { uint16_t place,color; };
+  uint8_t steps=0,notes=0,key=0xff,cycle=1; // key: the step the scale starts on, again every cycle steps.
+  Dot step[kSteps]={},note[kNotes]={};
+  uint16_t pure[kNotes]={};       // For each note, a bit for every later one it is in tune with.
+  uint16_t split=0;               // The label's rows before this are the key's.
+  RingLabel::Label label={};      // Centred on the ring.
+};
+static_assert(sizeof(Ring)==6+sizeof(Ring::Dot)*(Ring::kSteps+Ring::kNotes)+2*Ring::kNotes+sizeof(RingLabel::Label),"The ring is compared bytewise");
+void setRing(const Ring* ring); // Kept current with each Scene whose ring is set.
+constexpr int kRingX=27,kRingY=88,kRingR=28,kMenuR=54; // At rest, and the menu's radius about (64,64).
+// The reveal's stages, in its own units (0 to kFull): the page clears, then the
+// ring grows, then the menu's names light. No two texts are ever lit together.
+constexpr int kClearFrom=40,kClearTo=330,kGrowFrom=240,kNamesFrom=740;
+static_assert(kClearTo<kNamesFrom,"The page clears before the menu's names light");
 // Sound editor art: a small display list drawn over a page's rows. The editor
 // fills it while it formats the Scene (scene.art set). A frame latches both
 // together and redraws only the rows of the items that changed. Pixels, with

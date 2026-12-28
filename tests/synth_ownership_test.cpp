@@ -216,6 +216,28 @@ int main() {
   LittleFS.files[StartupPatch::path]={1,2,3};
   assert(!SynthOutput::loadStartup(velocity)&&SynthOutput::saveStartup(velocity)&&SynthOutput::loadStartup(velocity));
   LittleFS.files[StartupPatch::path]=currentSnapshot;
+  {
+   // A new sound of either synth, with no preset behind it: every word plain, and nothing left of the last one.
+   PhysicalWords::Sound plain;PhysicalWords::makePlain(plain);
+   parameters[MusicalSpi::Stiffness]=60000;routes[3][1]=20000;tiltRoutes[4]=9000;modRoutes[2]=8000;controllerRoutes[1]=7000;modSettings[0]^=1;physicalMatrix.words[0]=1;
+   const auto priorArp=playerArp;playerArp.values[Arpeggio::Enabled]=1;playerArp.values[Arpeggio::Bpm10]=990;
+   for(const auto kind:{MusicalSpi::Instrument::Physical,MusicalSpi::Instrument::Wavetable}){
+    monoConfig={MonoSynth::Legato,0,300};fx.order[0]=5;fx.routes[11][4]=-30000;const auto serial=SynthOutput::soundSerial();
+    running=true;assert(!SynthOutput::startPlain(kind)&&SynthOutput::soundSerial()==serial&&fx.order[0]==5);running=false;  // Not over a sound that plays.
+    assert(SynthOutput::startPlain(kind)&&SynthOutput::pending()&&SynthOutput::selectedInstrument()==kind&&instrument==kind);
+    assert(SynthOutput::soundSerial()!=serial&&!SynthOutput::selectedPreset()&&!*SynthOutput::selectedPresetName()&&monoConfig==MonoSynth::Config{});
+    const MusicalSpi::FxRack bare;assert(!memcmp(fx.values,bare.values,sizeof(fx.values))&&!memcmp(fx.routes,bare.routes,sizeof(fx.routes))&&!MusicalSpi::fxOrder(fx));
+    assert(!SynthOutput::startPlain(kind));  // One start at a time.
+    // The arpeggio is off and the tempo is still the player's.
+    Arpeggio::Config next;assert(DeviceMenu::pendingPresetPerformance(next)&&!next.values[Arpeggio::Enabled]&&next.values[Arpeggio::Bpm10]==990);
+    pendingAction=0;
+   }
+   for(unsigned i=0;i<PhysicalWords::kCount;++i)assert(SynthOutput::stringsWord(i)==PhysicalWords::word(plain,i));
+   for(const auto word:physicalMatrix.words)assert(!word);
+   const auto first=WavetableSynth::initial();for(unsigned i=0;i<WavetableSynth::kEdits;++i)assert(WavetableSynth::word(wavetable,i)==WavetableSynth::word(first,i));
+   assert(!SynthOutput::startPlain(MusicalSpi::Instrument::Sampler)&&!SynthOutput::pending());
+   playerArp=priorArp;assert(SynthOutput::loadStartup(velocity)&&fx.order[0]==5);
+  }
   const auto startupFile=LittleFS.files[StartupPatch::path];
   auto job=[](unsigned action,unsigned slot,const SynthOutput::PresetLabel* label=nullptr,unsigned medium=1){
    assert(SynthOutput::requestPresetJob(action,slot,medium,label));

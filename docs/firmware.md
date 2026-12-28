@@ -59,7 +59,7 @@ each visit and return.
 | SkyBow (strings) | `firmware/audio/HexBoard_Audio/src/synth/physical_engine.*`, `physical_model.*` |
 | LunaWave (wavetable) | `wavetable_engine.*`, `wavetable_dsp.h` in the same folder |
 | EmberTape (sampler) | `sampler_engine.*`, `sampler_reader.*` in the same folder |
-| Effects | `rack.*`, `reverb.h` in the same folder |
+| Effects | `rack.*`, `reverb.h`, `rack_delay.h` in the same folder |
 
 ## More detail
 

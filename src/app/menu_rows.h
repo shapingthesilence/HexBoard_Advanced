@@ -67,23 +67,44 @@ constexpr Row kClockRow=value("Clock",[]{return Shown{clocks[MidiIn::config().cl
 
 // ---- Synth ----
 // Right on Edit sound with nothing playing starts the stopped LunaWave or
-// SkyBow sound, or else a plain LunaWave one, and opens the editor on it once
-// it plays. EmberTape's instruments are not edited here.
+// SkyBow sound again and opens the editor on it once it plays. With neither to
+// start, it offers a new one. EmberTape's instruments are not edited here.
 void editSound(){
   presetNotice="";navigation.parent=Page::Synth;navigation.requireCenter();
   if(openEditor(millis()))return;
   pendingMove=0;
-  const auto sound=SynthOutput::selectedInstrument();const bool own=editable(sound);
+  // A board that has never played a sound has none to go back to.
+  const auto sound=SynthOutput::selectedInstrument();
+  const bool own=editable(sound)&&(SynthOutput::active()||SynthOutput::soundSerial()||UserSettings::get().sound.medium!=UserSettings::Sound::Unset);
   if(SynthOutput::active()&&!SynthOutput::pending())presetNotice=own?"Synth busy. Retry.":"LunaWave, SkyBow only";
-  else if(!SynthOutput::pending()&&(own?SynthOutput::requestStart(sound):SynthOutput::startPlainWavetable())){editorAfterStart=true;presetNotice=own?"Starting the synth...":"New LunaWave sound...";}
+  else if(!own&&!SynthOutput::pending()){navigation.page=Page::NewSound;navigation.row=0;pendingMove=1;}
+  else if(!SynthOutput::pending()&&SynthOutput::requestStart(sound)){editorAfterStart=true;presetNotice="Starting the synth...";}
   else presetNotice="Synth busy. Retry.";
 }
+// A plain sound of the chosen synth, whatever plays now and whether or not the
+// board holds any presets. What plays is stopped first (serviceNewSound).
+template<MusicalSpi::Instrument Engine> void newSound(){
+  navigation.requireCenter();
+  if(presetJob||newSoundEngine!=MusicalSpi::Instrument::None||SynthOutput::pending()||!presetAvailable(false)){presetNotice="Synth busy. Retry.";return;}
+  // An edit that was never saved goes with the sound it was made on.
+  if(!newSoundAsked&&SoundEditor::isOpen()&&SoundEditor::edited()&&SynthOutput::soundSignature()!=savedSignature){newSoundAsked=true;presetNotice="Not saved. Right again";return;}
+  if(!confirmSoundLoad())return;
+  newSoundAsked=false;newSoundEngine=Engine;newSoundAt=millis();editorAfterStart=true;
+  presetNotice=Engine==MusicalSpi::Instrument::Physical?"New SkyBow sound...":"New LunaWave sound...";
+  closeEditor();
+  if(SynthOutput::active())SynthOutput::requestStop();
+}
+constexpr Row kNewSoundRows[]={
+  action("LunaWave","Start \x1a",newSound<MusicalSpi::Instrument::Wavetable>,[]{return Shown{"Wavetable"};}),
+  action("SkyBow","Start \x1a",newSound<MusicalSpi::Instrument::Physical>,[]{return Shown{"String"};}),
+};
 // The offered velocity engines: Threshold Strike and Fixed Velocity.
 const char* velocityEngineName(VelocityEngine kind){return kind==VelocityEngine::Fixed?"Fixed":"Threshold";}
 constexpr Row kSynthRows[]={
   action("Synth presets","Enter \x1a",[]{presetNotice="";presetSaveMode=false;openSoundBrowser();navigation.parent=Page::Synth;navigation.requireCenter();}),
   // An edit left with a hold is still open: the row says it will carry on.
   action("Edit sound","Enter \x1a",editSound,[]{return Shown{SoundEditor::isOpen()?"Resume":""};}),
+  opens("New sound",Page::NewSound),
   action("Save synth preset","Enter \x1a",[]{presetNotice="";openPresetSave();navigation.parent=Page::Synth;navigation.requireCenter();}),
   opens("Arpeggiator",Page::Arpeggiator),
   opens("Glide",Page::Glide),
@@ -476,6 +497,7 @@ template<size_t N> constexpr ListPage listPage(Page page,const char* title,int c
 }
 constexpr ListPage kPages[]={
   listPage(Page::Synth,"Synth",-1,kSynthRows,nullptr,presetJobNotice),
+  listPage(Page::NewSound,"New sound",0,kNewSoundRows,nullptr,[]{return presetNotice;}),  // Not that the synth is off: Start is what turns it on.
   listPage(Page::Metronome,"Metronome",0,kMetronomeRows,metronomeExtra,presetJobNotice),
   listPage(Page::Arpeggiator,"Arpeggiator",0,kArpeggiatorRows),
   listPage(Page::Glide,"Glide",0,kGlideRows,glideExtra),
@@ -506,15 +528,14 @@ const Row& rowAt(const ListPage& page,unsigned place){
 }
 const Row& currentRow(const ListPage& page){return rowAt(page,navigation.row);}
 
-// Rows the menu returns to by name.
+// Rows the menu goes to by name when it may not have come from them: a page the
+// board or Sync opened. Back from any other lands where it was left (returnTo).
 constexpr bool sameName(const char* a,const char* b){while(*a&&*a==*b){++a;++b;}return *a==*b;}
 template<size_t N> constexpr unsigned rowNamed(const Row (&rows)[N],const char* name){unsigned i=0;while(i<N&&!sameName(rows[i].name,name))++i;return i;}
-constexpr unsigned kEditSoundRow=rowNamed(kSynthRows,"Edit sound"),kCalibrateStickRow=rowNamed(kStickRows,"Calibrate joystick"),kTryStickRow=rowNamed(kStickRows,"Try it"),kCalibrateAllRow=rowNamed(kCalibrateKeysRows,"Calibrate all keys"),kRestoreRow=rowNamed(kSettingsRows,"Restore defaults"),
-  kMidiInRow=rowNamed(kMidiRows,"MIDI In"),kRetuneMotionRow=rowNamed(kDynamicJiRows,"Retune motion"),kPurityMotionRow=rowNamed(kDynamicJiRows,"Purity motion");
-static_assert(kMidiInRow<std::size(kMidiRows)&&kEditSoundRow<std::size(kSynthRows)&&kCalibrateStickRow<std::size(kStickRows)&&kTryStickRow<std::size(kStickRows)&&kCalibrateAllRow<std::size(kCalibrateKeysRows)&&kRestoreRow<std::size(kSettingsRows)&&
-              kRetuneMotionRow<std::size(kDynamicJiRows)&&kPurityMotionRow<std::size(kDynamicJiRows),"A row the menu returns to was renamed");
+constexpr unsigned kEditSoundRow=rowNamed(kSynthRows,"Edit sound"),kCalibrateStickRow=rowNamed(kStickRows,"Calibrate joystick"),kCalibrateAllRow=rowNamed(kCalibrateKeysRows,"Calibrate all keys");
+static_assert(kEditSoundRow<std::size(kSynthRows)&&kCalibrateStickRow<std::size(kStickRows)&&kCalibrateAllRow<std::size(kCalibrateKeysRows),"A row the menu returns to was renamed");
 
-void leaveRestore(){navigation.page=Page::Settings;navigation.row=kRestoreRow;navigation.requireCenter();}
+void leaveRestore(){navigation.returnTo(Page::Settings);}
 
 void drawListPage(const ListPage& page){
   textLine(0,page.title);

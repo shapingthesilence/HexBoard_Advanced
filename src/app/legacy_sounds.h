@@ -16,8 +16,33 @@ namespace LegacySounds {
 constexpr uint32_t kVersion=7;  // The header version these files carry.
 // The structures below are frozen as files hold them. These still match the
 // live ones; when one no longer does, copy the old one here.
+// The rack as these files hold it (schema 22): eight slots, fourteen value
+// rows, twenty targets and seven sources. The delay's rows came later; a sound
+// read from here gets their defaults.
+struct FxRackV22 {
+  uint8_t order[8];
+  uint16_t values[14][MusicalSpi::kFxParameters];
+  int32_t routes[20][7];
+  uint16_t steps[MusicalSpi::kVolumeSteps];
+};
+// A rack of that day with nothing set: today's defaults for the rows it had.
+constexpr FxRackV22 emptyRackV22(){
+  FxRackV22 old{};const MusicalSpi::FxRack now{};
+  for(unsigned i=0;i<14;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)old.values[i][j]=now.values[i][j];
+  for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)old.steps[i]=now.steps[i];
+  return old;
+}
+inline constexpr FxRackV22 kEmptyRackV22=emptyRackV22();
+// Built in place: main core 0's stack has no room for a rack-sized temporary.
+inline void currentRack(MusicalSpi::FxRack& f,const FxRackV22& old){
+  new(&f) MusicalSpi::FxRack{};
+  for(unsigned i=0;i<8;++i)f.order[i]=old.order[i];
+  for(unsigned i=0;i<14;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)f.values[i][j]=old.values[i][j];
+  for(unsigned t=0;t<20;++t)for(unsigned source=0;source<7;++source)f.routes[t][source]=old.routes[t][source];
+  for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)f.steps[i]=old.steps[i];
+}
 static_assert(sizeof(WavetableSynth::Patch)==940&&WavetableSynth::kParameters==158&&WavetableSynth::kRoutes==64&&WavetableSynth::kModifiers==16&&WavetableSynth::kMatrixCurves==4&&WavetableSynth::kModSettings==18,"Stored Wavetable patch");
-static_assert(sizeof(MusicalSpi::FxRack)==712&&SynthFx::kTargets==20&&SynthFx::kSources==7&&MusicalSpi::kPhysicalParameters==33&&PhysicalPitch::kCoarse==158&&Arpeggio::kWords==56,"Stored rack and Physical Strings settings");
+static_assert(sizeof(FxRackV22)==712&&SynthFx::kSources==7&&MusicalSpi::kPhysicalParameters==33&&PhysicalPitch::kCoarse==158&&Arpeggio::kWords==56,"Stored rack and Physical Strings settings");
 static_assert(sizeof(SynthOutput::SampleState)==24&&sizeof(MonoSynth::Config)==4,"Stored sample and mono settings");
 // ThresholdStrike::Config as these files hold it, with the three-point pressure
 // curve it carried then. A sound recalls only its velocity engine now.
@@ -72,24 +97,24 @@ struct FxRackV20 {
 };
 // Each upgrade rebuilds the rack in place: stored sounds are upgraded on main
 // core 0, whose stack has no room for a rack-sized temporary.
-inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV21& old) {
-  new(&f) MusicalSpi::FxRack{};
+inline void upgradeFx(FxRackV22& f,const FxRackV21& old) {
+  f=kEmptyRackV22;
   for(unsigned i=0;i<8;++i)f.order[i]=old.order[i];
   for(unsigned i=0;i<14;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)f.values[i][j]=old.values[i][j];
   // Sources keep their order; LFO 2 starts unrouted.
   for(unsigned t=0;t<20;++t)for(unsigned s=0;s<6;++s)f.routes[t][s]=old.routes[t][s];
   for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)f.steps[i]=old.steps[i];
 }
-inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV20& old) {
-  new(&f) MusicalSpi::FxRack{};
+inline void upgradeFx(FxRackV22& f,const FxRackV20& old) {
+  f=kEmptyRackV22;
   for(unsigned i=0;i<8;++i)f.order[i]=old.order[i];
   for(unsigned i=0;i<12;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)f.values[i][j]=old.values[i][j];
   // Sources keep their order; Mod Spring starts unrouted.
   for(unsigned t=0;t<20;++t)for(unsigned s=0;s<5;++s)f.routes[t][s]=old.routes[t][s];
   for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)f.steps[i]=old.steps[i];
 }
-inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV19& old) {
-  new(&f) MusicalSpi::FxRack{};
+inline void upgradeFx(FxRackV22& f,const FxRackV19& old) {
+  f=kEmptyRackV22;
   for(unsigned i=0;i<7;++i)f.order[i]=old.order[i];
   for(unsigned i=0;i<9;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)f.values[i][j]=old.values[i][j];
   // Targets keep their order; the new ones start unrouted.
@@ -98,8 +123,8 @@ inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV19& old) {
   f.values[5][1]=uint16_t(std::lround(65535.f*SynthFx::filterResonanceFromLinear(old.values[5][1]/65535.f)));
   f.values[7][2]=uint16_t(std::lround(65535.f*SynthFx::eqBellFromMid(old.values[7][2]/65535.f)));
 }
-inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV18& old) {
-  new(&f) MusicalSpi::FxRack{};
+inline void upgradeFx(FxRackV22& f,const FxRackV18& old) {
+  f=kEmptyRackV22;
   for(unsigned i=0;i<6;++i)f.order[i]=old.order[i];
   // Schema 18 had no EQ or shared row: rows from 7 keep today's defaults.
   for(unsigned i=0;i<7;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)f.values[i][j]=old.values[i][j];
@@ -117,7 +142,7 @@ inline void upgradeFx(MusicalSpi::FxRack& f,const FxRackV18& old) {
 // route onto Pitch at the old Amount, and its response moves to the rack.
 // The routes onto Amount and Return have no counterpart and are dropped.
 constexpr unsigned kModSettingsV7=42;
-template<size_t N> inline void upgradeModSettings(const uint16_t* old,uint16_t (&next)[N],MusicalSpi::FxRack& rack){
+template<size_t N,class Rack> inline void upgradeModSettings(const uint16_t* old,uint16_t (&next)[N],Rack& rack){
   for(unsigned i=0;i<N;++i)next[i]=i<Modulators::kSettings?old[i]:MusicalSpi::defaultModSetting(i);
   const uint16_t amount=old[19];
   if(amount==PhysicalPitch::kNeutral)return;
@@ -136,7 +161,7 @@ struct StartupRecord {
   int32_t routes[MusicalSpi::kPhysicalParameters*3],tilt[MusicalSpi::kTiltRoutes];
   uint16_t settings[PhysicalPitch::kCoarse];
   int32_t modulation[MusicalSpi::kModRoutes];
-  MusicalSpi::FxRack effects;
+  FxRackV22 effects;
   SynthOutput::SampleState sample;
   VelocityV7 velocity;
 };
@@ -156,10 +181,10 @@ struct MonoStartupRecord { ExtendedStartupRecord base;MonoSynth::Config mono;};
 // 20: twelve rows and five sources; 21: six sources, before LFO 2). Wavetable
 // sounds hold nothing else that changed: the rack is rebuilt in place and what
 // follows it moves up.
-constexpr unsigned kRackGrowth=sizeof(MusicalSpi::FxRack)-sizeof(FxRackV18);
-constexpr unsigned kRackGrowth19=sizeof(MusicalSpi::FxRack)-sizeof(FxRackV19);
-constexpr unsigned kRackGrowth20=sizeof(MusicalSpi::FxRack)-sizeof(FxRackV20);
-constexpr unsigned kRackGrowth21=sizeof(MusicalSpi::FxRack)-sizeof(FxRackV21);
+constexpr unsigned kRackGrowth=sizeof(FxRackV22)-sizeof(FxRackV18);
+constexpr unsigned kRackGrowth19=sizeof(FxRackV22)-sizeof(FxRackV19);
+constexpr unsigned kRackGrowth20=sizeof(FxRackV22)-sizeof(FxRackV20);
+constexpr unsigned kRackGrowth21=sizeof(FxRackV22)-sizeof(FxRackV21);
 static_assert(sizeof(FxRackV18)==416&&sizeof(FxRackV19)==432&&sizeof(FxRackV20)==536&&sizeof(FxRackV21)==632&&
               kRackGrowth%8==0&&kRackGrowth19%8==0&&kRackGrowth20%8==0&&kRackGrowth21%8==0,"Stored rack layouts keep the alignment of what follows");
 // stored: bytes the record holds; growth: how much shorter its rack is than
@@ -169,13 +194,13 @@ bool growRack(void* record,unsigned rackOffset,unsigned stored,unsigned growth){
  if(growth!=kRackGrowth&&growth!=kRackGrowth19&&growth!=kRackGrowth20&&growth!=kRackGrowth21)return false;
  // On the heap for the moment it takes: too large for core 0's stack.
  std::unique_ptr<OldRack> work(new(std::nothrow) OldRack);if(!work)return false;auto& [old18,old19,old20,old21]=*work;
- auto* bytes=static_cast<uint8_t*>(record);const unsigned old=sizeof(MusicalSpi::FxRack)-growth;
+ auto* bytes=static_cast<uint8_t*>(record);const unsigned old=sizeof(FxRackV22)-growth;
  if(growth==kRackGrowth)memcpy(&old18,bytes+rackOffset,sizeof(old18));
  else if(growth==kRackGrowth19)memcpy(&old19,bytes+rackOffset,sizeof(old19));
  else if(growth==kRackGrowth20)memcpy(&old20,bytes+rackOffset,sizeof(old20));
  else memcpy(&old21,bytes+rackOffset,sizeof(old21));
- memmove(bytes+rackOffset+sizeof(MusicalSpi::FxRack),bytes+rackOffset+old,stored-rackOffset-old);
- auto& rack=*reinterpret_cast<MusicalSpi::FxRack*>(bytes+rackOffset);
+ memmove(bytes+rackOffset+sizeof(FxRackV22),bytes+rackOffset+old,stored-rackOffset-old);
+ auto& rack=*reinterpret_cast<FxRackV22*>(bytes+rackOffset);
  if(growth==kRackGrowth)upgradeFx(rack,old18);
  else if(growth==kRackGrowth19)upgradeFx(rack,old19);
  else if(growth==kRackGrowth20)upgradeFx(rack,old20);
@@ -326,7 +351,7 @@ constexpr unsigned kWavetableSchema=19;
 struct WavetablePresetRecord {
  uint32_t schema=kWavetableSchema;
  WavetableSynth::Patch patch;
- MusicalSpi::FxRack effects;
+ FxRackV22 effects;
  VelocityV7 velocity;
  MonoSynth::Config mono;
 };
@@ -511,7 +536,7 @@ inline bool read(const uint8_t* bytes,unsigned size,SoundFile::Wavetable& s){
  unsigned patchBytes;
  if(!readPerformance(data,size,sizeof(WavetablePresetRecord),{kWavetableV17Size,kWavetableRack21Size,kWavetableV16Size-kRackGrowth21,kWavetableV15FullSize-kRackGrowth21},patchBytes,s.performance)||
     !upgradeWavetableRecord(work->sound,patchBytes))return false;
- s.patch=work->sound.patch;s.effects=work->sound.effects;s.velocity=work->sound.velocity.current();s.mono=work->sound.mono;s.mono.poly=MonoSynth::PolyOff;return true;
+ s.patch=work->sound.patch;currentRack(s.effects,work->sound.effects);s.velocity=work->sound.velocity.current();s.mono=work->sound.mono;s.mono.poly=MonoSynth::PolyOff;return true;
 }
 inline bool read(const uint8_t* bytes,unsigned size,SoundFile::Physical& s){
  std::unique_ptr<StoredPhysical> work(new(std::nothrow) StoredPhysical);if(!work||size>sizeof(*work))return false;
@@ -526,6 +551,6 @@ inline bool read(const uint8_t* bytes,unsigned size,SoundFile::Physical& s){
  memcpy(s.values,p.values,sizeof(s.values));memcpy(s.routes,p.routes,sizeof(s.routes));memcpy(s.tilt,p.tilt,sizeof(s.tilt));memcpy(s.settings,p.settings,sizeof(p.settings));
  for(unsigned i=PhysicalPitch::kCoarse;i<MusicalSpi::kModSettings;++i)s.settings[i]=MusicalSpi::defaultModSetting(i);
  memcpy(s.modulation,p.modulation,sizeof(s.modulation));memcpy(s.controllers,r.base.controllers,sizeof(s.controllers));
- s.effects=p.effects;s.sample=p.sample;s.velocity=p.velocity.current();s.mono=r.mono;s.mono.poly=MonoSynth::PolyOff;return true;
+ currentRack(s.effects,p.effects);s.sample=p.sample;s.velocity=p.velocity.current();s.mono=r.mono;s.mono.poly=MonoSynth::PolyOff;return true;
 }
 }

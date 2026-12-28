@@ -200,6 +200,12 @@ bool setBowDepth(Host& h,unsigned cell,int32_t depth,unsigned range,bool quiet=f
   const uint32_t ranges=h.bow(p.rangeWord);
   return setWord(h,p.rangeWord,(ranges&~(3u<<p.rangeShift))|range<<p.rangeShift,quiet);
 }
+// Leaves Undo the depth and range a connection had while the sound held none for it.
+void recordBowDepth(Host& h,unsigned cell,int32_t depth,unsigned range){
+  const BW::Place p=BW::place(BW::cellTarget(cell),BW::cellSource(cell));
+  record(kWord,p.word,p.setting?uint32_t(BW::depthSetting(depth)):uint32_t(Modulation::depthWord(depth,range)+int32_t(BW::kBias)));
+  if(p.setting&&p.ranged)record(kWord,p.rangeWord,(h.bow(p.rangeWord)&~(3u<<p.rangeShift))|range<<p.rangeShift);
+}
 // What moves a control, added up for its picture and meter.
 void bowReachOf(Host& h,unsigned target,Reach& reach){
   if(s->b->idle>>target&1)return;
@@ -440,8 +446,5 @@ void captureBow(Host& h,BowSnap& out){  // Too large for the stack: always into 
 // contact, drive or connections. Sync's Init Patch holds the same.
 void freshBow(BowSnap& out){
   new(&out.sound) BW::Sound;memset(&out.matrix,0,sizeof(out.matrix));out.sample=false;  // In place: a sound is too large for the stack.
-  static const struct { uint8_t id; uint16_t value; } init[]={{0,56000},{1,9000},{2,30000},{3,24000},{4,24000},{5,9000},{6,5000},{7,16384},{8,0},{12,0},{14,20000},{15,26000},{16,32768},
-    {21,MusicalSpi::kPluck},{26,0},{28,0},{29,0},{30,20000},{31,0}};
-  for(const auto& word:init)out.sound.parameters[word.id]=word.value;
-  for(int32_t& depth:out.sound.routes)depth=0;
+  BW::makePlain(out.sound);
 }

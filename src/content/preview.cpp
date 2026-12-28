@@ -461,6 +461,32 @@ int32_t Preview::stepForNote(unsigned note, bool everyStep) const {
   }
   return best;
 }
+Preview::RingSpan Preview::ringSpan() const {
+  const double period = periodCents();
+  const unsigned cycle = divisions();
+  if (!std::isfinite(period) || period <= 0) return {1200, cycle};
+  // One that repeats sooner (Carlos Alpha, at its fifth) goes round several
+  // times, or a chord's root and fifth would share a place.
+  const double repeats = std::round(1200 / period);
+  if (repeats > 1) return {period * repeats, unsigned(cycle * repeats)};
+  // One that repeats after several octaves shows them over each other.
+  const double octaves = std::round(period / 1200);
+  if (octaves > 1 && std::abs(period / octaves - 1200) < 12) return {period / octaves, cycle};
+  return {period, cycle};
+}
+uint16_t Preview::ringPlace(int32_t pitch) const {
+  const double turns = (double(pitch) / MusicalPitch::kScale - pitchAt(0)) * 100 / ringSpan().cents;
+  if (!std::isfinite(turns)) return 0;
+  return uint16_t(unsigned((turns - std::floor(turns)) * kRingTurn + .5) % kRingTurn);
+}
+Color Preview::degreeColor(unsigned degree) const {
+  const unsigned cycle = divisions();
+  const int64_t steps = int64_t(degree) - keyDegree_;
+  const unsigned from = modulo(steps, cycle);
+  Color c = modeColor(colorMode_, colors_[from % colorCycle_], cycle, from, steps, periodCents());
+  if (!scale_[from]) c.value /= 4;
+  return c;
+}
 Key Preview::resolve(unsigned hallKey) const {
   Key key;
   if (hallKey >= kPlayableKeys)

@@ -42,7 +42,7 @@ PLACEMENT = {
     '.hb_wavetable_code': ('(anonymous namespace)::renderFrames(', '(anonymous namespace)::renderVoice(', '(anonymous namespace)::renderCore(',
                            '(anonymous namespace)::mixOutput('),
     '.hb_rack_code': ('SynthRack::process(', 'SynthRack::channelEffects(', 'SynthRack::globalLfo(', '(anonymous namespace)::chorusDelay(',
-                      'SynthReverb::State::process(long*'),
+                      'SynthReverb::State::process(long*', 'RackDelay::process(', 'RackDelay::read(', 'RackDelay::write('),
     '.hb_sampler_code': ('Sampler::Renderer::prepareBlock(', 'SamplerEngine::mixOutput(', 'void Sampler::Renderer::render<0u>()',
                          '(anonymous namespace)::fetch(void*', 'Sampler::pageCrc32(', 'SamplerReader::copyPage(',
                          'SynthReverb::State::process(float*'),

@@ -64,15 +64,19 @@ constexpr uint32_t kRestMs=8000,kRestFadeMs=1200,kRestLevel=56;
 // or to half (restDim), and restDim fades out too after kTapeOnlyMs.
 constexpr uint16_t kAll=0xffff;
 constexpr uint16_t kGray=0x8410,kTrack=0x3186;
+constexpr uint16_t kPaper=MenuDisplay::accent(MenuDisplay::Section::Sketchbook);
 constexpr uint16_t kMint=0x6f34,kAmber=0xfd68,kFaint=0x2104,kFuture=0x2945;
 
 Scene current,outgoing;
-// Listening tape notes: the caller's live array, and the copy latched with `current`.
+// Performance tape notes: the caller's live array, and the copy latched with `current`.
 const SketchbookCore::RollNote* tapeSource=nullptr;
 SketchbookCore::RollNote tapeShown[SketchbookCore::kTapeNotes];
 // Sound editor art: the caller's list, and the copy latched with `current`.
 const MenuDisplay::Art* artSource=nullptr;
 MenuDisplay::Art artShown;
+// Performance's ring: the caller's, and the copy latched with `current`.
+const MenuDisplay::Ring* ringSource=nullptr;
+MenuDisplay::Ring ringShown;
 // SRAM copy of the 5x7 font: the SRAM rasterizer otherwise reads every glyph
 // column through the shared XIP cache.
 uint8_t glyphs[256*5];
@@ -107,9 +111,14 @@ int cosineQ12(int degrees){return sineQ12(degrees+90);}
 // Per-frame animation values, evaluated once when a frame latches.
 struct Frame {
   uint32_t now=0; int16_t dxIn=0,dxOut=0; bool slide=false;
-  int16_t reveal=kFull,barY=-1; uint8_t flash=0; int16_t shimmerX=-100,lockT=-1;
+  int16_t barY=-1; uint8_t flash=0; int16_t shimmerX=-100,lockT=-1;
   uint16_t knob[kRows]={}; uint8_t meter[kRows]={}; int8_t progress=-1,load=-1;
   uint16_t hide=256,dim=256; // Resting levels for restHide and restDim content, of 256.
+  // The hexagon, between Performance's ring and the quick menu: its centre, its
+  // scale of the menu's size (Q8), vertices, the ring's dots and what is lit.
+  int16_t hexCx=64,hexCy=64,hexK=256,hexX[6]={},hexY[6]={};
+  uint8_t stepX[MenuDisplay::Ring::kSteps]={},stepY[MenuDisplay::Ring::kSteps]={},noteX[MenuDisplay::Ring::kNotes]={},noteY[MenuDisplay::Ring::kNotes]={};
+  uint16_t page=256,dots=256,corners=0,names=0; // Performance's text and tape; ring dots; menu dots; menu names.
   // Turn card: brightness, the board picture's rotation (Q12 cosine and sine),
   // the arrow's arc as up to two spans of at most 90 degrees (unit vectors,
   // Q12) and its head, a triangle in pixels.
@@ -138,6 +147,11 @@ MENU_INLINE unsigned length(const char* s){unsigned n=0;while(s[n])++n;return n;
 MENU_INLINE void put(int x,int y,uint16_t c){
   if(unsigned(y-int(row))>=kStripRows||unsigned(x)>=128)return;
   tile[unsigned(y-int(row))*128+unsigned(x)]=swap16(c);
+}
+// Over what the strip already holds, t of 256.
+MENU_INLINE void blend(int x,int y,uint16_t c,unsigned t){
+  if(unsigned(y-int(row))>=kStripRows||unsigned(x)>=128)return;
+  uint16_t& at=tile[unsigned(y-int(row))*128+unsigned(x)];at=swap16(mix(swap16(at),c,t));
 }
 MENU_INLINE void span(int x0,int x1,int y,uint16_t c){
   if(unsigned(y-int(row))>=kStripRows)return;
@@ -183,6 +197,10 @@ constexpr uint8_t icons[4][7]={
  {34,34,34,62,8,8,8}, // tuning fork
  {64,96,48,24,12,6,2} // ascending steps / scale
 };
+constexpr uint8_t smallIcons[2][7]={
+ {8,54,65,65,65,54,8}, // the quick menu's hexagon
+ {63,97,45,97,45,97,63} // the Sketchbook's notebook
+};
 constexpr uint16_t utilityIcons[2][9]={
  {56,68,130,130,130,68,40,56,56}, // bulb and socket
  {40,254,130,387,130,387,130,254,40} // MCU outline, two pins per side
@@ -203,6 +221,12 @@ MENU_INLINE void icon(unsigned i,int x,int y,uint16_t color){
   return;}
  for(int py=int(row);py<int(row+kStripRows);++py)if(py>=y&&py<y+7)
   for(int dx=0;dx<7;++dx)if(icons[i][py-y]&(1<<(6-dx)))put(x+dx,py,color);
+}
+// A row's icon (MenuDisplay::kIcon*).
+MENU_INLINE void rowIcon(unsigned kind,int x,int y,uint16_t color){
+ const uint8_t* shape=kind>=MenuDisplay::kIconMenu?smallIcons[kind-MenuDisplay::kIconMenu]:icons[kind-1];
+ for(int py=int(row);py<int(row+kStripRows);++py)if(py>=y&&py<y+7)
+  for(int dx=0;dx<7;++dx)if(shape[py-y]&(1<<(6-dx)))put(x+dx,py,color);
 }
 // Rounded 16x7 switch; k slides the knob from off (0) to on (256).
 MENU_INLINE void toggle(int x0,int top,unsigned k,uint16_t accent,unsigned level){
@@ -229,15 +253,15 @@ MENU_INLINE void header(const Scene& s,int dx,uint16_t accent,unsigned level){
   if(rows(11,12))for(int px=0;px<128;++px){const int fade=255-px*2;if(fade<=0)break;put(dx+px,11,scale(accent,unsigned(fade)*level>>8));}
 }
 // Joystick plot ring: a three-pixel band with half-intensity edges, within (R-2)..(R+2).
-constexpr int kRingR=MenuDisplay::kStickRadius,kRingCore0=(kRingR-1)*(kRingR-1),kRingCore1=(kRingR+1)*(kRingR+1);
-constexpr int kRingSoft0=(kRingR-2)*(kRingR-2)+kRingR,kRingSoft1=(kRingR+2)*(kRingR+2)-kRingR;
+constexpr int kPlotR=MenuDisplay::kStickRadius,kPlotCore0=(kPlotR-1)*(kPlotR-1),kPlotCore1=(kPlotR+1)*(kPlotR+1);
+constexpr int kPlotSoft0=(kPlotR-2)*(kPlotR-2)+kPlotR,kPlotSoft1=(kPlotR+2)*(kPlotR+2)-kPlotR;
 // Ring |x| extent for each row |y|; inner<0 marks a row without ring pixels.
-struct RingSpans { int8_t inner[kRingR+3],outer[kRingR+3]; };
+struct RingSpans { int8_t inner[kPlotR+3],outer[kPlotR+3]; };
 constexpr RingSpans ringSpans(){
   RingSpans spans{};
-  for(int y=0;y<=kRingR+2;++y){
+  for(int y=0;y<=kPlotR+2;++y){
     int inner=-1,outer=-1;
-    for(int x=0;x<=kRingR+2;++x){const int d=x*x+y*y;if(d>=kRingSoft0&&d<=kRingSoft1){if(inner<0)inner=x;outer=x;}}
+    for(int x=0;x<=kPlotR+2;++x){const int d=x*x+y*y;if(d>=kPlotSoft0&&d<=kPlotSoft1){if(inner<0)inner=x;outer=x;}}
     spans.inner[y]=int8_t(inner);spans.outer[y]=int8_t(outer);
   }
   return spans;
@@ -251,7 +275,7 @@ MENU_INLINE void ringPixel(const Scene& s,int dx,int x,int y,int py,uint16_t acc
   else if(s.stickStep==kStickCenterStep){lit=JoystickCalibration::sector(x,y)<filled;on=accent;}
   else if(s.stickStep==kStickRimStep)lit=(s.stickTargets>>JoystickCalibration::sector(x,y))&1;
   uint16_t c=lit?scale(on,glow):kTrack;
-  if(d<kRingCore0||d>kRingCore1)c=scale(c,128);
+  if(d<kPlotCore0||d>kPlotCore1)c=scale(c,128);
   put(dx+kStickX+x,py,c);
 }
 // Joystick plot: step bar, rim ring, crosshair, centered target and cursor.
@@ -262,7 +286,7 @@ MENU_INLINE void stickPlot(const Scene& s,int dx,uint16_t accent){
   using namespace MenuDisplay;
   if(s.stickStep!=kStickCheckStep&&rows(14,16))
     for(int i=0;i<3;++i)rect(dx+4+i*41,14,dx+42+i*41,16,i<s.stickStep?kMint:i==s.stickStep?accent:kFuture);
-  constexpr int cx=kStickX,cy=kStickY,R=kRingR;
+  constexpr int cx=kStickX,cy=kStickY,R=kPlotR;
   if(!rows(cy-R-3,cy+R+4))return;
   const unsigned tri=s.stickPulse<8?s.stickPulse:15u-(s.stickPulse&15);
   const unsigned glow=(s.stickFlags&kStickReady)?176+tri*80/7:256;
@@ -512,25 +536,26 @@ MENU_INLINE void sketchArt(const Scene& s,int dx){
   }
   if(rows(110,112)){rect(dx+14,110,dx+113,112,kFaint);rect(dx+14,110,dx+14+99*s.sketchCountdown/255,112,scale(paper,140));}
 }
-// Performance listening tape: a ring that fills while keys sound and the
-// phrase's length, then the last 20 s scrolling right to left. The phrase a
-// keep would take is paper (dots mark its start), older notes gray, sounding
-// notes white. Everything fades with the Performance text under the hexagon.
+// Performance's recorder, right of the ring: a dot that lights while keys sound,
+// the last 20 s scrolling right to left, and the phrase's length under it. The
+// phrase a keep would take is paper (dots mark its start), older notes gray,
+// sounding notes white.
 MENU_INLINE void sketchTape(const Scene& s,int dx,unsigned level){
   using namespace MenuDisplay;
   const uint16_t paper=accent(Section::Sketchbook);
   const bool sounding=s.sketchFlags&kSketchSounding;
+  constexpr int x0=kTapeLeft,w=kTapeRight-kTapeLeft;
   const int top=int(lineY(6)),cy=top+4;
   if(rows(top,top+10)){
-    const uint16_t c=scale(sounding?paper:kGray,level);
+    const uint16_t c=scale(sounding?accent(Section::Presets):kGray,level);
     for(int py=int(row);py<int(row+kStripRows);++py)if(py>=cy-3&&py<=cy+3)
-      for(int px=4;px<=10;++px){const int d=(px-7)*(px-7)+(py-cy)*(py-cy);if(d<=9+3&&(sounding||d>=4))put(dx+px,py,c);}
-    text(dx+14,top+1,s.lines[6],c);
-    text(dx+127-int(length(s.values[6]))*6,top+1,s.values[6],scale(paper,level));
+      for(int px=-3;px<=3;++px){const int d=px*px+(py-cy)*(py-cy);if(d<=12&&(sounding||d>=5))put(dx+x0+3+px,py,c);}
+    text(dx+x0+10,top+1,s.lines[6],scale(sounding?0xffff:kGray,level));
   }
+  if(rows(kTapeBase+3,kTapeBase+11))text(dx+kTapeRight-int(length(s.values[6]))*6,kTapeBase+3,s.values[6],scale(paper,level));
   if(!rows(kTapeTop,kTapeBase+1))return;
-  span(dx+4,dx+125,kTapeBase,scale(kTrack,level));
-  constexpr int x0=4,w=120,h=kTapeBase-kTapeTop-4;
+  span(dx+x0,dx+x0+w,kTapeBase,scale(kTrack,level));
+  constexpr int h=kTapeBase-kTapeTop-4;
   if(s.sketchPlayhead>=0){
     const int gx=x0+s.sketchPlayhead*w/255-2;const uint16_t dot=scale(paper,115*level/256);
     if(gx>=x0)for(int py=int(row);py<int(row+kStripRows);++py)if(py>=kTapeTop+2&&py<kTapeBase&&!(py&1))put(dx+gx,py,dot);
@@ -538,6 +563,7 @@ MENU_INLINE void sketchTape(const Scene& s,int dx,unsigned level){
   for(unsigned i=0;i<s.sketchRollCount&&i<SketchbookCore::kTapeNotes;++i){
     const auto& n=tapeShown[i];
     const int a=x0+int(n.x0)*w/255;int b=x0+int(n.x1)*w/255-1;if(b<a+1)b=a+1;
+    if(b>=x0+w)b=x0+w-1;
     const int y=kTapeBase-3-int(n.y)*h/255;
     if(!rows(y,y+2))continue;
     const unsigned v=n.level&0x3f;
@@ -545,31 +571,109 @@ MENU_INLINE void sketchTape(const Scene& s,int dx,unsigned level){
     rect(dx+a,y,dx+b+1,y+2,scale(c,level));
   }
 }
+// The hexagon's outline.
+MENU_INLINE void hexOutline(int dx,uint16_t edge){
+  for(unsigned i=0;i<6;++i){
+    const unsigned j=(i+1)%6;const int xi=f.hexX[i]+dx,yi=f.hexY[i],xj=f.hexX[j]+dx,yj=f.hexY[j];
+    // Rasterize only the strip's scanlines; no full-edge walk per strip.
+    const int y0=yi<yj?yi:yj,y1=yi>yj?yi:yj;
+    for(int py=int(row);py<int(row+kStripRows);++py){
+      if(py<y0||py>y1)continue;
+      const int px=xi+(xj-xi)*(py-yi)/(yj-yi);
+      put(px,py,edge);
+      // Shallow edges need a second pixel to remain connected.
+      if(xi!=xj)put(px+(xj>xi?1:-1),py,edge);
+    }
+  }
+}
+// A dot `size` pixels out from its centre and within `limit` squared, over the outline.
+MENU_INLINE void ringDot(int x,int y,int size,int limit,uint16_t color,unsigned level){
+  if(!rows(y-size,y+size+1))return;
+  for(int py=int(row);py<int(row+kStripRows);++py){
+    const int d=py-y;if(d<-size||d>size)continue;
+    for(int px=-size;px<=size;++px)if(px*px+d*d<=limit)blend(x+px,py,color,level);
+  }
+}
+// A line between two of the ring's notes, from one's colour to the other's; `wide` adds a pixel.
+MENU_INLINE void ringLine(int dx,unsigned i,unsigned j,uint16_t c0,uint16_t c1,int wide){
+  int x0=f.noteX[i],y0=f.noteY[i],x1=f.noteX[j],y1=f.noteY[j];
+  if(y0>y1){int t=x0;x0=x1;x1=t;t=y0;y0=y1;y1=t;const uint16_t c=c0;c0=c1;c1=c;}
+  if(!rows(y0,y1+1))return;
+  for(int py=y0<int(row)?int(row):y0;py<=y1&&py<int(row+kStripRows);++py){
+    const int h=y1-y0,xa=h?x0+(x1-x0)*(py-y0)/h:x0<x1?x0:x1,xb=h?(py==y1?xa:x0+(x1-x0)*(py+1-y0)/h):x0<x1?x1:x0;
+    const int a=xa<xb?xa:xb,b=xa<xb?xb:xa;
+    if(h)span(dx+a,dx+(b>a?b:a+1)+wide,py,mix(c0,c1,unsigned((py-y0)*256/h)));
+    else for(int px=a;px<=b;++px)put(dx+px,py,mix(x0<x1?c0:c1,x0<x1?c1:c0,unsigned(b>a?(px-a)*256/(b-a):0)));
+  }
+}
+// The key over the scale's name, in the middle of the ring.
+MENU_INLINE void ringLabel(int dx,unsigned level){
+  constexpr int top=MenuDisplay::kRingY-RingLabel::kRows/2,left=MenuDisplay::kRingX-RingLabel::kMiddle;
+  if(!level||ringShown.notes||!rows(top,top+RingLabel::kRows))return;
+  const uint16_t key=scale(0xffff,level),name=scale(MenuDisplay::accent(MenuDisplay::Section::Scale),level);
+  for(int py=int(row);py<int(row+kStripRows);++py){
+    const int y=py-top;if(y<0||y>=RingLabel::kRows)continue;
+    for(int b=0;b<RingLabel::kBytes;++b)for(unsigned bits=ringShown.label.bits[y][b],x=0;bits;bits=bits<<1&0xff,++x)
+      if(bits&0x80)put(dx+left+b*8+int(x),py,y<int(ringShown.split)?key:name);
+  }
+}
+// Performance's ring inside the outline: the chord's shape, then the steps, then its notes.
+MENU_INLINE void ring(int dx,unsigned level,unsigned rest){
+  if(!level)return;
+  const auto& r=ringShown;const unsigned n=r.notes;
+  if(n>1){
+    // The notes lie in order round a convex outline, so each row of the shape is one span.
+    for(int py=int(row);py<int(row+kStripRows);++py){
+      int lo=1000,hi=-1000;
+      for(unsigned i=0;i<n;++i){
+        const unsigned j=i+1<n?i+1:0;int x0=f.noteX[i],y0=f.noteY[i],x1=f.noteX[j],y1=f.noteY[j];
+        if(y0>y1){int t=x0;x0=x1;x1=t;t=y0;y0=y1;y1=t;}
+        if(py<y0||py>y1)continue;
+        const int xa=y0==y1?x0:x0+(x1-x0)*(py-y0)/(y1-y0),xb=y0==y1?x1:xa;
+        if(xa<lo)lo=xa;if(xb<lo)lo=xb;if(xa>hi)hi=xa;if(xb>hi)hi=xb;
+      }
+      if(hi>=lo)span(dx+lo,dx+hi+1,py,scale(0x21c9,level));
+    }
+    const unsigned edge=level*150>>8;
+    for(unsigned i=0;i<n&&(n>2||!i);++i){const unsigned j=i+1<n?i+1:0;ringLine(dx,i,j,scale(r.note[i].color,edge),scale(r.note[j].color,edge),0);}
+    // Notes in tune with each other, across the shape or along it; finer in a large chord.
+    const uint16_t white=scale(0xffff,level);
+    for(unsigned i=0;i<n;++i)for(unsigned j=i+1;j<n;++j)if(r.pure[i]>>j&1)ringLine(dx,i,j,white,white,n<5);
+  }
+  const unsigned lit=level*rest>>8;
+  // Steps are pluses, or single pixels in a large tuning; the scale's first is a size up.
+  const int size=r.steps<=24?1:0;
+  if(lit)for(unsigned i=0;i<r.steps;++i)ringDot(dx+f.stepX[i],f.stepY[i],i%r.cycle==r.key?1:size,size+(i%r.cycle==r.key),r.step[i].color,lit);
+  for(unsigned i=0;i<n;++i){
+    ringDot(dx+f.noteX[i],f.noteY[i],3,10,r.note[i].color,level);
+    ringDot(dx+f.noteX[i],f.noteY[i],1,1,0xffff,level);
+  }
+}
 // Sound editor art, strip by strip: boxes marked Under, traces, lines, the
 // other boxes, glyphs and labels. Each item is skipped unless it reaches the strip.
-MENU_INLINE void artBox(const MenuDisplay::Art::Box& b,int dx){
+MENU_INLINE void artBox(const MenuDisplay::Art::Box& b,int dx,unsigned level){
   using A=MenuDisplay::Art;
-  const unsigned style=b.style&0x7fu;const int x=dx+b.x,y=b.y,w=b.w,h=b.h;
+  const unsigned style=b.style&0x7fu;const int x=dx+b.x,y=b.y,w=b.w,h=b.h;const uint16_t color=scale(b.color,level);
   if(style==A::Disc){
     if(!rows(y-w,y+w+1))return;
     for(int py=int(row);py<int(row+kStripRows);++py){
       const int d=py-y;if(d<-w||d>w)continue;
-      for(int px=-w;px<=w;++px)if(px*px+d*d<=w*w)put(x+px,py,b.color);
+      for(int px=-w;px<=w;++px)if(px*px+d*d<=w*w)put(x+px,py,color);
     }
     return;
   }
   if(!rows(y,y+h))return;
-  if(style==A::Fill)rect(x,y,x+w,y+h,b.color);
+  if(style==A::Fill)rect(x,y,x+w,y+h,color);
   else if(style==A::Frame){
-    span(x,x+w,y,b.color);span(x,x+w,y+h-1,b.color);
-    for(int py=int(row);py<int(row+kStripRows);++py)if(py>y&&py<y+h-1){put(x,py,b.color);put(x+w-1,py,b.color);}
-  }else if(w>=h){for(int px=0;px<w;px+=2)put(x+px,y,b.color);}
-  else for(int py=int(row);py<int(row+kStripRows);++py)if(py>=y&&py<y+h&&!((py-y)&1))put(x,py,b.color);
+    span(x,x+w,y,color);span(x,x+w,y+h-1,color);
+    for(int py=int(row);py<int(row+kStripRows);++py)if(py>y&&py<y+h-1){put(x,py,color);put(x+w-1,py,color);}
+  }else if(w>=h){for(int px=0;px<w;px+=2)put(x+px,y,color);}
+  else for(int py=int(row);py<int(row+kStripRows);++py)if(py>=y&&py<y+h&&!((py-y)&1))put(x,py,color);
 }
-MENU_INLINE void art(const MenuDisplay::Art& a,int dx){
+MENU_INLINE void art(const MenuDisplay::Art& a,int dx,unsigned level){
   using A=MenuDisplay::Art;
   const int first=int(row),last=int(row+kStripRows)-1;
-  for(unsigned i=0;i<a.boxes;++i)if(a.box[i].style&A::Under)artBox(a.box[i],dx);
+  for(unsigned i=0;i<a.boxes;++i)if(a.box[i].style&A::Under)artBox(a.box[i],dx,level);
   for(unsigned i=0;i<a.traces;++i){
     const auto& t=a.trace[i];
     if(!rows(t.top,int(t.bottom)+1))continue;
@@ -579,10 +683,10 @@ MENU_INLINE void art(const MenuDisplay::Art& a,int dx){
       if(t.fill){
         int f0=v+1,f1=t.base;if(v>t.base){f0=t.base;f1=v-1;}
         if(f0<first)f0=first;if(f1>last)f1=last;
-        for(int py=f0;py<=f1;++py)put(x,py,t.fill);
+        for(int py=f0;py<=f1;++py)put(x,py,scale(t.fill,level));
       }
       int lo=v>p?p+1:v,hi=v<p?p-1:v;if(lo<first)lo=first;if(hi>last)hi=last;
-      for(int py=lo;py<=hi;++py)put(x,py,t.color);
+      for(int py=lo;py<=hi;++py)put(x,py,scale(t.color,level));
     }
   }
   for(unsigned i=0;i<a.lines;++i){
@@ -590,25 +694,25 @@ MENU_INLINE void art(const MenuDisplay::Art& a,int dx){
     int x0=l.x0,y0=l.y0,x1=l.x1,y1=l.y1;
     if(y0>y1){int t=x0;x0=x1;x1=t;t=y0;y0=y1;y1=t;}
     if(!rows(y0,y1+1))continue;
-    if(y0==y1){span(dx+(x0<x1?x0:x1),dx+(x0<x1?x1:x0)+1,y0,l.color);continue;}
+    if(y0==y1){span(dx+(x0<x1?x0:x1),dx+(x0<x1?x1:x0)+1,y0,scale(l.color,level));continue;}
     // Each row spans from where the line enters it to where it leaves.
     for(int py=y0<first?first:y0;py<=y1&&py<=last;++py){
       const int xa=x0+(x1-x0)*(py-y0)/(y1-y0),xb=py==y1?xa:x0+(x1-x0)*(py+1-y0)/(y1-y0);
       const int lo=xa<xb?xa:xb,hi=xa<xb?xb:xa;
-      span(dx+lo,dx+(hi>lo?hi:lo+1),py,l.color);
+      span(dx+lo,dx+(hi>lo?hi:lo+1),py,scale(l.color,level));
     }
   }
-  for(unsigned i=0;i<a.boxes;++i)if(!(a.box[i].style&A::Under))artBox(a.box[i],dx);
+  for(unsigned i=0;i<a.boxes;++i)if(!(a.box[i].style&A::Under))artBox(a.box[i],dx,level);
   for(unsigned i=0;i<a.glyphs;++i){
     const auto& g=a.glyph[i];
     if(!rows(g.y,g.y+8))continue;
     for(int py=first;py<=last;++py)if(py>=g.y&&py<g.y+8)
-      for(int px=0;px<8;++px)if(g.rows[py-g.y]&(0x80u>>px))put(dx+g.x+px,py,g.color);
+      for(int px=0;px<8;++px)if(g.rows[py-g.y]&(0x80u>>px))put(dx+g.x+px,py,scale(g.color,level));
   }
   for(unsigned i=0;i<a.labels;++i){
     const auto& l=a.label[i];
-    if(l.flags&A::Big)bigText(dx+l.x,l.y,l.text,l.color);
-    else text(dx+l.x,l.y,l.text,l.color,128,l.flags&A::Bold);
+    if(l.flags&A::Big)bigText(dx+l.x,l.y,l.text,scale(l.color,level));
+    else text(dx+l.x,l.y,l.text,scale(l.color,level),128,l.flags&A::Bold);
   }
 }
 // A line's level: the page's own fade, then a resting page's for its static content.
@@ -617,11 +721,42 @@ MENU_INLINE unsigned lineLevel(const Scene& s,unsigned line,unsigned level,bool 
   const unsigned bit=1u<<line;
   return (s.restHide&bit)?level*f.hide>>8:(s.restDim&bit)?level*f.dim>>8:level;
 }
+// The quick menu on the grown hexagon: a dot in each section's colour at its
+// vertex, its icon and name inside, and the Sketchbook's notebook in the middle.
+MENU_INLINE void menuHexagon(const Scene& s,int dx,unsigned pulse,unsigned corners,unsigned lit){
+  constexpr int cx[]={64,90,90,64,38,38},ly[]={24,42,79,101,79,42};
+  const char* const labels[]={"Synth","Layout","Tuning","Scale","Colors","Setup"};
+  const int mx=f.hexCx+dx,my=f.hexCy,k=f.hexK;
+  if(corners)for(unsigned i=0;i<6;++i){
+    const unsigned category=MenuNavigation::kQuickCategories[i];
+    const bool selected=int(i)==s.sector;
+    const uint16_t full=MenuDisplay::accent(static_cast<MenuDisplay::Section>(category+1));
+    const char* label=labels[category];const int width=int(length(label))*6;
+    // Each vertex owns a dot; selection changes the dot rather than the edges.
+    const int radius=selected?3:2,vx=f.hexX[i]+dx,vy=f.hexY[i];const uint16_t dot=mix(full,0xffff,pulse/2);
+    for(int py=int(row);py<int(row+kStripRows);++py)if(py>=vy-radius&&py<=vy+radius)
+      for(int px=vx-radius;px<=vx+radius;++px)
+        if((px-vx)*(px-vx)+(py-vy)*(py-vy)<=radius*radius)blend(px,py,dot,corners);
+    if(!lit)continue;
+    const uint16_t color=scale(full,lit);
+    const int lx=mx+((cx[i]-64)*k>>8),lyy=my+((ly[i]-64)*k>>8),left=lx-width/2;
+    if(selected&&rows(lyy-2,lyy+9))rect(left-2,lyy-2,left+width+1,lyy+9,MenuDisplay::shade(color));
+    if(rows(lyy,lyy+8))text(left,lyy,label,selected?color:scale(0xffff,lit));
+    icon(category,lx-3,lyy-9,color);
+  }
+  // The centre opens the Sketchbook: a notebook, lit while no sector is chosen.
+  if(lit&&rows(my-8,my+7)){
+    const bool focus=s.sector<0;const uint16_t ink=scale(focus?kPaper:scale(kPaper,140),lit);
+    rect(mx-4,my-7,mx+5,my+6,focus?scale(MenuDisplay::shade(kPaper),lit):0);
+    span(mx-5,mx+6,my-8,ink);span(mx-5,mx+6,my+6,ink);rect(mx-5,my-8,mx-4,my+7,ink);rect(mx+5,my-8,mx+6,my+7,ink);
+    for(int y=my-6;y<my+6;y+=3){put(mx-7,y,ink);put(mx-6,y,ink);}
+    for(int y=my-4;y<my+5;y+=3)span(mx-2,mx+3,y,scale(ink,180));
+  }
+}
 void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
   const uint16_t accent=MenuDisplay::accent(s.section),tint=MenuDisplay::shade(accent);
-  const int16_t reveal=s.pie?(live?f.reveal:kFull):kFull;
-  // Performance text is gone by the time the hexagon is half seated.
-  const unsigned level=s.pie?(reveal*2>=kFull?0u:unsigned(kFull-reveal*2)*256/kFull):256;
+  // Performance clears before the hexagon carries any names. A page sliding out is seated.
+  const unsigned level=s.pie?(live?f.page:0u):256;
   if(s.selected>=0&&level){
     const unsigned sel=unsigned(s.selected);
     const int h=sel==0?12:sel==kFooter?8:10;
@@ -635,7 +770,7 @@ void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
     const bool footer=line==kFooter;
     const unsigned lv=lineLevel(s,line,level,live);if(!lv)continue;
     if(s.sketch==MenuDisplay::kSketchCard&&line&&!footer)continue; // The card draws its own text.
-    if(s.sketch==MenuDisplay::kSketchTape&&line==6)continue;       // So does the Listening row.
+    if(s.sketch==MenuDisplay::kSketchTape&&line==6)continue;       // So does the Recording row.
     const int top=footer?MenuDisplay::kFooterY:MenuDisplay::lineY(line);
     const int bottom=footer?128:line==0?12:top+MenuDisplay::kRowHeight;
     if(!rows(top,bottom))continue;
@@ -653,7 +788,13 @@ void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
     const int labelRight=turn?turnX-3:valueWidth?valueX-3:128;
     const uint16_t labelColor=scale(s.rowColor[line]?s.rowColor[line]:footer?0xbdf7:0xffff,lv);
     const bool shine=live&&((s.shimmerMask>>line)&1);
-    const int labelX=(s.centerMask>>line)&1?(128-int(length(s.lines[line]))*6+1)/2:footer?1:4;
+    int labelX=(s.centerMask>>line)&1?(128-int(length(s.lines[line]))*6+1)/2:footer?1:4;
+    if(s.icon[line]){
+      // A long name moves both left, so it still ends on the screen.
+      const int most=128-int(length(s.lines[line]))*6+1;
+      labelX=footer?11:most<9?9:most<13?most:13;
+      rowIcon(s.icon[line],dx+labelX-(labelX<11?9:10),textY,labelColor);
+    }
     text(dx+labelX,textY,s.lines[line],labelColor,dx+labelRight,false,shine);
     if(editing)rect(dx+valueX-2,top,dx+128,top+10,scale(0xffff,lv));
     if(turn)turnMark(turn,dx+turnX,top+1,scale(footer?accent:0xffff,lv));
@@ -675,7 +816,9 @@ void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
     }else if(valueWidth){
       // The Sketchbook sound line carries the tuning in amber.
       const bool tuning=(s.sketch==MenuDisplay::kSketchList&&line==4)||(s.sketch==MenuDisplay::kSketchIdea&&line==5);
-      text(dx+valueX,textY,s.values[line],editing?0x0000:scale(footer?accent:tuning?kAmber:0xffff,lv));
+      const bool keep=footer&&s.keepHint;
+      if(keep)rowIcon(MenuDisplay::kIconSketchbook,dx+valueX-10,textY,scale(kPaper,lv));
+      text(dx+valueX,textY,s.values[line],editing?0x0000:scale(keep?kPaper:footer?accent:tuning?kAmber:0xffff,lv));
     }
     if((s.meterMask>>line)&1){
       // Range position on the row's lower edge.
@@ -691,67 +834,23 @@ void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
         if(edge||(py>=87&&py<=92&&px>=11&&px<11+106*progress/100))put(dx+px,py,edge?0xffff:0x07ff);
       }
   }
-  if(s.pie){
-    // Point-up regular hexagon: radius 54, sqrt(3)/2 * 54 rounds to 47. While
-    // seating, vertices, dots, icons and labels scale in toward the center
-    // from 1.75x (only the screen corners) and their colors rise from black;
-    // a held lock (kPressed) sits about 6% inside the seat.
-    constexpr int x[]={64,111,111,64,17,17},y[]={10,37,91,118,91,37};
-    constexpr int cx[]={64,90,90,64,38,38},ly[]={24,42,79,101,79,42};
-    const char* const labels[]={"Synth","Layout","Tuning","Scale","Colors","Setup"};
-    const int k=256+int(kFull-reveal)*192/kFull;
-    const unsigned lit=reveal<=0?0u:reveal>=kFull?256u:unsigned(reveal)*256/kFull;
+  if(s.pie||s.ring){
+    // One hexagon: Performance's ring at rest, the quick menu once grown. A held
+    // lock (kPressed) sits about 6% inside the seat.
+    const unsigned rest=s.ring&&live?f.dim:256;
     // Locking in flashes the outline and dots toward white.
     unsigned pulse=0;
     if(live&&f.lockT>=0&&f.lockT<int(kLockMs)){const unsigned left=kLockMs-unsigned(f.lockT);pulse=255*left*left/(kLockMs*kLockMs);}
-    int X[6],Y[6];
-    for(unsigned i=0;i<6;++i){X[i]=64+((x[i]-64)*k>>8)+dx;Y[i]=64+((y[i]-64)*k>>8);}
-    const uint16_t edge=mix(scale(0x3186,lit),0xffff,pulse*7/10);
-    for(unsigned i=0;i<6;++i){
-      const unsigned j=(i+1)%6;
-      // Rasterize only the strip's scanlines; no full-edge walk per strip.
-      const int y0=Y[i]<Y[j]?Y[i]:Y[j],y1=Y[i]>Y[j]?Y[i]:Y[j];
-      for(int py=int(row);py<int(row+kStripRows);++py){
-        if(py<y0||py>y1)continue;
-        const int px=X[i]+(X[j]-X[i])*(py-Y[i])/(Y[j]-Y[i]);
-        put(px,py,edge);
-        // Shallow edges need a second pixel to remain connected.
-        if(X[i]!=X[j])put(px+(X[j]>X[i]?1:-1),py,edge);
-      }
-    }
-    // All edges go behind all dots, including the closing edge into the top vertex.
-    for(unsigned i=0;i<6;++i){
-      const unsigned category=MenuNavigation::kQuickCategories[i];
-      const bool selected=int(i)==s.sector;
-      const auto section=static_cast<MenuDisplay::Section>(category+1);
-      const uint16_t color=scale(MenuDisplay::accent(section),lit);
-      const char* label=labels[category];const int width=int(length(label))*6;
-      // Each vertex owns a dot; selection changes the dot rather than the edges.
-      const int radius=selected?3:2;const uint16_t dot=mix(color,0xffff,pulse/2);
-      for(int py=int(row);py<int(row+kStripRows);++py)if(py>=Y[i]-radius&&py<=Y[i]+radius)
-        for(int px=X[i]-radius;px<=X[i]+radius;++px)
-          if((px-X[i])*(px-X[i])+(py-Y[i])*(py-Y[i])<=radius*radius)put(px,py,dot);
-      const int lx=64+((cx[i]-64)*k>>8)+dx,lyy=64+((ly[i]-64)*k>>8),left=lx-width/2;
-      if(selected&&rows(lyy-2,lyy+9))rect(left-2,lyy-2,left+width+1,lyy+9,MenuDisplay::shade(color));
-      if(rows(lyy,lyy+8))text(left,lyy,label,selected?color:scale(0xffff,lit));
-      icon(category,lx-3,lyy-9,color);
-    }
-    // The centre opens the Sketchbook: a notebook, lit while no sector is chosen.
-    if(rows(56,71)){
-      const uint16_t paper=MenuDisplay::accent(MenuDisplay::Section::Sketchbook);
-      const bool focus=s.sector<0;const uint16_t ink=scale(focus?paper:scale(paper,140),lit);
-      rect(dx+60,57,dx+69,70,focus?scale(MenuDisplay::shade(paper),lit):0);
-      span(dx+59,dx+70,56,ink);span(dx+59,dx+70,70,ink);rect(dx+59,56,dx+60,71,ink);rect(dx+69,56,dx+70,71,ink);
-      for(int y=58;y<70;y+=3){put(dx+57,y,ink);put(dx+58,y,ink);}
-      for(int y=60;y<69;y+=3)span(dx+62,dx+67,y,scale(ink,180));
-    }
+    hexOutline(dx,mix(scale(0x3186,s.pie?256-(256-rest)*level/256:rest),0xffff,pulse*7/10));
+    if(s.ring){ringLabel(dx,level*rest>>8);ring(dx,s.pie?(live?f.dots:0u):256u,rest);}
+    if(s.pie)menuHexagon(s,dx,pulse,live?f.corners:256u,live?f.names:256u);
   }
   if(s.stick)stickPlot(s,dx,accent);
   if(s.power==MenuDisplay::kPowerGauge)powerGauge(s,dx,accent);
   else if(s.power)powerCard(s,dx,accent);
   if(s.sketch==MenuDisplay::kSketchTape){if(level)sketchTape(s,dx,level);}
   else if(s.sketch)sketchArt(s,dx);
-  if(s.art&&live)art(artShown,dx);
+  if(s.art&&live&&level)art(artShown,dx,level);
   const int8_t load=live?f.load:s.loadProgress;
   if(s.loadProgress>=0&&rows(114,128)){
     // Compact loading footer leaves all ten menu rows readable.
@@ -800,8 +899,9 @@ void MENU_RENDER_RAM overlay(const Scene& s){
         i<unsigned(s.volumeStep)?(s.volumeMuted?MenuDisplay::shade(volumeColor):volumeColor):0x3186);
   }
   // A resting page can take the status icons out with its static content.
-  const unsigned lit=s.noStatus?0u:(s.restHide&MenuDisplay::kRestStatus)?f.hide:256;
-  if(row<12&&!s.noStatus)rect(MenuDisplay::kStatusX,0,128,11,0);
+  // Behind played notes they come back as the menu's names light.
+  const unsigned lit=s.noStatus?(s.pie?f.names:0u):(s.restHide&MenuDisplay::kRestStatus)?f.hide:256;
+  if(row<12&&(lit||!s.noStatus))rect(MenuDisplay::kStatusX,0,128,11,0);
   if(row<12&&lit){
     // Status stays fixed while pages slide underneath it.
     const uint16_t color=scale(s.volumeStep<0?0x8410:0xbdf7,lit),muted=scale(MenuDisplay::accent(MenuDisplay::Section::Presets),lit);
@@ -879,8 +979,9 @@ constexpr int16_t kBoardEdge[kBoardEdges][5]={{-448,449,3550,2044,30},{-422,464,
 constexpr int16_t kScreen[4]={-368,-240,48,48},kSpeaker[4]={-368,32,48,48},kBattery[4]={-368,272,32,144};
 constexpr int kStickX=-368,kStickY=-112,kStickR=40;
 constexpr int kKeyX0=-260,kKeyY0=-405,kKeyPitchX=72,kKeyPitchY=62,kKeyApothem=30;
-// The keys' colours in Wicki-Hayden: each kind of row repeats its own six.
-constexpr uint16_t kKeyColors[2][6]={{0x3d1f,0x52bf,0xa29f,0xf9c8,0xdf11,0x3e8d},{0xe2b9,0xfbaa,0x5eac,0x3e97,0x43df,0x5a5f}};
+// Each key's light, by key: rows of nine and ten in turn, from the top left.
+const uint16_t* turnKeys=nullptr;
+constexpr uint16_t kDarkKey=0x2104; // A dark key still shows where it is.
 MENU_INLINE int clampAlpha(int a){return a<0?0:a>256?256:a;}
 MENU_INLINE int strokeAlpha(int d){if(d<0)d=-d;return clampAlpha(288-d*16);}  // d: sixteenths from the line.
 MENU_INLINE int fillAlpha(int sd){return clampAlpha(128-sd*16);}               // sd: sixteenths, inside negative.
@@ -911,16 +1012,18 @@ MENU_INLINE uint16_t framed(uint16_t c,const int16_t* b,uint16_t color,uint16_t 
 }
 MENU_INLINE uint16_t keyColor(uint16_t c,int x,int y){
   // The nearest centre in the nearest rows, then the hexagon's distance.
-  const int near=(y-kKeyY0+kKeyPitchY*8)/kKeyPitchY-8;int best=1<<20;uint16_t color=0;
+  const int near=(y-kKeyY0+kKeyPitchY*8)/kKeyPitchY-8;int best=1<<20,key=0;
   for(int r=near;r<=near+1;++r){
     if(r<0||r>13)continue;
     const int odd=r&1,x0=kKeyX0+(odd?0:kKeyPitchX/2),last=odd?9:8,from=x-x0+kKeyPitchX/2;
     int col=from<0?0:from/kKeyPitchX;if(col>last)col=last;
     int ax=x-x0-col*kKeyPitchX,ay=y-kKeyY0-r*kKeyPitchY;if(ax<0)ax=-ax;if(ay<0)ay=-ay;
     const int slant=(ax*2048+ay*3547)>>12,d=(ax>slant?ax:slant)-kKeyApothem;
-    if(d<best){best=d;color=kKeyColors[odd][col%6];}
+    if(d<best){best=d;key=r*9+r/2+col;}
   }
-  return best>=8?c:over(c,scale(color,210),fillAlpha(best));
+  if(best>=8)return c;
+  const uint16_t color=turnKeys?turnKeys[key]:0;
+  return over(c,color?scale(color,210):kDarkKey,fillAlpha(best));
 }
 MENU_INLINE uint16_t boardColor(int x,int y){
   const int qx=x>>2,qy=y>>2;const bool inside=onBoard(qx,qy);
@@ -1105,13 +1208,15 @@ bool sameOutside(const Scene& a,const Scene& b,Skip* skip,unsigned count){
 }
 // Strips whose pixels can differ between two scenes of the same page.
 uint16_t changedStrips(const Scene& a,const Scene& b){
-  Skip skip[24];unsigned n=0;
-  for(const Skip s:{SCENE_SKIP(lines),SCENE_SKIP(values),SCENE_SKIP(rowColor),SCENE_SKIP(meter),SCENE_SKIP(meterMask),
-      SCENE_SKIP(toggleMask),SCENE_SKIP(toggleOn),SCENE_SKIP(shimmerMask),SCENE_SKIP(selected),SCENE_SKIP(confirmed),
-      SCENE_SKIP(previewed),SCENE_SKIP(edited),SCENE_SKIP(flashSerial),SCENE_SKIP(progress),SCENE_SKIP(loadProgress),
-      SCENE_SKIP(patchLoading),SCENE_SKIP(turn)})skip[n++]=s;
+  constexpr Skip own[]={SCENE_SKIP(lines),SCENE_SKIP(values),SCENE_SKIP(rowColor),SCENE_SKIP(meter),SCENE_SKIP(meterMask),
+    SCENE_SKIP(toggleMask),SCENE_SKIP(toggleOn),SCENE_SKIP(shimmerMask),SCENE_SKIP(selected),SCENE_SKIP(confirmed),
+    SCENE_SKIP(previewed),SCENE_SKIP(edited),SCENE_SKIP(flashSerial),SCENE_SKIP(progress),SCENE_SKIP(loadProgress),
+    SCENE_SKIP(patchLoading),SCENE_SKIP(turn),SCENE_SKIP(icon),SCENE_SKIP(keepHint)};
+  // The page's own fields, two for a page without the hexagon and four for the tape.
+  Skip skip[sizeof(own)/sizeof(own[0])+2+4];unsigned n=0;
+  for(const Skip& each:own)skip[n++]=each;
   if(!a.pie&&!b.pie){skip[n++]=SCENE_SKIP(sector);skip[n++]=SCENE_SKIP(reveal);}
-  // The listening tape scrolls in its own rows.
+  // The tape scrolls in its own rows.
   const bool tape=a.sketch==MenuDisplay::kSketchTape&&b.sketch==MenuDisplay::kSketchTape;
   if(tape){skip[n++]=SCENE_SKIP(sketchRoll);skip[n++]=SCENE_SKIP(sketchRollCount);skip[n++]=SCENE_SKIP(sketchPlayhead);skip[n++]=SCENE_SKIP(sketchFlags);}
   if(!sameOutside(a,b,skip,n))return kAll;
@@ -1120,12 +1225,14 @@ uint16_t changedStrips(const Scene& a,const Scene& b){
     const uint16_t bit=uint16_t(1u<<i);
     if(strcmp(a.lines[i],b.lines[i])||strcmp(a.values[i],b.values[i])||a.rowColor[i]!=b.rowColor[i]||
        ((a.meterMask^b.meterMask)&bit)||((b.meterMask&bit)&&a.meter[i]!=b.meter[i])||
-       ((a.toggleMask^b.toggleMask)&bit)||((a.toggleOn^b.toggleOn)&bit)||((a.shimmerMask^b.shimmerMask)&bit)||a.turn[i]!=b.turn[i])lines|=bit;
+       a.icon[i]!=b.icon[i]||((a.toggleMask^b.toggleMask)&bit)||((a.toggleOn^b.toggleOn)&bit)||((a.shimmerMask^b.shimmerMask)&bit)||a.turn[i]!=b.turn[i])lines|=bit;
   }
   const auto pair=[&](int8_t x,int8_t y){if(x!=y){if(x>=0)lines|=uint16_t(1u<<x);if(y>=0)lines|=uint16_t(1u<<y);}};
   pair(a.selected,b.selected);pair(a.confirmed,b.confirmed);pair(a.previewed,b.previewed);pair(a.edited,b.edited);
   uint16_t mask=0;
   for(unsigned i=0;i<kRows;++i)if(lines&(1u<<i))mask|=lineStrips(i);
+  if(tape&&strcmp(a.values[6],b.values[6]))mask|=strips(MenuDisplay::kTapeBase+3,MenuDisplay::kTapeBase+11);
+  if(a.keepHint!=b.keepHint)mask|=lineStrips(kFooter);
   if(a.progress!=b.progress)mask|=strips(84,96);
   if(a.loadProgress!=b.loadProgress||a.patchLoading!=b.patchLoading)mask|=strips(112,128);
   if(tape&&(a.sketchRollCount!=b.sketchRollCount||a.sketchPlayhead!=b.sketchPlayhead||a.sketchFlags!=b.sketchFlags||
@@ -1229,6 +1336,36 @@ uint16_t restStrips(uint16_t lines){
   for(unsigned i=0;i<kRows;++i)if(lines&(1u<<i))mask|=lineStrips(i);
   return mask;
 }
+// Rows the ring's dots reach at rest, and those of the steps and outline alone.
+uint16_t ringStrips(){return strips(MenuDisplay::kRingY-MenuDisplay::kRingR-3,MenuDisplay::kRingY+MenuDisplay::kRingR+4);}
+// Smooth start and stop, 0..kFull.
+int32_t smooth(int32_t p){if(p<=0)return 0;if(p>=kFull)return kFull;return p*p/kFull*(3*kFull-2*p)/kFull;}
+// How far `r` is from `a` to `b`, of 256.
+unsigned stage(int r,int a,int b){return r<=a?0u:r>=b?256u:unsigned((r-a)*256/(b-a));}
+// Where the hexagon is this frame and what on it is lit. The reveal runs in
+// turn: the page clears, the ring grows from its corner to the menu's place
+// while its dots give way to the sections', and the names light last.
+void hexFrame(const Scene& s,int reveal){
+  using namespace MenuDisplay;
+  constexpr int ox[]={0,47,47,0,-47,-47},oy[]={-54,-27,27,54,27,-27};
+  const int r=s.pie?reveal:0;
+  // Past the seat the outline presses in, and a release springs just outside it.
+  const bool seated=s.pie&&(s.reveal.curve==kPop||r>kFull);
+  const int32_t grown=seated?kFull:smooth((r-kGrowFrom)*kFull/(kFull-kGrowFrom));
+  const int radius16=kRingR*16+int((kMenuR-kRingR)*16*grown/kFull); // Sixteenths of a pixel.
+  f.hexK=int16_t(radius16*256/(kMenuR*16)+(seated?(kFull-r)*192/kFull:0));
+  f.hexCx=int16_t(kRingX+(64-kRingX)*grown/kFull);f.hexCy=int16_t(kRingY+(64-kRingY)*grown/kFull);
+  for(unsigned i=0;i<6;++i){f.hexX[i]=int16_t(f.hexCx+((ox[i]*f.hexK+128)>>8));f.hexY[i]=int16_t(f.hexCy+((oy[i]*f.hexK+128)>>8));}
+  f.page=uint16_t(256-stage(r,kClearFrom,kClearTo));f.dots=uint16_t(256-stage(r,kClearTo,kNamesFrom));
+  f.corners=uint16_t(seated?256:stage(r,kClearTo,850));f.names=uint16_t(seated?256:stage(r,kNamesFrom,980));
+  if(!s.ring)return;
+  const auto at=[&](uint16_t place,uint8_t& x,uint8_t& y){
+    const unsigned i=place/256u%6,j=(i+1)%6;const int t=place&255;
+    x=uint8_t(f.hexCx+(((ox[i]*(256-t)+ox[j]*t)*f.hexK+32768)>>16));y=uint8_t(f.hexCy+(((oy[i]*(256-t)+oy[j]*t)*f.hexK+32768)>>16));
+  };
+  for(unsigned i=0;i<ringShown.steps;++i)at(ringShown.step[i].place,f.stepX[i],f.stepY[i]);
+  for(unsigned i=0;i<ringShown.notes;++i)at(ringShown.note[i].place,f.noteX[i],f.noteY[i]);
+}
 uint32_t isqrt(uint32_t v){uint32_t r=0;for(uint32_t bit=1u<<30;bit;bit>>=2){if(v>=r+bit){v-=r+bit;r=(r>>1)+bit;}else r>>=1;}return r;}
 // The turn card's values for this frame: brightness, the picture's angle and the arrow.
 void turnFrame(const Scene& s,uint32_t now){
@@ -1287,6 +1424,8 @@ bool latch(const Scene& scene,uint32_t now){
     const size_t bytes=size_t(count)*sizeof(SketchbookCore::RollNote);
     if(memcmp(tapeShown,tapeSource,bytes)){memcpy(tapeShown,tapeSource,bytes);mask|=strips(int(MenuDisplay::lineY(6)),MenuDisplay::kTapeBase+1);}
   }
+  // So does the ring, whose dots can reach past its outline.
+  if(current.ring&&ringSource&&memcmp(&ringShown,ringSource,sizeof(ringShown))){memcpy(&ringShown,ringSource,sizeof(ringShown));mask|=ringStrips();}
   // Editor art latches with its scene and redraws only the rows that changed.
   if(current.art&&artSource){
     const uint16_t changed=artStrips(artShown,*artSource);
@@ -1321,7 +1460,7 @@ bool latch(const Scene& scene,uint32_t now){
     unsigned hide,dim;restLevels(now,hide,dim);
     if((hide!=restHideShown||dim!=restDimShown)&&(first||mask==kAll||(hide==256&&dim==256)||now-restAt>=kShimmerFrameMs)){
       if(hide!=restHideShown)mask|=restStrips(current.restHide);
-      if(dim!=restDimShown)mask|=restStrips(current.restDim);
+      if(dim!=restDimShown)mask|=uint16_t(restStrips(current.restDim)|(current.ring?ringStrips():0));
       restHideShown=uint16_t(hide);restDimShown=uint16_t(dim);restAt=now;
     }
   }
@@ -1333,7 +1472,9 @@ bool latch(const Scene& scene,uint32_t now){
     const int travel=128-128*e/kFull;
     f.dxIn=int16_t(slideDir>0?travel:-travel);f.dxOut=int16_t(slideDir>0?f.dxIn-128:f.dxIn+128);
   }else f.dxIn=f.dxOut=0;
-  f.reveal=current.pie?MenuDisplay::value(current.reveal,now):kFull;
+  // The hexagon on screen: this page's, else the one sliding out.
+  if(current.pie||current.ring)hexFrame(current,MenuDisplay::value(current.reveal,now));
+  else if(sliding&&(outgoing.pie||outgoing.ring))hexFrame(outgoing,kFull);
   f.barY=moving(bar,now)?barValue(bar,now):-1;
   f.lockT=locking?int16_t(now-lockAt):-1;
   f.flash=flashing?uint8_t(200*(kFlashMs-(now-flashAt))/kFlashMs):0;
@@ -1375,6 +1516,8 @@ void rest(bool dimmable){if(dimmable&&!resting)lastTouch=millis();resting=dimmab
 void sleepAfter(uint32_t ms){idleMs=ms;}
 void setTape(const SketchbookCore::RollNote* notes){tapeSource=notes;}
 void setArt(const Art* list){artSource=list;}
+void setRing(const Ring* ring){ringSource=ring;}
+void setTurnKeys(const uint16_t* colors){turnKeys=colors;}
 uint32_t spiHz(){
 #if defined(ARDUINO_ARCH_RP2040)
   return spi_get_baudrate(spi1);

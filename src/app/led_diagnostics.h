@@ -59,6 +59,9 @@ void clearWebColors();
 // The colour a key's light rests at, as RGB565 at full strength, so the screen
 // can name a key in its own colour; 0 for a key that stays dark.
 uint16_t keyColor565(unsigned key);
+// The same light as bright as it rests beside the others: dim where the scale
+// leaves a key out, 0 where it is dark.
+uint16_t keyLight565(unsigned key);
 // Sampler RGB + presence per Hall key; preserves the web/layout palette.
 void setSamplerColors(const uint8_t* colors);
 void clearSamplerColors();

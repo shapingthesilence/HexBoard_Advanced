@@ -18,6 +18,7 @@
 #include "../content/preview.h"
 #include "../content/library.h"
 #include "board_bringup.h"
+#include "led_color.h"
 #include "led_diagnostics.h"
 #include "led_power.h"
 #include "midi_output.h"
@@ -44,6 +45,7 @@ constexpr uint32_t capabilities =
 // The longest frame is Physical Strings' modulation (1804 reply payload bytes);
 // at most 605 USB MIDI packets, inside the transport's bulk queue.
 constexpr unsigned objectCapacity = 16384, frameCapacity = MidiTransport::kMaxSysexBytes;
+constexpr unsigned kIncomingFrameBytes = 750;  // The longest frame known to arrive whole; see the FX rack request.
 Preview active, staging;
 bool activeTwelveEqual=true; // The playing tuning has twelve equal steps (the default layout does).
 HexBoardContent::Key resolved[133];
@@ -114,6 +116,19 @@ uint32_t number(const uint8_t* p, unsigned n) {
     v = (v << 7) | p[i];
   return v;
 }
+// Sixteen-bit words in seven-bit bytes, the first word's high bits first and
+// the last byte padded with zeros: 16 bits take 16/7 bytes instead of three.
+constexpr unsigned packedBytes(unsigned words){return (16*words+6)/7;}
+struct WordPacker {
+  uint8_t* out;uint32_t held=0;unsigned bits=0;
+  void put(uint16_t word){held=(held<<16)|word;bits+=16;while(bits>=7){bits-=7;*out++=uint8_t((held>>bits)&127);}held&=(1u<<bits)-1;}
+  void end(){if(bits)*out++=uint8_t((held<<(7-bits))&127);bits=0;}
+};
+struct WordUnpacker {
+  const uint8_t* in;uint32_t held=0;unsigned bits=0;
+  uint16_t take(){while(bits<16){held=(held<<7)|(*in++&127u);bits+=7;}bits-=16;const uint16_t word=uint16_t(held>>bits);held&=(1u<<bits)-1;return word;}
+  bool clean()const{return !held;}  // The padding of the last byte is zero.
+};
 void encode(uint8_t* p, uint32_t v, unsigned n) {
   for (unsigned i = n; i; --i) {
     p[i - 1] = v & 127;
@@ -447,18 +462,29 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       response(0x38,transaction,live,sizeof(live));return;
     }
     case 10: case 11: {
-      // Order, values, steps and routes, followed by the room schema on writes.
-      constexpr unsigned kOrder=1,kValues=kOrder+MusicalSpi::kFxCount,kValueCount=MusicalSpi::kFxRows*MusicalSpi::kFxParameters;
-      constexpr unsigned kSteps=kValues+3*kValueCount,kRoutes=kSteps+3*MusicalSpi::kVolumeSteps,kSize=kRoutes+3*SynthFx::kTargets*SynthFx::kSources;
+      // Order, values and steps, then routes, followed by the room schema on
+      // writes. The values and the volume steps are sixteen-bit words packed
+      // into seven-bit bytes (WordPacker); the routes are 3-byte words.
+      constexpr unsigned kOrder=1,kWords=kOrder+MusicalSpi::kFxCount,kValueCount=MusicalSpi::kFxRows*MusicalSpi::kFxParameters;
+      constexpr unsigned kRoutes=kWords+packedBytes(kValueCount+MusicalSpi::kVolumeSteps),kSize=kRoutes+3*SynthFx::kTargets*SynthFx::kSources;
       static_assert(kSize+10<=frameCapacity,"FX rack must fit the bounded SysEx frame");
+      // A frame sent to the board must also stay within 750 bytes: a longer one
+      // arrives without its 751st byte (measured over USB from a Mac, December
+      // 27 2026, at every length tried from 755 to 909; the firmware's own
+      // receiver gets what the USB stack hands it). A write is kSize + 2 bytes
+      // in a nine-byte frame: packing the words is what keeps it inside. Replies
+      // of any size up to frameCapacity arrive whole.
+      static_assert(kSize+2+9<=kIncomingFrameBytes,"A rack write must fit the frame the board receives whole");
       if(p[1]==11) {
         if(n!=kSize+2||p[n-1]!=SynthFx::kRoomSchema)break;
         auto& fx=work<MusicalSpi::FxRack>();
         const uint8_t* in=p+1;uint32_t bits=0;
         for(unsigned i=0;i<MusicalSpi::kFxCount;++i){if(in[kOrder+i]>SynthFx::kEffects){bits=~0u;break;}fx.order[i]=in[kOrder+i];bits|=uint32_t(fx.order[i])<<(SynthFx::kOrderBits*i);}
         if(!MusicalSpi::validFxOrder(bits))break;
-        bool valid=true;for(unsigned i=0;i<kValueCount;++i){unsigned v=number(in+kValues+3*i,3);if(v>65535)valid=false;fx.values[i/4][i%4]=v;}
-        for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i){unsigned v=number(in+kSteps+3*i,3);if(v>65535)valid=false;fx.steps[i]=v;}
+        WordUnpacker words{in+kWords};
+        for(unsigned i=0;i<kValueCount;++i)fx.values[i/4][i%4]=words.take();
+        for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)fx.steps[i]=words.take();
+        const bool valid=words.clean();
         for(unsigned t=0;t<SynthFx::kTargets;++t)for(unsigned source=0;source<SynthFx::kSources;++source){fx.routes[t][source]=int32_t(number(in+kRoutes+3*(t*SynthFx::kSources+source),3))-65536;}
         SynthOutput::takeBudgetRejection();
         if(!valid || !SynthOutput::applyFx(fx)){if(SynthOutput::takeBudgetRejection()){nack(requestType,transaction,9);return;}break;}
@@ -467,8 +493,11 @@ void synthRequest(uint16_t transaction, const uint8_t* p, unsigned n) {
       // applyFx owns its copy before the reply reuses the request scratch area.
       const auto& fx=SynthOutput::fxState();
       auto& reply=work<Reply<kSize>>().bytes;
-      reply[0]=SynthFx::kRoomSchema;for(unsigned i=0;i<MusicalSpi::kFxCount;++i)reply[kOrder+i]=fx.order[i];for(unsigned i=0;i<kValueCount;++i)encode(reply+kValues+3*i,fx.values[i/4][i%4],3);
-      for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)encode(reply+kSteps+3*i,fx.steps[i],3);
+      reply[0]=SynthFx::kRoomSchema;for(unsigned i=0;i<MusicalSpi::kFxCount;++i)reply[kOrder+i]=fx.order[i];
+      WordPacker words{reply+kWords};
+      for(unsigned i=0;i<kValueCount;++i)words.put(fx.values[i/4][i%4]);
+      for(unsigned i=0;i<MusicalSpi::kVolumeSteps;++i)words.put(fx.steps[i]);
+      words.end();
       for(unsigned t=0;t<SynthFx::kTargets;++t)for(unsigned source=0;source<SynthFx::kSources;++source)encode(reply+kRoutes+3*(t*SynthFx::kSources+source),fx.routes[t][source]+65536,3);
       response(0x37,transaction,reply,sizeof(reply));return;
     }
@@ -1594,6 +1623,13 @@ bool adjustContentScale(int delta,bool lockRow){
 int contentTranspose(){return active.transpose();}
 int contentMaxTranspose(){return active.maxTranspose();}
 unsigned contentDivisions(){return active.divisions();}
+uint16_t contentRingPlace(int32_t pitch){return active.ringPlace(pitch);}
+unsigned contentRingSteps(){return active.ringSpan().steps;}
+void contentRingStep(unsigned degree,uint16_t& place,uint16_t& color){
+ place=active.ringPlace(active.tone(degree).pitch.q24);
+ const auto c=active.degreeColor(degree);const auto rgb=LedColorMath::hsv(c.hue,c.saturation,c.value);
+ color=uint16_t((rgb.r>>11)<<11|(rgb.g>>10)<<5|rgb.b>>11);
+}
 bool adjustContentTranspose(int delta){
  if(!contentReady||sessionToken||batch||transfer||reading.phase||resolving||contentLoading||contentRequest||settingsSaveRequested||CalibrationLab::active())return false;
  staging=active;staging.transpose(active.transpose()+delta);

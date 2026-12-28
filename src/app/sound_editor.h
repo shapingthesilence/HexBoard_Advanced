@@ -99,6 +99,7 @@ enum class Result : uint8_t { None, Changed, Close, Save };
 bool open(Host& host,uint32_t now);  // False: no memory for a session.
 void close();
 bool isOpen();
+bool edited();  // The open session has changed its sound.
 Result update(Host& host,const Input& in,uint32_t now);
 // draw() fills the Scene and the page's rows and marks; the page's picture is
 // left for drawPicture(), so the two can take a visit each. Nothing may show

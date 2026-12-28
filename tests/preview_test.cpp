@@ -81,6 +81,44 @@ int main() {
   // Root changes scale membership/colors, never pitch. Lock only suppresses
   // out-of-scale notes; All Notes remains playable with lock enabled.
   char keyName[13];preview.keyLabel(keyName,sizeof(keyName));assert(!strcmp(keyName,"3"));preview.scaleOptions(0,false);
+  { // Performance's ring: a key sits at its degree's place round one period, in its light's colour.
+    unsigned seen=0,dim=0;
+    for(unsigned key=0;key<133;++key){const auto k=preview.resolve(key);if(!k.count||k.tones[0].degree==kNoDegree)continue;
+      const unsigned degree=k.tones[0].degree;const auto c=preview.degreeColor(degree);
+      assert(degree<preview.divisions()&&preview.ringPlace(k.tones[0].pitch.q24)==preview.ringPlace(preview.tone(degree).pitch.q24));
+      assert(c.hue==k.color.hue&&c.saturation==k.color.saturation&&c.value<=k.color.value);++seen;}
+    assert(seen&&!preview.ringPlace(preview.tone(0).pitch.q24));
+    for(unsigned d=0;d<preview.divisions();++d){const auto c=preview.degreeColor(d);dim+=c.value<64;assert(!d||preview.ringPlace(preview.tone(d).pitch.q24)>preview.ringPlace(preview.tone(d-1).pitch.q24));}
+    assert(dim&&dim<preview.divisions());
+  }
+  { // The ring spans an octave or what comes nearest one, whatever the tuning repeats at:
+    // every step of every repeat falls on a dot, uneven ones at their own spacing.
+    static Preview other;
+    const auto uneven=[&](std::initializer_list<float> cents){
+      std::vector<uint8_t> b={'H','B','S','1',3,2,0,0};const auto put=[&](uint8_t tag,const void* p,unsigned n){b.push_back(tag);b.push_back(n&255);b.push_back(n>>8);b.insert(b.end(),(const uint8_t*)p,(const uint8_t*)p+n);};
+      const uint8_t id[16]={9,uint8_t(cents.size())},kind=2,midi=60;const uint16_t count=uint16_t(cents.size()),zero=0;const float hz=261.625565f;
+      put(1,"Uneven",6);put(2,id,16);put(3,"/",1);put(0x20,&kind,1);put(0x21,&count,2);put(0x22,&zero,2);put(0x23,&zero,2);put(0x24,&midi,1);put(0x2b,&hz,4);put(0x2c,cents.begin(),count*4u);
+      other.defaults();assert(other.apply(3,b.data(),b.size()));};
+    const auto check=[&](double cents,unsigned steps){
+      const auto span=other.ringSpan();assert(std::abs(span.cents-cents)<.01&&span.steps==steps);
+      const double root=double(other.tone(0).pitch.q24)/MusicalPitch::kScale;
+      for(int s=-40;s<90;++s){
+        if(std::abs(s*other.periodCents()/other.divisions())>6000)continue; // Past what a pitch can hold.
+        const int place=other.ringPlace(other.tone(s).pitch.q24);int apart=9999;
+        for(unsigned d=0;d<steps;++d){const int gap=std::abs(place-int(other.ringPlace(other.tone(d).pitch.q24)));apart=std::min({apart,gap,1536-gap});}
+        assert(apart<=1);
+        const double turns=(double(other.tone(s).pitch.q24)/MusicalPitch::kScale-root)*100/cents;
+        const double off=std::abs((turns-std::floor(turns))*1536-place);assert(std::min(off,1536-off)<.6);
+      }};
+    uneven({112,204,316,386,498,590,702,814,884,1018,1088,1200});check(1200,12);
+    uneven({231,474,717,955,1208});check(1208,5);                                    // A stretched octave.
+    uneven({302,435,737,884,1018,1319,1467,1769,1902});check(1902,9);              // A tritave: no octave to show.
+    uneven({78,156,234,312,390,468,546,624,702});check(1404,18);                   // A fifth, twice round:
+    assert(other.ringPlace(other.tone(9).pitch.q24)==768);                          // not on the root.
+    uneven({78});check(1170,15);uneven({600});check(1200,2);uneven({801});check(801,1);
+    uneven({200,390,500,700,890,1090,1200,1350,1550,1700,1880,2050,2280,2400});check(1200,14); // Two octaves, over each other.
+    uneven({350,1600});check(1600,2);
+  }
   unsigned muted=0;
   for(unsigned key=0;key<133;++key){const auto before=preview.resolve(key);preview.scaleOptions(0,true);const auto locked=preview.resolve(key);preview.scaleOptions(0,false);if(before.count&&!locked.count)++muted;}
   assert(muted>0);

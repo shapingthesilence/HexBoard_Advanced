@@ -14,13 +14,17 @@ constexpr unsigned kLimitUs = 2873;
 // An edit has to fit, or at least not make an over-budget sound any dearer.
 inline bool accepts(unsigned before, unsigned after) { return after <= kLimitUs || after <= before; }
 
-// Distortion, Reverb, Delay, Chorus, Filter, Ensemble, EQ, Crusher.
-constexpr unsigned kEffectUs[SynthFx::kEffects + 1] = {0, 60, 220, 40, 200, 200, 86, 70, 60};
+// Distortion, Reverb, Volume Steps, Chorus, Filter, Ensemble, EQ, Crusher, Delay.
+constexpr unsigned kEffectUs[SynthFx::kEffects + 1] = {0, 60, 220, 40, 200, 200, 86, 70, 60, 170};
 constexpr unsigned kRackConnectionUs = 3;
+// A source on the delay's Time keeps the repeats gliding, and a gliding block
+// fetches up to half as much again from external RAM.
+constexpr unsigned kDelayMovingUs = 45;
 inline unsigned cost(const MusicalSpi::FxRack& rack) {
-  unsigned us = 0;
-  for (auto id : rack.order) if (!SynthFx::bypassed(rack.values[SynthFx::kEqRow4][SynthFx::kBypass], id)) us += kEffectUs[id];
+  unsigned us = 0; bool delay = false;
+  for (auto id : rack.order) if (!SynthFx::bypassed(rack.values[SynthFx::kEqRow4][SynthFx::kBypass], id)) { us += kEffectUs[id]; delay |= id == SynthFx::kDelay; }
   for (const auto& target : rack.routes) for (auto depth : target) us += depth ? kRackConnectionUs : 0;
+  if (delay) for (auto depth : rack.routes[SynthFx::target(SynthFx::kDelayRow * 4 + SynthFx::kDelayTime)]) if (depth) { us += kDelayMovingUs; break; }
   return us;
 }
 
@@ -83,14 +87,25 @@ inline unsigned cost(const Strings& s) {
   const auto on = [&](unsigned id) { return s.parameters[id] > 0 || s.connections(id); };
   const bool bow = s.parameters[ExcitationMode] > 32767;
 
-  unsigned total = us(1250, 650) + (s.rack->values[4][0] ? 145 : 0);  // Eight shared modes.
-  if (bow) total += s.parameters[ExcitationMode]>=kReed && s.parameters[ExcitationMode]<=kEbow ? us(600,150) : us(350,100);
+  // Price two competing peaks. Replacing tails costs more at note start,
+  // while sustained modulation can cost more once all voices are moving.
+  // Only the measured polyphonic string path uses both envelopes.
+  const bool burst = !s.mono && (bow || !s.sample);
+  unsigned running = us(1250, 650), starting = 1820;
+  const auto peaks = [&](unsigned run, unsigned start) { running += run; starting += start; };
+  const auto motion = [&](unsigned run) { peaks(run, 3); };
+  const auto mode = s.parameters[ExcitationMode];
+  unsigned total = s.rack->values[4][0] ? 145 : 0;
+  if (bow) {
+    if (mode >= kReed && mode <= kEbow) peaks(us(600,150),360);
+    else peaks(us(350,100),mode==kBrush ? 150 : 350);
+  }
   else if (s.sample) total += us(770, 200);
   else if (s.parameters[ExcitationMode]==kDoubleStrike) total += us(200, 55);
   else if (s.parameters[ExcitationMode]==kScrape) total += us(60, 20);
   if (on(Drive)) total += stringDriveModel(s.parameters[DriveCharacter])>=6 ? us(350, 90) : us(150, 40);
   if (on(Preparation)) total += us(110, 30);
-  if (s.settings[PhysicalPitch::kPartner]) total += us(310, 80);
+  if (s.settings[PhysicalPitch::kPartner]) peaks(us(310, 80),300);
   bool pairRetune=false;
   for(unsigned row=0;row<PhysicalPitch::kDetailCount;++row){
     if(row<3&&!s.settings[PhysicalPitch::kPartner])continue;
@@ -98,15 +113,19 @@ inline unsigned cost(const Strings& s) {
     for(unsigned i=0;i<PhysicalPitch::kSourceCount;++i)
       count+=s.settings[PhysicalPitch::detailStart(row)+i]!=PhysicalPitch::kNeutral;
     if(row==8){
-      if(count)total+=us(120,40)+count*us(3,1);
+      if(count){motion(us(120,40));total+=count*us(3,1);}
       continue;
     }
     if(row>=4){
-      if(count)total+=3*count+(row==4?(s.rack->values[4][0]?0:145):30);
+      if(count){
+        total+=3*count;
+        if(row!=4)motion(30);
+        else if(!s.rack->values[4][0])total+=145;
+      }
       continue;
     }
     if(row==0&&count)pairRetune=true;
-    if(count)total+=(row==0?us(90,25):us(16,5))+count*us(3,1);
+    if(count){motion(row==0?us(90,25):us(16,5));total+=count*us(3,1);}
     if(row==3&&(count||s.settings[PhysicalPitch::kSurface]))total+=us(145,40);
   }
   if (s.settings[PhysicalPitch::kPickup]) total += us(135, 40);
@@ -126,16 +145,21 @@ inline unsigned cost(const Strings& s) {
     const unsigned start=PhysicalPitch::extension(row);
     unsigned n=0;
     for(unsigned i=1;i<=PhysicalPitch::kExtSources;++i)n+=s.settings[start+i]!=PhysicalPitch::kNeutral;
-    if(n)total+=(row==PhysicalPitch::PairPitch&&!pairRetune?us(90,25):us(16,5))+n*us(3,1);
+    if(n){motion(row==PhysicalPitch::PairPitch&&!pairRetune?us(90,25):us(16,5));total+=n*us(3,1);}
     if(s.settings[start]||n){
-      if(row==PhysicalPitch::PairAM)total+=us(65,20);
-      if(row==PhysicalPitch::PairFeed)total+=us(180,55);
+      if(row==PhysicalPitch::PairAM)peaks(us(65,20),50);
+      if(row==PhysicalPitch::PairFeed){
+        // A strike feeds only its pulse. Continuous exciters can inject every sample.
+        const bool pulse=burst && !bow && !s.parameters[ContactMode] && mode==0;
+        peaks(us(pulse?110:180,55),pulse?45:mode==kBrush?90:bow?280:180);
+      }
       if(row==PhysicalPitch::PairWidth)total+=us(80,25);
-      if(row==PhysicalPitch::Regeneration)total+=us(135,40);
+      if(row==PhysicalPitch::Regeneration)peaks(us(135,40),95);
     }
   }
   if(s.matrix){
     const auto plays=[&](unsigned cell){
+      if(cell>=PhysicalMatrix::kMoreRack)return true;  // A rack connection added since, as the earlier ones below.
       if(cell>=PhysicalMatrix::kExtension)return PhysicalPitch::extensionActive(s.settings,(cell-PhysicalMatrix::kExtension)/PhysicalPitch::kExtSources);
       if(cell>=PhysicalMatrix::kKey){
         const unsigned row=cell-PhysicalMatrix::kKey;
@@ -149,6 +173,6 @@ inline unsigned cost(const Strings& s) {
       if(m[0]&&m[2]&&plays(m[0]-1u))total+=us(m[1]>>4?10:6,3);
     }
   }
-  return total + cost(*s.rack);
+  return total + (burst && starting>running ? starting : running) + cost(*s.rack);
 }
 }

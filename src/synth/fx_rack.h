@@ -3,25 +3,27 @@
 #include <cstdint>
 #include "modulation.h"
 namespace SynthFx {
-constexpr unsigned kSlots=8,kRows=14,kParameters=4,kSources=7,kTargets=20;
+constexpr unsigned kSlots=8,kRows=16,kParameters=4,kSources=7,kTargets=24;
 // Effects 1-4 use rows 0-3. Value row 4 remains Body EQ; filter (5) is row 5,
 // ensemble (6) row 6, EQ (7) row 7 and bitcrusher (8) row 9. Row 8 holds what
 // every sound has whatever its rack contains: input gain, room size and the
 // tilt sources' polarity. Rows 10 and 11 continue the EQ and end with the
 // output gain and Pressure's smoothing; row 12 holds the shelves' Q, the bypass switches and Mod
-// Spring's direction, and row 13 the rest of Mod Spring. Public source IDs
+// Spring's direction, and row 13 the rest of Mod Spring. Rows 14 and 15 are
+// the delay (9): any eight of the nine effects fit the rack. Public source IDs
 // match Physical Strings: tilt X/Y, LFO 1, joystick modulation, expression,
 // Mod Spring and LFO 2.
-constexpr unsigned kEnsemble=6,kEq=7,kCrusher=8,kEffects=8;
+constexpr unsigned kEnsemble=6,kEq=7,kCrusher=8,kDelay=9,kEffects=9;
 constexpr unsigned kOrderBits=4;  // One slot of the packed order.
 constexpr unsigned kShared=8,kInputGain=0,kRoomSize=1,kTiltX=2,kTiltY=3;
-constexpr unsigned kCrusherRow=9,kEqRow2=10,kEqRow3=11,kEqRow4=12,kSpringRow=13;
+constexpr unsigned kCrusherRow=9,kEqRow2=10,kEqRow3=11,kEqRow4=12,kSpringRow=13,kDelayRow=14,kDelayRow2=15;
 // Row 12: low and high shelf Q, one bypass bit per effect (bit id - 1) and
 // Mod Spring's direction. Row 13: Mod Spring's input, return, weight and
 // bounce (see mod_spring.h).
 constexpr unsigned kEqLowQ=0,kEqHighQ=1,kBypass=2,kSpringDirection=3;
 constexpr unsigned kSpringInput=0,kSpringReturn=1,kSpringWeight=2,kSpringBounce=3;
 constexpr bool bypassed(unsigned mask,unsigned id){return id&&((mask>>(id-1))&1);}
+// 23: the delay, as the ninth effect, with two more value rows.
 // 22: LFO 2 as the seventh source.
 // 21: a bypass switch on every effect, Q on both EQ shelves (now second
 // order) and Mod Spring as the sixth source, with its settings.
@@ -30,7 +32,7 @@ constexpr bool bypassed(unsigned mask,unsigned id){return id&&((mask>>(id-1))&1)
 // an exponential scale from Q 0.3.
 // 19: decay runs 50 ms to 8 s on an exponential knob, Room size is its own
 // value, and the rack gained EQ, input gain and tilt polarity.
-constexpr unsigned kRoomSchema=22;
+constexpr unsigned kRoomSchema=23;
 // Amount, decay, tone and width. The original rack default maps to the
 // same feedback and damping in the new controls.
 constexpr uint16_t kRoomDefaults[kParameters]={24000,48589,35535,65535};
@@ -94,6 +96,38 @@ inline float filterResonanceFromLinear(float normalized){const float q=.5f+7.5f*
 inline float crusherBits(float normalized){return 1.f+15.f*normalized;}
 inline float crusherHz(float normalized){return 500.f*std::exp2(6.462707f*normalized);}
 constexpr uint16_t kCrusherDefaults[kParameters]={30583,45254,65535,0};  // 8 bits, 11 kHz, fully wet.
+// Delay. Row 14 holds Time, Feedback, Mix and Tone; row 15 Sync (0 or 1) and
+// the mode. Time is 10 ms to 3 s on an exponential knob; with Sync on, the
+// same knob picks a note length instead, its travel shared equally among the
+// thirteen, and the delay takes that length from the tempo. All four of row
+// 14 are modulation targets: a source on Time moves the time, or with Sync on
+// steps through the note lengths.
+// Each repeat returns at Feedback's level, up to kDelayFeedback. Tone at its
+// centre leaves the repeats as they are; below it each repeat is darker (a
+// low-pass from 20 kHz down to 500 Hz), above it thinner (a high-pass from
+// 20 Hz up to 2 kHz).
+constexpr unsigned kDelayTime=0,kDelayFeedbackValue=1,kDelayMix=2,kDelayTone=3,kDelaySync=0,kDelayMode=1;
+constexpr float kDelayShortest=.01f,kDelayLongest=3.f,kDelayOctaves=8.228819f,kDelayFeedback=.97f;
+inline float delaySeconds(float normalized){return kDelayShortest*std::exp2(kDelayOctaves*normalized);}
+inline float delayLowHz(float tone){return tone>=.5f?20000.f:20000.f*std::exp2(-10.643856f*(.5f-tone));}
+inline float delayHighHz(float tone){return tone<=.5f?20.f:20.f*std::exp2(13.287712f*(tone-.5f));}
+// Note lengths in twenty-fourths of a beat: 1/32, 1/16 triplet, 1/16,
+// 1/8 triplet, dotted 1/16, 1/8, 1/4 triplet, dotted 1/8, 1/4, 1/2 triplet,
+// dotted 1/4, 1/2 and a whole bar of four. A length longer than the delay
+// can hold at the tempo plays at half its length, and half again if need be.
+constexpr unsigned kDelayDivisions=13,kDelayModes=2,kDelayPingPong=1;
+constexpr uint8_t kDelayBeats24[kDelayDivisions]={3,4,6,8,9,12,16,18,24,32,36,48,96};
+// The note length (1 to kDelayDivisions) a Time word picks with Sync on, and
+// the word at the middle of a length's share of the knob.
+constexpr unsigned delayDivision(unsigned word){return 1+(((word>65535?65535:word)*kDelayDivisions)>>16);}
+constexpr uint16_t delayDivisionWord(unsigned division){return uint16_t(((2*division-1)*65536u)/(2*kDelayDivisions));}
+static_assert(delayDivision(0)==1&&delayDivision(65535)==kDelayDivisions&&delayDivision(delayDivisionWord(9))==9,"Time's note lengths");
+constexpr float delaySyncSeconds(unsigned division,unsigned bpm10){
+  float seconds=float(kDelayBeats24[division-1])*25.f/float(bpm10<400?400:bpm10>2400?2400:bpm10);
+  while(seconds>kDelayLongest)seconds*=.5f;
+  return seconds;
+}
+constexpr uint16_t kDelayDefaults[kParameters]={39079,26000,16384,32768},kDelayDefaults2[kParameters]={0,0,0,0};  // 300 ms (a dotted eighth with Sync on), 38%, a quarter wet, flat, Sync off.
 // Distortion. Drive is 0 to 48 dB of gain ahead of the shaper. Once a signal
 // is clipping, more drive adds harmonics but little level, so the shaped
 // signal is turned down by an amount that rises with the first octaves of
@@ -118,9 +152,13 @@ static_assert(sourcesAgree(),"Rack sources");
 constexpr unsigned kSpringSource=5;  // Index of Mod Spring among the rack's sources.
 constexpr unsigned kLfoSource=2,kLfo2Source=6;  // LFO 1 and LFO 2.
 // The first sixteen keep their places from earlier schemas; input gain and the
-// bitcrusher's three values follow.
-constexpr unsigned kTargetIds[kTargets]={0,1,4,5,6,8,9,10,12,13,14,20,21,22,24,25,32,36,37,38};
-constexpr unsigned valueRow(unsigned effect){return effect==kCrusher?kCrusherRow:effect>=5?effect:effect-1;}
+// bitcrusher's three values follow, then the delay's time, feedback, mix and
+// tone. New targets go at the end: stored connections name a target by its
+// value, and SkyBow's matrix by its place here (PhysicalMatrix). Each one adds
+// 21 bytes to Sync's rack write, which must stay within the frame the board
+// receives whole (web_control.cpp): there is room for two more.
+constexpr unsigned kTargetIds[kTargets]={0,1,4,5,6,8,9,10,12,13,14,20,21,22,24,25,32,36,37,38,56,57,58,59};
+constexpr unsigned valueRow(unsigned effect){return effect==kDelay?kDelayRow:effect==kCrusher?kCrusherRow:effect>=5?effect:effect-1;}
 constexpr int target(unsigned parameter){for(unsigned i=0;i<kTargets;++i)if(kTargetIds[i]==parameter)return int(i);return -1;}
 // route(target, source) is a connection's depth word.
 template<class Route> bool validRoutes(Route route){

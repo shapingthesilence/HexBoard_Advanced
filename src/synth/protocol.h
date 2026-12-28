@@ -60,7 +60,10 @@ constexpr Kind OutputFade=Kind(54);
 // brightest level's cycle, returned as CatalogData. value is the table's CRC.
 constexpr Kind ShapeRequest=Kind(55);
 constexpr unsigned kShapeFrames=4,kShapeSamples=32,kShapeTable=16;
-constexpr Kind LfoTempo=Kind(56);  // Rate in millihertz. Zero resumes the patch's rate.
+// The performance clock. value is the LFOs' synced rate in millihertz (zero
+// resumes each patch's rate); pressure is the tempo in tenths of a BPM, for
+// the delay's divisions (zero leaves the last tempo).
+constexpr Kind LfoTempo=Kind(56);
 constexpr Kind FxRoutePair=Kind(57), ModSettingsPair=Kind(58), ModRoutePair=Kind(59);
 // Names of the tables (kind 1) or attack samples (kind 2) in one medium's
 // asset index, for the on-board pickers (asset_index.h), returned as
@@ -283,7 +286,9 @@ struct FxRack {
     {SynthFx::kEqDefaults2[0],SynthFx::kEqDefaults2[1],SynthFx::kEqDefaults2[2],SynthFx::kEqDefaults2[3]},
     {SynthFx::kEqDefaults3[0],SynthFx::kEqDefaults3[1],SynthFx::kEqDefaults3[2],SynthFx::kEqDefaults3[3]},
     {SynthFx::kEqDefaults4[0],SynthFx::kEqDefaults4[1],SynthFx::kEqDefaults4[2],SynthFx::kEqDefaults4[3]},
-    {SynthFx::kSpringDefaults[0],SynthFx::kSpringDefaults[1],SynthFx::kSpringDefaults[2],SynthFx::kSpringDefaults[3]}};
+    {SynthFx::kSpringDefaults[0],SynthFx::kSpringDefaults[1],SynthFx::kSpringDefaults[2],SynthFx::kSpringDefaults[3]},
+    {SynthFx::kDelayDefaults[0],SynthFx::kDelayDefaults[1],SynthFx::kDelayDefaults[2],SynthFx::kDelayDefaults[3]},
+    {SynthFx::kDelayDefaults2[0],SynthFx::kDelayDefaults2[1],SynthFx::kDelayDefaults2[2],SynthFx::kDelayDefaults2[3]}};
   int32_t routes[SynthFx::kTargets][SynthFx::kSources]={};
   uint16_t steps[kVolumeSteps]={65535,0,65535,0,65535,0,65535,0,65535,0,65535,0,65535,0,65535,0};
 };
@@ -294,9 +299,9 @@ constexpr uint32_t fxOrderBits(unsigned a=0,unsigned b=0,unsigned c=0,unsigned d
 }
 inline bool validFxOrder(uint32_t bits) { unsigned seen=0;bool ended=false;for(unsigned i=0;i<kFxCount;++i){unsigned id=(bits>>(SynthFx::kOrderBits*i))&15;if(id>SynthFx::kEffects || (id && (ended || (seen&(1<<id)))))return false;if(!id)ended=true;seen|=1<<id;}return true; }
 // Discrete values: distortion character, step pattern, filter mode, ensemble
-// voices (0: two, 1: four), the two tilt polarities, the bypass bits and Mod
-// Spring's input and direction.
-inline bool validFxValues(const FxRack& f) { return f.values[SynthFx::kEqRow4][SynthFx::kBypass]<(1u<<SynthFx::kEffects)&&f.values[SynthFx::kEqRow4][SynthFx::kSpringDirection]<ModSpring::DirectionCount&&f.values[SynthFx::kSpringRow][SynthFx::kSpringInput]<ModSpring::InputCount&&f.values[0][2]<=4&&f.values[2][3]<=127&&f.values[5][3]<=2&&f.values[6][2]<=1&&f.values[SynthFx::kShared][SynthFx::kTiltX]<=SynthFx::kTiltNegative&&f.values[SynthFx::kShared][SynthFx::kTiltY]<=SynthFx::kTiltNegative; }
+// voices (0: two, 1: four), the two tilt polarities, the bypass bits, Mod
+// Spring's input and direction, and the delay's Sync switch and mode.
+inline bool validFxValues(const FxRack& f) { return f.values[SynthFx::kEqRow4][SynthFx::kBypass]<(1u<<SynthFx::kEffects)&&f.values[SynthFx::kEqRow4][SynthFx::kSpringDirection]<ModSpring::DirectionCount&&f.values[SynthFx::kSpringRow][SynthFx::kSpringInput]<ModSpring::InputCount&&f.values[0][2]<=4&&f.values[2][3]<=127&&f.values[5][3]<=2&&f.values[6][2]<=1&&f.values[SynthFx::kShared][SynthFx::kTiltX]<=SynthFx::kTiltNegative&&f.values[SynthFx::kShared][SynthFx::kTiltY]<=SynthFx::kTiltNegative&&f.values[SynthFx::kDelayRow2][SynthFx::kDelaySync]<=1&&f.values[SynthFx::kDelayRow2][SynthFx::kDelayMode]<SynthFx::kDelayModes; }
 struct Event {
   uint32_t generation = 0, timestamp_us = 0;
   int32_t value = 0;
@@ -352,7 +357,7 @@ inline bool valid(const Frame& f) {
     if(e.kind==CatalogData&&(!e.generation||e.velocity>12||(e.velocity==12&&(e.id||e.pressure||e.timestamp_us||e.value<=0||e.value>255))))return false;
     if(e.kind==OutputGain&&(e.id||e.generation||e.pressure||e.velocity||e.value<0||e.value>12))return false;
     if(e.kind==LeaseHold&&(&e!=f.events||e.id||e.generation||e.pressure||e.velocity||e.timestamp_us||e.value))return false;
-    if(e.kind==LfoTempo&&(e.id||e.generation||e.pressure||e.velocity||e.timestamp_us||e.value<0||e.value>50000))return false;
+    if(e.kind==LfoTempo&&(e.id||e.generation||(e.pressure&&(e.pressure<400||e.pressure>2400))||e.velocity||e.timestamp_us||e.value<0||e.value>50000))return false;
     if(e.kind==OutputFade&&(e.id||e.generation||e.pressure||e.velocity||e.timestamp_us||e.value<0||e.value>kOutputFadeMaxMs))return false;
     if(e.kind==SamplerProgress&&(e.timestamp_us>3||e.pressure>(e.reserved?Sampler::kAssets:Sampler::kResidentAssets)||e.id>e.pressure||e.velocity>Sampler::kHeld||e.value<0||uint32_t(e.value)>e.generation||e.generation>0x40000000u||(e.timestamp_us==2&&(e.id!=e.pressure||!e.id||!e.velocity))))return false;
     if(e.kind==SamplerProgress&&((!e.timestamp_us&&(e.id||e.pressure||e.velocity||e.value||e.generation))||((e.timestamp_us==1||e.timestamp_us==3)&&(!e.pressure||!e.velocity||e.velocity>4))||(e.timestamp_us==2&&uint32_t(e.value)!=e.generation)))return false;

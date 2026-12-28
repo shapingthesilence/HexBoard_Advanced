@@ -73,6 +73,15 @@ have working names:
 defines their controls, defaults and IDs. SkyBow and LunaWave use the rack.
 EmberTape has its own chain in `sampler_effects.h` and shares the reverb.
 
+- The Delay is `rack_delay.h`. Its two three-second lines live in the audio
+  processor's external RAM, which is a serial bus: read and write it in whole
+  runs, one line at a time, as that file does.
+- A new control that takes motion goes at the end of `kTargetIds`. Saved sounds
+  and SkyBow's matrix name targets by their place there.
+- A message sent to the board must stay within 750 bytes: longer ones have
+  arrived with a byte missing. Sync's rack write is 707, and each new target
+  adds 21. `web_control.cpp` refuses to build past the limit.
+
 ## Change lights
 
 `src/app/led_animation.h` holds the animations and `led_color.h` the colors.

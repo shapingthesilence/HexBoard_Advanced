@@ -73,6 +73,16 @@ class Preview {
   // A degree's name: the tuning's own label, else C-first names for twelve
   // degrees and the degree's number otherwise.
   void degreeLabel(unsigned degree,char* out,unsigned size)const;
+  // The Performance ring: step 0 (middle C) at the top, one turn ringSpan().
+  // Where a pitch (Q8.24 MIDI) falls on it, 0 to kRingTurn-1, and a degree's
+  // light colour, its value a quarter where the scale leaves it out.
+  static constexpr unsigned kRingTurn = 1536;
+  uint16_t ringPlace(int32_t pitch) const;
+  // The interval the ring spans: the octave, or for a tuning without one what
+  // comes nearest it and still brings every note back to a step.
+  struct RingSpan { double cents; unsigned steps; };
+  RingSpan ringSpan() const;
+  Color degreeColor(unsigned degree) const;
   // Twelve equal steps to the octave, where chords have their usual names.
   bool twelveEqual()const;
   // The ratios Dynamic JI may use in this tuning, as stored (JiRatios); size 0 without any.

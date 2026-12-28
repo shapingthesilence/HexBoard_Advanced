@@ -18,6 +18,16 @@ void* allocateWith(size_t bytes, uint32_t flags);
 void* allocateZeroed(size_t count, size_t size);
 void* resize(void* memory, size_t bytes);
 void release(void* memory);
+// The same external RAM past the XIP cache, for memory that is read and
+// written in long runs (the rack's delay). Every access to such a block must
+// go this way: the cache would write its own stale copy back over it.
+template<class T> inline T* direct(T* memory) {
+#if defined(ARDUINO_ARCH_RP2040)
+  const uintptr_t address = reinterpret_cast<uintptr_t>(memory);
+  if ((address >> 24) == 0x11) return reinterpret_cast<T*>(address + 0x04000000u);
+#endif
+  return memory;
+}
 uint32_t allocations();   // Requests so far: none may happen while playing.
 uint32_t outstanding();   // Blocks not yet released.
 #ifdef HEXBOARD_HOST_TEST

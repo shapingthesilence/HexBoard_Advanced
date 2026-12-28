@@ -92,7 +92,7 @@ void resolve(){
 }
 namespace PhysicalModulation {
 static void compileMatrix(Workspace& w){
-  using PhysicalMatrix::kAssignments;using PhysicalMatrix::kModifiers;using PhysicalMatrix::kRack;
+  using PhysicalMatrix::kAssignments;using PhysicalMatrix::kModifiers;
   memset(w.shape,0,sizeof(w.shape));memset(w.head,0,sizeof(w.head));memset(w.shaped,0,sizeof(w.shaped));
   w.rackMask=w.inputMask=w.lfoMask=0;
   if(!w.incoming.valid())w.incoming={};
@@ -111,7 +111,7 @@ static void compileMatrix(Workspace& w){
       const unsigned voice=PhysicalMatrix::voiceCell(cell);
       link.next=w.head[voice];w.head[voice]=i+1;
       w.shaped[voice/kColumns]|=1u<<(voice%kColumns);
-    }else if((cell-kRack)/SynthFx::kSources==WavetableSynth::kRackInputTarget)w.inputMask|=1u<<i;
+    }else if(PhysicalMatrix::rackIndex(cell)/SynthFx::kSources==WavetableSynth::kRackInputTarget)w.inputMask|=1u<<i;
     else{w.rackMask|=1u<<i;w.lfoMask|=source==Modulation::Lfo1?1:source==Modulation::Lfo2?2:0;}
   }
 }
@@ -145,7 +145,7 @@ HB_PHYSICAL_HOT __attribute__((flatten)) bool rackScale(float (&scale)[SynthFx::
   for(auto& row:scale)for(auto& v:row)v=1;
   for(unsigned mask=modulation.rackMask;mask;mask&=mask-1){
     const auto& link=modulation.links[__builtin_ctz(mask)];
-    unsigned c=link.cell-PhysicalMatrix::kRack;
+    unsigned c=PhysicalMatrix::rackIndex(link.cell);
     scale[c/SynthFx::kSources][c%SynthFx::kSources]*=factor(link,in);
   }
   return true;
@@ -154,7 +154,7 @@ HB_PHYSICAL_HOT __attribute__((flatten)) float inputGain(const Modulation::Sourc
   float scale[SynthFx::kSources];for(auto& v:scale)v=1;
   for(unsigned mask=modulation.inputMask;mask;mask&=mask-1){
     const auto& link=modulation.links[__builtin_ctz(mask)];
-    scale[(link.cell-PhysicalMatrix::kRack)%SynthFx::kSources]*=factor(link,in);
+    scale[PhysicalMatrix::rackIndex(link.cell)%SynthFx::kSources]*=factor(link,in);
   }
   return RackInputGain::controls.gain(in,scale);
 }

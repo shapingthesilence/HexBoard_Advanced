@@ -402,9 +402,12 @@ int main() {
     named[1]={1200,255,60};named[2]={2400,255,0};named[3]={0,0,255};
     LedDiagnostics::clearSamplerColors();LedDiagnostics::setWebColors(named);
     assert(LedDiagnostics::keyColor565(0)==0xf800&&LedDiagnostics::keyColor565(1)==0x07e0&&LedDiagnostics::keyColor565(2)==0&&LedDiagnostics::keyColor565(3)==0xffff&&LedDiagnostics::keyColor565(kLedCount)==0);
+    // As bright as each rests: the turn card's picture.
+    assert(LedDiagnostics::keyLight565(0)==0xf800&&LedDiagnostics::keyLight565(1)==(15u<<5)&&!LedDiagnostics::keyLight565(2)&&LedDiagnostics::keyLight565(3)==0xffff&&!LedDiagnostics::keyLight565(kLedCount));
     static uint8_t sampled[kLedCount*4]={};sampled[5*4]=10;sampled[5*4+1]=20;sampled[5*4+3]=1;sampled[6*4]=200;
     LedDiagnostics::setSamplerColors(sampled);
     assert(LedDiagnostics::keyColor565(5)==0x7fe0&&LedDiagnostics::keyColor565(6)==0&&LedDiagnostics::keyColor565(0)==0);
+    assert(LedDiagnostics::keyLight565(5)==(1u<<11|5u<<5)&&!LedDiagnostics::keyLight565(6));
     LedDiagnostics::clearSamplerColors();assert(LedDiagnostics::keyColor565(0)==0xf800);
     LedDiagnostics::clearWebColors();assert(LedDiagnostics::keyColor565(0)==(10u<<11|45u<<5|31u));
   }

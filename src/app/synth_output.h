@@ -117,7 +117,7 @@ struct SoundChoice {
 // on the board, named by its CRC32), so it previews, restores and upgrades like
 // a preset. Chosen, it plays as an edited sound: no preset is selected.
 constexpr uint8_t kIdeaSound=4;
-constexpr unsigned kIdeaSoundBytes=6624; // At most.
+constexpr unsigned kIdeaSoundBytes=6880; // At most.
 struct IdeaSounds {
  unsigned (*size)(uint16_t idea,uint8_t& engine)=nullptr; // 0: the idea has no sound of its own.
  bool (*read)(uint16_t idea,unsigned offset,uint8_t* bytes,unsigned count)=nullptr;
@@ -262,8 +262,8 @@ bool faultStopped();
 void cancelRecovery();
 // Why no synth plays, for the display (at most 21 characters); "" while one plays or starts.
 const char* offText();
-// Starts a plain Wavetable sound while the synth is stopped; false otherwise.
-bool startPlainWavetable();
+// Starts a plain LunaWave or SkyBow sound while the synth is stopped; false otherwise.
+bool startPlain(MusicalSpi::Instrument sound);
 bool requestSamplerStart(unsigned source,bool preview=false);
 bool startingSamplerPreview();
 bool restoringSamplerAudition();

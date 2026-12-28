@@ -122,7 +122,10 @@ int main() {
 
   {MusicalSpi::Frame f;f.count=1;auto& e=f.events[0];e.kind=MusicalSpi::LfoTempo;
    for(int milliHz:{0,2000,50000}){e.value=milliHz;MusicalSpi::seal(f);assert(MusicalSpi::valid(f));}
-   e.value=50001;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));}
+   e.value=50001;MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));
+   // The tempo for the delay's divisions rides along: 40 to 240 BPM in tenths, or none.
+   e.value=0;for(int bpm10:{0,400,1200,2400}){e.pressure=uint16_t(bpm10);MusicalSpi::seal(f);assert(MusicalSpi::valid(f));}
+   for(int bpm10:{1,399,2401}){e.pressure=uint16_t(bpm10);MusicalSpi::seal(f);assert(!MusicalSpi::valid(f));}}
 
   {
     using namespace MusicalSpi;
@@ -280,7 +283,8 @@ int main() {
   {Queue gestures;Event a{};a.kind=Rock;a.value=100;Event b=a;b.value=-200;Event note{};note.kind=On;note.id=3;note.velocity=90;
    assert(gestures.push(a)&&gestures.push(b)&&gestures.count==1&&gestures.coalesced==1);assert(gestures.push(note));Event first;assert(gestures.popPriority(first)&&first.kind==On);assert(gestures.pop(first)&&first.kind==Rock&&first.value==-200);}
   event={};event.kind=FxOrder;event.value=1+(2<<4);frame.events[0]=event;seal(frame);assert(valid(frame));
-  frame.events[0].value=1+(1<<3);seal(frame);assert(!valid(frame));
+  frame.events[0].value=SynthFx::kDelay;seal(frame);assert(valid(frame));  // The ninth effect, alone in the rack.
+  frame.events[0].value=SynthFx::kEffects+1;seal(frame);assert(!valid(frame));
   {
     TimedQueue pending;Event pressure;pressure.kind=Pressure;pressure.id=1;pressure.generation=1;
     Event note=pressure;note.kind=On;

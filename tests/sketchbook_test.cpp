@@ -223,7 +223,7 @@ void testRollAndFile(){
   char path[20];fileName(7,path);assert(!strcmp(path,"/sketch/00007.hsk"));fileName(65535,path);assert(!strcmp(path,"/sketch/65535.hsk"));
 }
 }
-// Performance listening tape: the newest 192 keys over the last 20 s.
+// Performance tape: the newest 192 keys over the last 20 s.
 void testTape(){
   auto c=std::make_unique<Capture>();c->reset();Tape t;
   buildTape(*c,1000,t);assert(!t.count&&t.phraseX<0&&!t.phraseMs&&!t.sounding&&!c->heard());
@@ -236,10 +236,10 @@ void testTape(){
   assert(!(t.notes[0].level&kTapePhrase)&&!(t.notes[1].level&kTapePhrase));
   assert((t.notes[2].level&kTapePhrase)&&!(t.notes[2].level&kTapeSounding));
   assert((t.notes[3].level&(kTapePhrase|kTapeSounding))==(kTapePhrase|kTapeSounding)&&t.notes[3].x1==255&&(t.notes[3].level&0x3f)==60);
-  // Positions come from now snapped to a column step (166 ms): 16000 -> 15936.
-  assert(tapeSnap(16000)==15936&&t.notes[0].x0==180&&t.notes[0].x0==tapeX(15936,10000)&&t.notes[2].x0==tapeX(15936,14000));
+  // Positions come from now snapped to a column step (303 ms): 16000 -> 15756.
+  assert(tapeSnap(16000)==15756&&t.notes[0].x0==182&&t.notes[0].x0==tapeX(15756,10000)&&t.notes[2].x0==tapeX(15756,14000));
   assert(t.notes[0].y==0&&t.notes[3].y==255&&t.notes[1].y>0&&t.notes[1].y<t.notes[2].y); // 60..72 fills the height.
-  assert(t.phraseX==tapeX(15936,14000)&&t.phraseMs==2000);
+  assert(t.phraseX==tapeX(15756,14000)&&t.phraseMs==2000);
   // Within one step nothing moves, so the screen has nothing to redraw.
   {Tape u;buildTape(*c,16050,u);assert(!memcmp(u.notes,t.notes,sizeof(t.notes))&&u.phraseX==t.phraseX);}
   c->off(16500,8,30);buildTape(*c,17000,t);

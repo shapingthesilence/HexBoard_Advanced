@@ -16,7 +16,12 @@ inline std::vector<uint8_t> soundState(const ThresholdStrike::Config& velocity,c
     for(auto v:modRoutes)put(uint32_t(v));for(auto v:controllerRoutes)put(uint32_t(v));
     const auto& s=sampleInfo;for(uint32_t v:{uint32_t(s.length),s.crc,uint32_t(s.enabled),uint32_t(s.gain),uint32_t(s.direct),uint32_t(s.loop.start),uint32_t(s.loop.end),uint32_t(s.loop.crossfade),uint32_t(s.loop.mode)})put(v);
   }
-  for(auto v:fx.order)put(v);for(const auto& row:fx.values)for(auto v:row)put(v);for(const auto& row:fx.routes)for(auto v:row)put(uint32_t(v));for(auto v:fx.steps)put(v);
+  // The release hashes stop at the rack's original fourteen value rows and
+  // twenty targets. The delay's rows and targets came later: these files give
+  // the rows their defaults and leave the targets unrouted.
+  {const MusicalSpi::FxRack fresh;for(unsigned i=14;i<MusicalSpi::kFxRows;++i)for(unsigned j=0;j<MusicalSpi::kFxParameters;++j)assert(fx.values[i][j]==fresh.values[i][j]);}
+  for(unsigned t=20;t<SynthFx::kTargets;++t)for(auto v:fx.routes[t])assert(!v);
+  for(auto v:fx.order)put(v);for(unsigned i=0;i<14;++i)for(auto v:fx.values[i])put(v);for(unsigned t=0;t<20;++t)for(auto v:fx.routes[t])put(uint32_t(v));for(auto v:fx.steps)put(v);
   put(monoConfig.flags);put(monoConfig.glideMs);
   const auto& v=velocity;const auto& e=v.engine;
   for(uint32_t x:{uint32_t(e.kind),uint32_t(e.window),uint32_t(e.fixed_velocity),uint32_t(e.curve),uint32_t(e.soft_speed),uint32_t(e.hard_speed),uint32_t(e.soft_distance),uint32_t(e.hard_distance),uint32_t(e.soft_peak),uint32_t(e.hard_peak),uint32_t(e.gesture_drop),uint32_t(e.pulse_us),

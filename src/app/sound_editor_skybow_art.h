@@ -174,9 +174,12 @@ void heroContact(Host& h,Rect r,uint16_t color){
   const uint16_t lit=scale(kWhite,110+unsigned(nearest(145*live(h,cSStrength))));
   box(x0,y,w,1,color);
   if(now.contact==4){
-    const float centre=along(live(h,cSDropCenter)),spread=.45f*live(h,cSDropSpread),rate=.4f+live(h,cSMarbles);
+    const float centre=along(live(h,cSDropCenter)),spread=.45f*live(h,cSDropSpread);
+    // Each marble falls on from where it is, so a rate that moves only changes how fast.
+    auto& fallen=s->b->fallen;
+    fallen+=float(std::min<uint32_t>(s->now-s->b->fallAt,250))*.001f*(.4f+live(h,cSMarbles));fallen-=float(int(fallen));s->b->fallAt=s->now;
     for(int i=0;i<7;++i){
-      const float x=std::clamp(centre+float(i-3)*(1.f/3)*spread,.03f,.97f),fall=fmodf(float(s->now%20000u)*.001f*rate+float(i)*.37f,1.f);
+      const float x=std::clamp(centre+float(i-3)*(1.f/3)*spread,.03f,.97f),fall=fmodf(fallen+float(i)*.37f,1.f);
       disc(x0+nearest(float(w)*x),r.y+4+nearest(float(y-r.y-8)*fall),1+(bowKnob(h,MusicalSpi::MarbleHardness)>.5f),lit);
     }
     const int a=x0+nearest(float(w)*std::clamp(centre-spread,0.f,1.f)),b=x0+nearest(float(w)*std::clamp(centre+spread,0.f,1.f));

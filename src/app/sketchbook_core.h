@@ -11,9 +11,9 @@ constexpr unsigned kCaptureEvents=3072,kIdeaEvents=1536,kMaxIdeas=64,kPhraseStar
 constexpr unsigned kEarlierSteps=4; // Phrases the Kept card's Earlier reaches back before it returns to the latest.
 constexpr unsigned kMaxWords=256,kWordLetters=7,kNameBytes=20,kTextBytes=20,kRollNotes=32;
 constexpr uint32_t kGapMs=2500,kPressureMs=40,kTimeMask=0x0fffffff;
-// Listening tape: the Performance screen's last kTapeMs, from the newest kTapeNotes
+// The tape: the Performance screen's last kTapeMs, from the newest kTapeNotes
 // keys, across kTapeColumns OLED columns.
-constexpr uint32_t kTapeMs=20000;constexpr unsigned kTapeNotes=192,kTapeColumns=120;
+constexpr uint32_t kTapeMs=20000;constexpr unsigned kTapeNotes=192,kTapeColumns=66;
 constexpr uint16_t kPressureStep=1024;
 // Closing notes still held when an idea is kept needs room at the end.
 constexpr unsigned kClosingRoom=kKeys;
@@ -36,7 +36,7 @@ inline uint16_t pitchQ9(double midi){if(!(midi>0))return 0;if(midi>127.998)midi=
 
 // Sequence numbers never wrap in practice (eight-byte events, 32-bit count).
 struct Range { uint32_t begin=0,end=0; bool empty()const{return begin>=end;} uint32_t size()const{return empty()?0:end-begin;} };
-// One played key for the listening tape: its first tone's pitch, open until released.
+// One played key for the tape: its first tone's pitch, open until released.
 struct TapeNote { uint32_t on,off;uint16_t pitch;uint8_t key;uint8_t velocity:7,open:1; };
 static_assert(sizeof(TapeNote)==12,"Tape notes stay twelve bytes");
 
@@ -85,7 +85,7 @@ class Capture {
   }
   void releaseAll(uint32_t now){for(unsigned k=0;k<kKeys;++k)if(heldTones_[k])off(now,k,0);}
   bool keyHeld(unsigned key)const{return key<kKeys&&heldTones_[key];}
-  // Listening tape: newest first; `back` < tapeCount().
+  // The tape: newest first; `back` < tapeCount().
   unsigned tapeCount()const{return tapeHead_<kTapeNotes?tapeHead_:kTapeNotes;}
   const TapeNote& tapeNote(unsigned back)const{return tape_[(tapeHead_-1-back)%kTapeNotes];}
   bool anyPhrase()const{return starts_!=0;}
@@ -350,7 +350,7 @@ template<class Next> void buildRoll(Next next,uint32_t duration,Roll& roll,RollW
   for(auto& o:open)close(o,duration);
 }
 
-// ---- Listening tape ----
+// ---- Performance tape ----
 // Level byte: low six bits velocity/2, plus these flags.
 constexpr uint8_t kTapePhrase=0x80,kTapeSounding=0x40;
 // The Performance screen's tape: x across the kTapeMs ending now (255 = now),
@@ -410,7 +410,7 @@ constexpr uint8_t kSoundChoice=1; // flags: stored sound choice is valid
 // flags: no preset held the sound, so the idea carries its own copy after the
 // events. soundChoice then starts with the sound's patch signature.
 constexpr uint8_t kSoundPatch=2;
-constexpr unsigned kSoundBytes=6624; // Most that copy may take.
+constexpr unsigned kSoundBytes=6880; // Most that copy may take.
 constexpr uint8_t kSetupContent=1; // setupFlags: content IDs are valid
 // ji: Dynamic JI as the idea was played (formerly reserved; zero in older ideas).
 constexpr uint8_t kJiRecorded=1,kJiOn=2;

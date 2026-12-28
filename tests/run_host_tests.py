@@ -93,6 +93,7 @@ suites = {
     'midi_mpe': ['tests/midi_mpe_test.cpp', 'src/musical/layout.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
     'preview': ['tests/preview_test.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
     'note_display': ['tests/note_display_test.cpp'],
+    'ring_label': ['tests/ring_label_test.cpp'],
     'web_control': ['src/content/library.cpp','src/app/motion.cpp', 'tests/web_control_test.cpp', 'src/app/midi_output.cpp', 'src/app/midi_transport.cpp', 'src/app/wired_midi.cpp', 'src/app/wired_io.cpp', 'src/musical/layout.cpp', 'src/content/preview.cpp', 'src/content/tuning.cpp'],
     'profiles': ['tests/velocity_profile_test.cpp', 'src/calibration/linearization_lut.cpp'],
     'led_animation': ['tests/led_animation_test.cpp'],

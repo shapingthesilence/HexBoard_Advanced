@@ -61,6 +61,21 @@ void part(unsigned sector){
 }
 void home(){for(unsigned i=0;i<8&&!page("Hex");++i)left();assert(page("Hex"));}
 uint16_t word(unsigned id){return uint16_t(sound.word(id));}
+// The Menu hint touches no part's name or picture, no trace and no side of the hexagon.
+void menuHintIsClear(){
+  int x=-1,y=0;for(unsigned i=0;i<art.labels;++i)if(!std::strcmp(art.label[i].text,"Menu")){x=art.label[i].x;y=art.label[i].y;}
+  assert(x>=0);const int left=x-7,right=x+24,top=y-2,bottom=y+8;
+  for(unsigned i=0;i<art.labels;++i){
+    const auto& l=art.label[i];if(!std::strcmp(l.text,"Menu"))continue;
+    const int w=int(std::strlen(l.text))*(l.flags&MenuDisplay::Art::Bold?7:6);assert(l.x>right||l.x+w<left||l.y>bottom||l.y+8<top);
+  }
+  for(unsigned i=0;i<art.glyphs;++i){const auto& g=art.glyph[i];assert(g.x>right||g.x+8<left||g.y>bottom||g.y+8<top);}
+  for(unsigned i=0;i<art.traces;++i){const auto& a=art.trace[i];assert(a.x0>right||a.x0+a.count<left||a.top>bottom||a.bottom<top);}
+  for(unsigned i=0;i<art.lines;++i){
+    const auto& l=art.line[i];
+    for(int k=0;k<=64;++k){const int px=l.x0+(l.x1-l.x0)*k/64,py=l.y0+(l.y1-l.y0)*k/64;assert(px<left||px>right||py<top||py>bottom);}
+  }
+}
 void reopen(){SoundEditor::close();sound=FakeSound{};assert(SoundEditor::open(sound,now));rest();}
 }
 int main(){
@@ -70,15 +85,16 @@ int main(){
 
   // The hexagon says what it is and how to leave: it has the quick menu's shape.
   {
-    bool title=false,homeHint=false,menu=false;
+    bool title=false,homeHint=false;
     for(unsigned i=0;i<art.labels;++i){
       const auto& l=art.label[i];
       if(l.y<11)assert(l.x+std::strlen(l.text)*(l.flags&MenuDisplay::Art::Bold?7:6)<=MenuDisplay::kStatusX);
       title|=!std::strcmp(l.text,"Edit sound");
       homeHint|=!std::strcmp(l.text,"Hold: home")&&l.y==MenuDisplay::kFooterY;
-      menu|=!std::strcmp(l.text,"Menu");
     }
-    assert(title&&homeHint&&menu);
+    assert(title&&homeHint);
+    // What a click does stands above what a hold does, clear of every part and the picture.
+    menuHintIsClear();
     assert(art.traces&&art.trace[art.traces-1].color==art.glyph[0].color);
   }
   // A held value lets go on a flick left and opens its motion on a flick
@@ -208,11 +224,11 @@ int main(){
     // A held route opens its connection's page, and the LFO behind it opens from there.
     sound.patch.routes[4]={W::Lfo2,W::Cutoff,9000};
     part(2);right();right();draw();assert(!std::strcmp(scene.lines[6],"LFO 2"));
-    right();right();assert(page("Connection"));draw();assert(!std::strcmp(scene.lines[6],"On")&&!std::strcmp(scene.lines[7],"Curve")&&!std::strcmp(scene.lines[8],"Range")&&!std::strcmp(scene.values[8],"As LFO")&&!std::strcmp(scene.lines[9],"+ Add modifier")&&!std::strcmp(scene.lines[10],"LFO 2"));
+    right();right();assert(page("Connection"));draw();assert(!std::strcmp(scene.lines[6],"On")&&!std::strcmp(scene.lines[7],"Curve")&&!std::strcmp(scene.lines[8],"Range")&&!std::strcmp(scene.values[8],"As LFO")&&!std::strcmp(scene.lines[9],"+ Add modifier")&&!std::strcmp(scene.lines[10],"Remove motion"));
     // An LFO's range follows its own switch until one is chosen here.
     down();down();right();up();draw();assert(!std::strcmp(scene.values[8],"Bipolar")&&W::routeRange(sound.patch,4)==Modulation::Bipolar);
     up();up();assert(W::routeRange(sound.patch,4)==Modulation::Unipolar);left();draw();assert(!std::strcmp(scene.values[8],"Unipolar")&&sound.patch.routes[4].depth==9000&&W::valid(sound.patch));
-    down();down();right();assert(page("LFO 2"));left();assert(page("Connection"));left();assert(page("Control motion"));
+    down();down();down();right();assert(page("LFO 2"));left();assert(page("Connection"));left();assert(page("Control motion"));
     home();
     // All sixteen routes in use: a clear refusal.
     for(unsigned i=0;i<W::kRoutes;++i)sound.patch.routes[i]={W::Velocity,uint8_t(i==0?W::Cutoff:W::Frame+0),1000+int32_t(i)};
@@ -265,6 +281,54 @@ int main(){
     // Removing the connection removes its modifiers.
     right();down();right();assert(m.source==W::Pressure);left();left();assert(page("Control motion"));
     right();for(unsigned i=0;i<46;++i)down();assert(sound.patch.routes[1].depth==0);left();assert(sound.patch.routes[1].source==W::SourceCount&&m.source==W::SourceCount);
+    home();
+    // Remove motion, on the connection's own page, takes it away at once with its
+    // curve, range and modifiers, and one Undo brings all of it back.
+    const auto pick=[](const char* name){for(unsigned i=0;i<12;++i)up();draw();for(unsigned i=0;i<12&&std::strcmp(scene.lines[scene.selected],name);++i){down();draw();}assert(!std::strcmp(scene.lines[scene.selected],name));};
+    const auto undo=[]{home();click();down();right();left();assert(page("Hex"));};
+    for(const bool off:{false,true}){
+      reopen();sound.patch.routes[1]={W::Velocity,W::Cutoff,30000,off};W::setRouteReading(sound.patch,1,2,Modulation::Bipolar);
+      sound.patch.modifiers[3]=W::Modifier{};assert(W::setWord(sound.patch,W::kMatrixBase+6,W::modifierKey(1,W::Pressure,1))&&W::setWord(sound.patch,W::kMatrixBase+7,32768+9000));
+      const auto before=sound.patch;
+      part(2);right();right();draw();right();right();assert(page("Connection"));pick("Remove motion");
+      assert(!std::strcmp(footerRight(),"Remove \x1a")&&scene.rowColor[scene.selected]);
+      right();assert(page("Control motion")&&sound.patch.routes[1].source==W::SourceCount&&sound.patch.modifiers[3].source==W::SourceCount&&W::valid(sound.patch));
+      draw();assert(!std::strcmp(scene.lines[6],"+ Add motion")&&!std::strcmp(footerLeft(),"Motion removed"));
+      undo();assert(!std::memcmp(&sound.patch,&before,sizeof(before)));
+    }
+    // While a depth rests on zero the footer says what letting go does.
+    reopen();sound.patch.routes[1]={W::Velocity,W::Cutoff,655};
+    part(2);right();right();right();draw();assert(!std::strcmp(footerLeft(),"\x1b Done"));
+    down();draw();assert(!sound.patch.routes[1].depth&&!std::strcmp(footerLeft(),"\x1b Remove"));
+    up();draw();assert(!std::strcmp(footerLeft(),"\x1b Done"));down();left();assert(sound.patch.routes[1].source==W::SourceCount);
+    home();
+  }
+  // A bypassed FX connection waits in the session: its depth can be changed,
+  // and it can be removed, without it playing in between.
+  {
+    const unsigned t=unsigned(SynthFx::target(25)),c=W::kRackConnection+t*SynthFx::kSources+3;
+    const auto word=[&]{return sound.effects.routes[t][3];};
+    const auto start=[&]{
+      reopen();sound.patch.routes[0]={};sound.patch.routes[0].source=W::SourceCount;sound.effects.order[0]=SynthFx::kEnsemble;sound.effects.routes[t][3]=20000;
+      assert(W::setWord(sound.patch,W::kMatrixBase,W::modifierKey(c,W::Pedal,0))&&W::setWord(sound.patch,W::kMatrixBase+1,32768+9000));
+      part(5);for(unsigned i=0;i<4;++i)down();right();assert(page("All motion"));click();assert(!word());draw();assert(!std::strcmp(scene.values[1],"+31% off"));
+    };
+    const auto& m=sound.patch.modifiers[0];
+    // Held and let go, it is still there, off, with its modifier.
+    start();right();left();draw();assert(!word()&&!std::strcmp(scene.values[1],"+31% off")&&m.source==W::Pedal);
+    right();up();up();left();draw();assert(!word()&&!std::strcmp(scene.values[1],"+33% off"));
+    click();assert(word()==20000+2*655&&m.source==W::Pedal);
+    // Taken to zero, it goes.
+    start();right();lean(0,kFull,1200);for(unsigned i=0;i<200&&std::strcmp(footerLeft(),"\x1b Remove");++i){up();draw();}
+    left();draw();assert(!word()&&!scene.lines[1][0]&&m.source==W::SourceCount);
+    // Remove motion takes it from the list; Undo brings it back, switched on.
+    start();right();right();assert(page("Connection"));for(unsigned i=0;i<12;++i)down();draw();
+    assert(!std::strcmp(scene.lines[scene.selected],"Remove motion"));right();draw();
+    assert(page("All motion")&&!word()&&!scene.lines[1][0]&&m.source==W::SourceCount);
+    home();click();down();right();left();assert(word()==20000&&m.source==W::Pedal&&W::valid(sound.patch));
+    // The fader's centre key too.
+    start();sound.keys=true;assert(SoundEditor::keyPress(sound,SoundEditor::faderKey(4,0),now)==Result::Changed);sound.keys=false;
+    draw();assert(!word()&&!scene.lines[1][0]&&m.source==W::SourceCount);
     home();
   }
   // Scroll across the patch/rack boundary, including a sparse high slot.
@@ -326,15 +390,67 @@ int main(){
     // Off keeps its place in the rack: it is bypassed.
     up();click();assert(sound.effects.order[0]==1&&SynthFx::bypassed(sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass],1));draw();clickHint("On");assert(!(scene.toggleOn&(1u<<6)));
     click();assert(!SynthFx::bypassed(sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass],1));
-    down();right();assert(page("Reverb"));draw();assert(!std::strcmp(scene.lines[6],"On")&&!std::strcmp(scene.lines[7],"Amount"));
-    down();right();const uint16_t amount=sound.effects.values[1][0];up();assert(sound.effects.values[1][0]==amount+655);
+    down();right();assert(page("Reverb"));draw();assert(!std::strcmp(scene.lines[6],"On")&&!std::strcmp(scene.lines[7],"Order")&&!std::strcmp(scene.values[7],"2 of 2")&&!std::strcmp(scene.lines[8],"Amount"));
+    down();down();right();const uint16_t amount=sound.effects.values[1][0];up();assert(sound.effects.values[1][0]==amount+655);
     right();assert(page("Control motion"));right();assert(page("Add motion"));draw();
     assert(!std::strcmp(scene.lines[3],"X tilt")&&!std::strcmp(scene.lines[8],"Mod Spring")&&!std::strcmp(scene.lines[9],"LFO 2"));
     down();down();right();assert(page("Control motion")&&sound.effects.routes[SynthFx::target(4)][2]==16384);
     lean(0,kFull,800);left();draw();
     home();
     // The rack's own gains are rows of the FX page.
-    part(4);for(unsigned i=0;i<9;++i)down();draw();assert(!std::strcmp(scene.lines[scene.selected],"Output gain")&&!std::strcmp(scene.values[scene.selected],"0.0dB"));
+    part(4);for(unsigned i=0;i<SynthFx::kEffects+1;++i)down();draw();assert(!std::strcmp(scene.lines[scene.selected],"Output gain")&&!std::strcmp(scene.values[scene.selected],"0.0dB"));
+    home();
+  }
+  // The Delay, the ninth effect: its rows, and Sync, a switch that turns Time
+  // into a choice of note lengths, one a flick.
+  {
+    reopen();for(auto& id:sound.effects.order)id=0;sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass]=0;
+    part(4);for(unsigned i=0;i<SynthFx::kDelay-1;++i)down();draw();assert(!std::strcmp(scene.lines[scene.selected],"Delay"));
+    click();assert(sound.effects.order[0]==SynthFx::kDelay&&!sound.effects.order[1]);
+    right();assert(page("Delay"));draw();
+    assert(!std::strcmp(scene.lines[6],"On")&&!std::strcmp(scene.lines[7],"Order")&&!std::strcmp(scene.values[7],"1 of 1"));
+    assert(!std::strcmp(scene.lines[8],"Time")&&!std::strcmp(scene.values[8],"300ms")&&!std::strcmp(scene.lines[9],"Sync"));
+    const auto timeReads=[](const char* text){draw();for(unsigned i=0;i<MenuDisplay::kRows;++i)if(!std::strcmp(scene.lines[i],"Time"))return !std::strcmp(scene.values[i],text);return false;};
+    // A flick right on Sync switches it on: the same Time now reads as a note length.
+    const uint16_t time=sound.effects.values[SynthFx::kDelayRow][SynthFx::kDelayTime];
+    down();down();down();right();assert(sound.effects.values[SynthFx::kDelayRow2][SynthFx::kDelaySync]==1&&sound.effects.values[SynthFx::kDelayRow][SynthFx::kDelayTime]==time);
+    assert(timeReads("1/8 dot"));
+    // Each flick on Time moves one note length and stops at the last.
+    up();right();up();assert(sound.effects.values[SynthFx::kDelayRow][SynthFx::kDelayTime]==SynthFx::delayDivisionWord(9)&&timeReads("1/4"));
+    down();down();assert(timeReads("1/4 trip"));
+    for(unsigned i=0;i<20;++i)up();assert(sound.effects.values[SynthFx::kDelayRow][SynthFx::kDelayTime]==SynthFx::delayDivisionWord(SynthFx::kDelayDivisions)&&timeReads("1 bar"));
+    left();down();right();assert(!sound.effects.values[SynthFx::kDelayRow2][SynthFx::kDelaySync]);
+    // Its knobs take motion like any other effect's: Feedback, from LFO 1.
+    down();right();right();assert(page("Control motion"));right();assert(page("Add motion"));
+    down();down();right();assert(page("Control motion")&&sound.effects.routes[SynthFx::target(SynthFx::kDelayRow*4+SynthFx::kDelayFeedbackValue)][2]==16384);
+    home();
+  }
+
+  // Order, on an effect's page: its place in the rack. Up plays it later, down
+  // earlier; the others close up, keeping their own order, and one Undo takes it back.
+  {
+    const auto order=[]{std::string out;for(const uint8_t id:sound.effects.order){if(!id)break;out+=char('0'+id);}return out;};
+    const auto rack=[](std::initializer_list<uint8_t> ids){unsigned n=0;for(const uint8_t id:ids)sound.effects.order[n++]=id;};
+    reopen();rack({4,1,2,7});sound.effects.values[SynthFx::kEqRow4][SynthFx::kBypass]=1u<<1; // Reverb is off, in its place.
+    const auto values=sound.effects;
+    part(4);down();right();assert(page("Reverb"));down();draw();assert(!std::strcmp(scene.lines[7],"Order")&&!std::strcmp(scene.values[7],"3 of 4"));
+    assert(!std::strcmp(footerRight(),"Edit \x1a"));
+    right();up();assert(order()=="4172");up();assert(order()=="4172"); // The end of the rack.
+    down();down();down();assert(order()=="2417");down();assert(order()=="2417");
+    draw();assert(!std::strcmp(scene.values[7],"1 of 4")&&scene.edited==scene.selected);left();
+    assert(!std::memcmp(sound.effects.values,values.values,sizeof(values.values))&&!std::memcmp(sound.effects.routes,values.routes,sizeof(values.routes)));
+    // The fader keys: a key for each place.
+    sound.keys=true;assert(SoundEditor::keyPress(sound,SoundEditor::faderKey(2,0),now)==Result::Changed&&order()=="4127");
+    SoundEditor::keyPress(sound,SoundEditor::faderKey(4,0),now);assert(order()=="4127");sound.keys=false;
+    home();click();draw();assert(!std::strcmp(scene.values[5],"FX order"));
+    down();right();assert(order()=="2417");right();assert(order()=="4127");left();
+    // An effect that is not in the rack has no place: the row says how to give it one.
+    part(4);right();assert(page("Distortion"));left();for(unsigned i=0;i<2;++i)down();right();assert(page("Volume Steps"));
+    down();draw();assert(!std::strcmp(scene.values[7],"-"));const std::string was=order();
+    right();draw();assert(scene.edited<0&&!std::strcmp(footerLeft(),"Turn it on first")&&order()==was);
+    up();right();down();rest(200);draw();assert(!std::strcmp(scene.values[7],"5 of 5")&&order()==was+"3");
+    // A busy link moves nothing.
+    sound.busy=true;right();down();assert(order()==was+"3");sound.busy=false;
     home();
   }
 

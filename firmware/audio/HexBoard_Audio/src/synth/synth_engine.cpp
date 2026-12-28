@@ -111,7 +111,7 @@ void resetForPreset(){
  PhysicalEngine::resetForPreset();
 }
 void event(const MusicalSpi::Event& e) {
-  if(e.kind==MusicalSpi::LfoTempo){Modulators::setTempoRate(e.value*.001f);return;}
+  if(e.kind==MusicalSpi::LfoTempo){Modulators::setTempoRate(e.value*.001f);if(e.pressure)SynthRack::tempo(e.pressure);return;}
   if(e.kind==MusicalSpi::OutputGain)return;  // Retired: the speaker drive follows the volume on this board.
   if(selected==Sound::Sampler){SamplerEngine::event(e);return;}
   if(selected==Sound::Wavetable){

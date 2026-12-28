@@ -23,6 +23,7 @@ using SynthRack::Eq;
 using SynthRack::Bell;
 SynthRack::State* state = nullptr;
 bool splitRuns = true;  // Diagnostic A/B switch; see SynthRack::split.
+uint16_t tempoBpm10 = 1200;  // Outlives a rack: the clock sends a tempo only when it changes.
 // The longest ensemble tap is about 20.3 ms (base plus depth), ~900 frames.
 constexpr unsigned kEnsembleFrames = SynthEnsemble::kRingFrames;
 
@@ -82,6 +83,7 @@ void clearFx(unsigned id) {
   if (id == SynthFx::kEnsemble) { std::fill_n(s.ensembleRing, kEnsembleFrames, 0.f); s.ensemble2.write = s.ensemble4.write = 0; }
   if (id == SynthFx::kEq) std::memset(s.eq, 0, sizeof(s.eq));
   if (id == SynthFx::kCrusher) std::memset(s.crush, 0, sizeof(s.crush));
+  if (id == SynthFx::kDelay) s.delay.clear();
 }
 void configure() {
   const auto& values = state->activeFx.values;
@@ -102,6 +104,14 @@ __attribute__((noinline))
 #endif
 float distortionLevel(const FxRack& rack, float drive) {
   return SynthFx::distortionOutput(rack.values[0][SynthFx::kDistortionOutput]) * SynthFx::distortionTrim(std::clamp(drive, 0.f, 1.f)) / kDistortionLevelScale;
+}
+// Control rate: the delay's time, from a note length (0: none) and the tempo
+// or from Time. Called when one of them has moved; the lengths are a flash table.
+#if defined(ARDUINO_ARCH_RP2040)
+__attribute__((noinline))
+#endif
+float delayTime(unsigned division, unsigned bpm10, float time) {
+  return division ? SynthFx::delaySyncSeconds(division, bpm10) : SynthFx::delaySeconds(time);
 }
 Bell peaking(float gain, float hz, float q) {
   Bell bell; const float amplitude = std::sqrt(gain), w = 6.283185307f * std::min(hz, 20000.f) / kRate;
@@ -202,6 +212,10 @@ bool begin(const Host& host, State* memory) {
   FailureProbe::mark(9);
   if (!state->reverb.begin()) { FailureProbe::note(8); end(); return false; }
   FailureProbe::mark(8);
+  // The delay's lines live in external RAM. Without them the effect passes
+  // its input through, and the rest of the rack still starts.
+  state->delayMemory = SynthMemory::allocateWith(RackDelay::kBytes, SynthMemory::kExternalRam);
+  if (state->delayMemory) state->delay.ring = SynthMemory::direct(reinterpret_cast<float*>(static_cast<uint8_t*>(state->delayMemory) + RackDelay::kGuardBytes));
   std::fill_n(state->ensembleRing, kEnsembleFrames, 0.f);
   state->ensemble2.ring = state->ensemble4.ring = state->ensembleRing; state->ensemble2.mask = state->ensemble4.mask = kEnsembleFrames - 1;
   resetSmoothing();
@@ -211,6 +225,7 @@ void end() {
   RackInputGain::controls={};
   if (!state) return;
   state->reverb.end();
+  SynthMemory::release(state->delayMemory);
   for (auto* line : state->chorus) SynthMemory::release(line);
   SynthMemory::release(state->ensembleRing);
   void* storage = state->ownsMemory ? state : nullptr;
@@ -221,6 +236,7 @@ bool ready() { return state != nullptr; }
 const FxRack& active() { return state->activeFx; }
 Telemetry telemetry() { return state ? state->stats : Telemetry{}; }
 void split(bool enabled) { splitRuns = enabled; }
+void tempo(unsigned bpm10) { tempoBpm10 = uint16_t(bpm10); }
 bool event(const MusicalSpi::Event& e) {
   if (!state) return false;
   auto& s = *state;
@@ -267,8 +283,9 @@ void start(unsigned mask) {
 #endif
 // Distortion, volume steps, chorus, filter, EQ and bitcrusher treat the channels
 // independently; a run of them can split left/right across both audio cores.
-// Reverb mixes the channels and runs on core 0; the ensemble splits its frames
-// instead (see ensembleSpan). Each channel does the
+// Reverb mixes the channels and runs on core 0, as does the delay, whose
+// external RAM is one bus; the ensemble splits its frames instead (see
+// ensembleSpan). Each channel does the
 // same arithmetic in the same order as one core would, so output is identical.
 constexpr bool perChannel(unsigned id) { return id == 1 || id == 3 || id == 4 || id == 5 || id == SynthFx::kEq || id == SynthFx::kCrusher; }
 struct ChannelRun {
@@ -280,6 +297,8 @@ struct ChannelRun {
   Eq eq; float eqValues[kEqValues] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   // Bitcrusher: cycles of the reduced rate per sample, and quantizer steps per unit.
   float crushStep = 1, crushLevels = 32768;
+  // The delay's time last worked out, and the Time, division and tempo it was for.
+  float delaySeconds = 0, delayKnob = -1; uint16_t delayDivision = 0, delayTempo = 0;
   unsigned bypass = 0;  // One bit per effect switched off (bit id - 1).
   float peaks[2][SynthFx::kEffects] = {};
 };
@@ -397,6 +416,9 @@ HB_RACK_HOT void process(Fixed::Sample* samples, unsigned len) {
   }
   targets[SynthFx::kDistortionOutput] = run.distortionTarget;
   for (unsigned i = 0; i < kValues; ++i) { auto& smooth = s.fxSmoothed[i / kP][i % kP]; smooth += .15f * (std::clamp(targets[i], 0.f, 1.f) - smooth); }
+  // The delay's Time as set and moved, before smoothing: with Sync on it
+  // names a note length, and a smoothed value would pass through others.
+  const float delayPosition = std::clamp(targets[SynthFx::kDelayRow * kP + SynthFx::kDelayTime], 0.f, 1.f);
   const unsigned bypass = run.bypass = s.activeFx.values[SynthFx::kEqRow4][SynthFx::kBypass];
   bool reverb = false; for (auto id : s.activeFx.order) reverb |= id == 2 && !SynthFx::bypassed(bypass, 2);
   if (!reverb) s.reverb.serviceFlush();
@@ -444,6 +466,19 @@ HB_RACK_HOT void process(Fixed::Sample* samples, unsigned len) {
     const auto* v = s.fxSmoothed[SynthFx::valueRow(id)];
     if (id == SynthFx::kEnsemble) {
       if (s.activeFx.values[SynthFx::kEnsemble][2]) ensemble(s.ensemble4, samples, len, v); else ensemble(s.ensemble2, samples, len, v);
+    } else if (id == SynthFx::kDelay) {
+      // With Sync on, Time picks a note length and the performance clock
+      // gives its time: read unsmoothed, so a turn of the knob or a moving
+      // source lands on one length instead of passing through those between.
+      // Otherwise Time is the time.
+      const uint16_t* choice = s.activeFx.values[SynthFx::kDelayRow2];
+      const uint16_t division = choice[SynthFx::kDelaySync] ? uint16_t(SynthFx::delayDivision(unsigned(delayPosition * 65535.f + .5f))) : 0;
+      const float knob = division ? 0 : v[SynthFx::kDelayTime];
+      if (division != run.delayDivision || tempoBpm10 != run.delayTempo || knob != run.delayKnob) {
+        run.delayDivision = division; run.delayTempo = tempoBpm10; run.delayKnob = knob;
+        run.delaySeconds = delayTime(division, tempoBpm10, knob);
+      }
+      RackDelay::process(s.delay, samples, samples + len, s.delayWet, run.delaySeconds, v[SynthFx::kDelayFeedbackValue], v[SynthFx::kDelayMix], v[SynthFx::kDelayTone], choice[SynthFx::kDelayMode] == SynthFx::kDelayPingPong);
     } else {
       s.reverb.process(samples, samples + len, len, v[0], v[1], v[2], v[3], s.fxSmoothed[SynthFx::kShared][SynthFx::kRoomSize]);
     }

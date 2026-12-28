@@ -79,6 +79,16 @@ int main(){
   // A motion page returns to Dynamic JI, which returns to the list that opened it.
   for(auto motion:{Page::RetuneMotion,Page::PurityMotion}){State ji;ji.page=motion;ji.parent=Page::Content;ji.update({0,0,false,true},0);ji.update({-1800,0,false,true},1);assert(ji.page==Page::DynamicJi);
    ji.update({0,0,false,true},2);ji.update({-1800,0,false,true},3);assert(ji.page==Page::Content);}
+  // Back lands on the row that was left, on every page on the way out; a table
+  // that lost rows meanwhile clamps, and the quick menu opens a page at its top.
+  {State b;uint32_t at=0;auto go=[&](int x,int y){at+=10;b.update({0,0,false,true},at);at+=10;const auto a=b.update({int16_t(x),int16_t(y),false,true},at);at+=10;b.update({0,0,false,true},at);return a;};
+   b.page=Page::Settings;for(unsigned i=0;i<7;++i)go(0,1800);assert(b.row==7&&go(1800,0)==Action::Select);
+   b.parent=Page::Settings;b.page=Page::Power;b.row=0;go(0,1800);go(0,1800);assert(b.row==2);
+   go(-1800,0);assert(b.page==Page::Settings&&b.row==7&&b.move==0);
+   go(-1800,0);assert(b.page==Page::Quick);go(-1774,1024);assert(b.page==Page::Settings&&b.row==0);
+   b.page=Page::Synth;b.row=2;go(0,0);b.page=Page::PresetLibrary;b.row=0;b.contentRows=9;go(0,1800);go(0,1800);go(0,1800);assert(b.row==3);
+   b.page=Page::PresetLibraryFolder;b.row=0;go(0,1800);go(-1800,0);assert(b.page==Page::PresetLibrary&&b.row==3);go(-1800,0);assert(b.page==Page::Synth&&b.row==2);
+   b.row=40;b.update({0,0,false,true},at+1);b.returnTo(Page::Synth);assert(b.row==2);}
   State calibration;calibration.page=Page::Calibration;calibration.update({0,0,false,true},0);
   assert(calibration.update({1800,0,false,true},1)==Action::Select);
   assert(calibration.update({1800,0,false,true},1000)==Action::None);
@@ -86,7 +96,7 @@ int main(){
   calibration.update({0,0,false,true},1003);assert(calibration.update({0,1800,false,true},1004)==Action::Decrease);
   calibration.update({0,0,false,true},1005);assert(calibration.update({-1800,0,false,true},1006)==Action::Back&&calibration.page==Page::Calibration);
   longList.page=Page::Midi;longList.parent=Page::Settings;longList.row=1;
-  longList.update({-1800,0,false,true},30);assert(longList.page==Page::Settings&&longList.row==0);
+  longList.update({-1800,0,false,true},30);assert(longList.page==Page::Settings&&longList.row==kSettings-1); // The row it was left on.
   longList.wake();longList.update({1800,0,true,true},31);longList.update({1800,0,true,true},900);
   assert(longList.page==Page::Settings); // Wake press cannot toggle/change a hidden menu.
   State colors;colors.page=Page::Lights;colors.update({0,0,false,true},0);colors.update({-1800,0,false,true},1);assert(colors.page==Page::Quick);

@@ -238,6 +238,23 @@ int main(){
     pick("Mode");assert(!std::strcmp(shown(),"Rattle"));right();tap();left();assert(contactMode(uint16_t(parameter(ContactMode)))==3&&!std::strcmp(shown(),"Mute"));
     assert(rows()==6&&!has("Gravity"));
     pick("Mode");right();tap();left();assert(contactMode(uint16_t(parameter(ContactMode)))==4&&rows()==11&&has("Drop center")&&has("Marble")&&!has("Clearance"));
+    // Marbles fall on from where they are when their rate changes, and wherever the clock is: none jumps.
+    {
+      int was[7]={},most=0,fell=0;
+      const auto look=[&](bool compare){
+        draw();unsigned n=0;
+        for(unsigned i=0;i<art.boxes&&n<7;++i){
+          if(art.box[i].style!=MenuDisplay::Art::Disc)continue;
+          const int y=art.box[i].y,d=y-was[n];was[n++]=y;
+          if(compare&&d>=0){most=std::max(most,d);fell+=d;}  // Upward is a marble starting again at the top.
+          else if(compare)assert(-d>10);
+        }
+        assert(n==7);
+      };
+      const uint16_t rate=uint16_t(parameter(MarbleRate));now=19000;step();look(false);
+      for(unsigned i=0;i<200;++i){sound.strings.parameters[MarbleRate]=uint16_t(i%2?65535-i*40:i*300);step();look(true);}
+      assert(now>20000&&most<=2&&fell>50);sound.strings.parameters[MarbleRate]=rate;
+    }
     pick("Starts");assert(!std::strcmp(shown(),"Note on"));right();tap();left();assert(parameter(ContactStart)==65535&&!std::strcmp(shown(),"Note off"));
     click();draw();assert(std::string(scene.lines[10]).find("Drop center")!=std::string::npos);click();
     home();
@@ -288,6 +305,25 @@ int main(){
     right();assert(page("Modifier"));pick("Curve");right();tap();left();assert(sound.matrix.modifier(0)[1]>>4==1);
     pick("Remove");right();assert(page("Connection")&&modifiers()==0);
     left();assert(page("Control motion"));
+    // Remove motion takes it away with its curve, range and modifiers, playing
+    // or bypassed, and one Undo brings back all of it.
+    for(const bool off:{false,true}){
+      const auto route=sound.strings.routes[3*Stiffness];const auto matrix=sound.matrix;assert(route);
+      if(off){pick("Velocity");click();assert(!sound.strings.routes[3*Stiffness]);}
+      pick("Velocity");right();right();assert(page("Connection"));pick("Remove motion");right();assert(page("Control motion"));
+      assert(!sound.strings.routes[3*Stiffness]&&curves()==0);draw();assert(!std::strcmp(scene.lines[scene.selected],"+ Add motion")&&rows()==1);
+      home();click();pick("Undo");right();left();rest();
+      assert(sound.strings.routes[3*Stiffness]==route&&!std::memcmp(&sound.matrix,&matrix,sizeof(matrix)));
+      part(1);pick("Stiffness");right();right();assert(page("Control motion")&&rows()==2);
+    }
+    // A bypassed one leaned past zero stops there as a playing one does, and goes when it is let go.
+    {
+      const auto route=sound.strings.routes[3*Stiffness];const auto matrix=sound.matrix;
+      pick("Velocity");click();right();for(unsigned i=0;i<120&&std::strcmp(shown(),"0% off");++i){tap(kFull);draw();}
+      assert(!std::strcmp(shown(),"0% off")&&!sound.strings.routes[3*Stiffness]);
+      left();rest();draw();assert(!std::strcmp(scene.lines[scene.selected],"+ Add motion")&&rows()==1&&curves()==0);
+      sound.strings.routes[3*Stiffness]=route;sound.matrix=matrix;rest();rest();
+    }
     // Taken to zero and let go, it goes, with its curve.
     sound.strings.routes[3*Stiffness]=Modulation::depthWord(655,Modulation::Bipolar);rest();
     pick("Velocity");right();tap(kFull);draw();assert(!std::strcmp(scene.lines[scene.selected],"Velocity"));  // Still listed while it is held.
@@ -353,12 +389,14 @@ int main(){
   reopen();
   // A change the DSP estimate refuses says so and leaves the sound as it was.
   {
-    sound.strings.parameters[ExcitationMode]=kReed;sound.strings.settings[PP::kPickup]=1;sound.strings.parameters[Drive]=30000;sound.strings.parameters[DriveCharacter]=kPickupFuzz;
+    sound.strings.parameters[ExcitationMode]=kReed;sound.strings.parameters[Drive]=30000;sound.strings.parameters[DriveCharacter]=kPickupFuzz;
     sound.strings.parameters[ContactMode]=65535;sound.strings.parameters[Irregularity]=20000;sound.strings.settings[PP::extension(PP::Regeneration)]=20000;
     sound.strings.settings[PP::extension(PP::PairFeed)]=20000;sound.strings.settings[PP::extension(PP::PairAM)]=20000;
     SoundEditor::close();assert(SoundEditor::open(sound,now));rest();
     assert(sound.cost()<=DspBudget::kLimitUs);
-    assert(sound.cost()+310>DspBudget::kLimitUs);  // A Partner would not fit.
+    sound.strings.settings[PP::kPartner]=289;
+    assert(sound.cost()>DspBudget::kLimitUs);  // Partner also wakes Feed and AM.
+    sound.strings.settings[PP::kPartner]=0;
     part(1);pick("Partner");right();right();draw();
     assert(!setting(PP::kPartner)&&!std::strcmp(scene.lines[MenuDisplay::kFooter],"DSP budget full")&&rows()==1);
     home();

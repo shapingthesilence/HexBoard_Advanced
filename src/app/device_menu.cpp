@@ -207,6 +207,7 @@ uint32_t presetAt=0,presetMaxUs=0;
 bool presetResume=false;float presetBend=0;
 const char* presetNotice="";
 DeviceMenu::SoundLoad soundLoadState;
+uint32_t savedSignature=0; // The sound as the last save here wrote it.
 bool confirmingSoundLoad=false;
 void publishSoundLoad(){
   if(!++soundLoadState.revision)++soundLoadState.revision;
@@ -243,6 +244,7 @@ void servicePreset(uint32_t){
  if(state.phase==SynthOutput::kPresetDone) presetNotice=state.error==SynthOutput::kFavoritePending?"Saved. Fav pending":presetJob==1?"Preset saved":"Preset loaded";
  else presetNotice=SoundNotice::unavailable(false,state.error,"Preset failed. Retry.");
  if(state.phase==SynthOutput::kPresetDone&&presetJob==2)publishSoundLoad();
+ if(state.phase==SynthOutput::kPresetDone&&presetJob==1)savedSignature=SynthOutput::soundSignature();
  presetJob=0;refreshed=0;
 }
 uint32_t browseAt=0;
@@ -290,14 +292,7 @@ void serviceContentPreview(bool valid,bool centered,uint32_t now,MenuNavigation:
     else browseAt=now+100;
   }
 }
-unsigned firstVisibleRow(){
-  static auto page=MenuNavigation::Page::Performance;
-  static unsigned category=0,first=0;
-  if(page!=navigation.page||category!=navigation.category){page=navigation.page;category=navigation.category;first=0;}
-  if(navigation.row<first)first=navigation.row;
-  else if(navigation.row>=first+MenuDisplay::kVisibleOptions)first=navigation.row-(MenuDisplay::kVisibleOptions-1);
-  return first;
-}
+unsigned firstVisibleRow(){return navigation.firstVisible(MenuDisplay::kVisibleOptions);}
 using SynthOutput::SoundChoice;
 std::unique_ptr<PresetBrowser::Index> presetIndex;
 SoundChoice confirmedSound,audiblePreview,attemptedSound,queuedSound,workingSound;
@@ -305,7 +300,6 @@ enum class AuditionJob : uint8_t { Idle, Preview, Select, Restore };
 AuditionJob auditionJob=AuditionJob::Idle;
 uint32_t auditionAt=0,soundDwellUntil=0;
 bool soundBrowserOpen=false;
-unsigned presetReturnRow=0;
 // The same browser choosing a sound for a Sketchbook idea: resting on a sound plays
 // the idea with it, Select gives it to the idea, and the player's sound is untouched.
 uint16_t sketchSoundIdea=0;SoundChoice sketchSoundOwn,sketchTried;
@@ -518,6 +512,16 @@ uint16_t presetColor(unsigned engine){
 // never while a list previews one. First the turn card shows, the way the
 // board is held now, how to turn it (turnHint, MenuDisplay::kTurn*).
 uint8_t screenTurn=0,turnHint=0;bool turnCard=false;uint32_t turnCardAt=0;
+// The card's picture wears the lights the keys have now, read a row or two a
+// visit: all of them before it fades in, then again and again after each format,
+// since a new layout's lights can arrive while it plays.
+uint16_t turnKeys[133]={};uint8_t turnKeyNext=0,turnKeysDue=0;
+constexpr unsigned kTurnKeysRead=19;
+void readTurnKeys(){
+  for(unsigned i=0;i<kTurnKeysRead;++i){turnKeys[turnKeyNext]=LedDiagnostics::keyLight565(turnKeyNext);turnKeyNext=uint8_t((turnKeyNext+1)%std::size(turnKeys));}
+  --turnKeysDue;
+}
+static_assert(HexBoardHardware::kLedCount==133&&133%kTurnKeysRead==0,"The card's picture has a key for every light");
 // A stick offset turned clockwise with the board: (x,y) -> (-y,x), +y down.
 void turnOffset(int& x,int& y,unsigned quarters){for(unsigned i=0;i<(quarters&3);++i){const int t=x;x=-y;y=t;}}
 Joystick::Sample turned(Joystick::Sample s,unsigned quarters){
@@ -658,7 +662,7 @@ void sketchRollScene(uint16_t id,uint32_t duration){
   for(unsigned i=0;i<roll.count&&i<32;++i){const auto& n=roll.notes[i];scene.sketchRoll[i][0]=n.x0;scene.sketchRoll[i][1]=n.x1;scene.sketchRoll[i][2]=n.y;scene.sketchRoll[i][3]=n.level;}
   if(Sketchbook::playingId()==id&&duration)scene.sketchPlayhead=int16_t(std::min<uint32_t>(255,uint64_t(Sketchbook::position())*255/duration));
 }
-// Performance: the listening tape of the last 20 s and how to keep it.
+// Performance: the tape of the last 20 s, which a double-click keeps from.
 static_assert(MenuDisplay::kTapePhrase==SketchbookCore::kTapePhrase&&MenuDisplay::kTapeSounding==SketchbookCore::kTapeSounding,"Tape level flags");
 void sketchTapeScene(uint32_t now){
   // The display latches these notes with the scene; they are too many to copy into it.
@@ -666,7 +670,7 @@ void sketchTapeScene(uint32_t now){
   scene.sketch=MenuDisplay::kSketchTape;scene.sketchRollCount=tape.count;scene.sketchPlayhead=tape.phraseX;
   scene.sketchFlags=tape.sounding?MenuDisplay::kSketchSounding:0;
   char length[8]="";if(tape.phraseMs)sketchDuration(length,tape.phraseMs);
-  valueLine(6,"Listening",length);
+  valueLine(6,"Recording",length);
 }
 void drawSketchCard(){
   using MenuDisplay::Section;
@@ -778,6 +782,8 @@ bool serviceSketchbook(MenuNavigation::Action action,MenuNavigation::Page previo
     sketchAuditionId=0;sketchAuditionRow=-1;sketchDeleteArmed=false;sketchNotice="";
   }
   if(list){
+    // Back from an idea lands on it, wherever it is now: ideas kept since moved it.
+    if(previousPage==Page::SketchIdea){const int at=Sketchbook::indexOf(sketchIdea);if(at>=0)navigation.row=uint16_t(at);}
     const unsigned n=Sketchbook::count();
     if(n&&navigation.row>=n)navigation.row=uint16_t(n-1);
     Sketchbook::Info selected;const bool have=Sketchbook::info(navigation.row,selected);
@@ -792,7 +798,7 @@ bool serviceSketchbook(MenuNavigation::Action action,MenuNavigation::Page previo
     return false;
   }
   if(!idea)return false;
-  if(Sketchbook::indexOf(sketchIdea)<0){navigation.page=Page::Sketchbook;navigation.row=0;navigation.requireCenter();pendingMove=-1;refreshed=0;return true;}
+  if(Sketchbook::indexOf(sketchIdea)<0){navigation.returnTo(Page::Sketchbook);pendingMove=-1;refreshed=0;return true;}
   const bool playing=Sketchbook::playingId()==sketchIdea;
   if(playing){MenuDisplay::activity();if(now-refreshed>=50)refreshed=0;}
   if(action==Action::Click){
@@ -878,7 +884,53 @@ void drawNoteNames(int top,int bottom,bool allowBig){
   const unsigned shown=NoteDisplay::arrange(noteText.lengths,noteText.count,top,bottom,allowBig,places);
   for(unsigned i=0;i<shown;++i)artLabel(places[i].x,places[i].y,noteText.text[i],noteText.notes[i].color,places[i].big?MenuDisplay::Art::Big:0);
 }
-bool notesScene(uint32_t now){
+// Performance's ring: the tuning's steps round an octave (or what comes nearest one), the held notes lit on
+// them. Steps are read a few after each format, over and over, so nothing has to say when
+// a tuning, scale, key or colour changed; a larger tuning shows evenly spaced steps.
+MenuDisplay::Ring ringShape;
+constexpr unsigned kRingStepsRead=2;bool ringDue=false; // Read in a visit of their own, after a format.
+void ringSteps(){
+  using Ring=MenuDisplay::Ring;auto& ring=ringShape;static unsigned divisions=0,next=0;
+  const unsigned n=std::max(1u,WebControl::contentRingSteps()),shown=std::min(n,Ring::kSteps);
+  if(n!=divisions){divisions=n;next=0;ring.steps=0;}
+  for(unsigned i=0;i<kRingStepsRead&&i<shown;++i){
+    auto& dot=ring.step[next];WebControl::contentRingStep(next*n/shown,dot.place,dot.color);
+    ring.steps=uint8_t(std::max<unsigned>(ring.steps,next+1));next=(next+1)%shown;
+  }
+  const unsigned key=WebControl::contentKeyDegree(),cycle=WebControl::contentDivisions();const bool all=shown==n&&key<cycle&&cycle<=n;
+  ring.key=all?uint8_t(key):0xff;ring.cycle=all?uint8_t(cycle):1;
+}
+// The key and scale in the ring's middle, drawn again when either's name changes.
+void ringNames(){
+  static char keyShown[13]={},scaleShown[RingLabel::kNameText+1]={};static bool drawn=false;
+  const char* key=WebControl::contentKeyLabel();const char* scale=WebControl::activeContentName(3);
+  if(!strcmp(scale,"None"))scale="All Notes"; // As the Scales list has it.
+  if(!*scale)key="";
+  if(drawn&&!strcmp(key,keyShown)&&!strcmp(scale,scaleShown))return;
+  snprintf(keyShown,sizeof(keyShown),"%s",key);snprintf(scaleShown,sizeof(scaleShown),"%s",scale);drawn=true;
+  ringShape.split=RingLabel::draw(keyShown,scaleShown,ringShape.label);
+}
+// Lowest first as given; the ring wants them in order round it, each place once.
+// centi: how far each sounds from its pitch, hundredths of a cent; none with nullptr.
+void ringNotes(const NoteDisplay::Note* notes,unsigned count,const int16_t* centi=nullptr){
+  using Ring=MenuDisplay::Ring;auto& ring=ringShape;unsigned used=0;static int32_t sounds[Ring::kNotes];
+  for(unsigned i=0;i<count;++i){
+    const Ring::Dot dot{WebControl::contentRingPlace(notes[i].pitch),notes[i].color};unsigned at=0;
+    while(at<used&&ring.note[at].place<dot.place)++at;
+    if((at<used&&ring.note[at].place==dot.place)||used>=Ring::kNotes)continue;
+    for(unsigned k=used;k>at;--k){ring.note[k]=ring.note[k-1];sounds[k]=sounds[k-1];}
+    ring.note[at]=dot;sounds[at]=int32_t(int64_t(notes[i].pitch)*10000/MusicalPitch::kScale)+(centi?centi[i]:0);++used;
+  }
+  for(unsigned i=used;i<Ring::kNotes;++i)ring.note[i]={}; // Compared bytewise.
+  ring.notes=uint8_t(used);
+  // A tuning that Dynamic JI plays with ratios of 11 or 13 has those too.
+  const unsigned ratios=DynamicTuning::enabled()?DynamicTuning::ratios():0,limit=ratios<=13?std::max(ratios,RingLabel::kOddLimit):RingLabel::kOddLimit;
+  for(unsigned i=0;i<Ring::kNotes;++i){
+    ring.pure[i]=0;
+    for(unsigned j=i+1;j<used&&i<used;++j)if(RingLabel::pure(sounds[i]-sounds[j],limit))ring.pure[i]|=uint16_t(1u<<j);
+  }
+}
+bool notesScene(uint32_t now,bool names){
   static uint16_t keys[NoteDisplay::kMaxNotes*2];static NoteDisplay::Note held[NoteDisplay::kMaxNotes];
   const unsigned down=MidiOutput::heldKeys(keys,std::size(keys));const auto* map=MidiOutput::currentMap();unsigned count=0;
   for(unsigned i=0;i<down;++i){
@@ -889,12 +941,14 @@ bool notesScene(uint32_t now){
   }
   notesHeld.update(held,count,now);
   if(!notesHeld.visible(count,now)){notesHeld.clear();return false;}
+  ringNotes(notesHeld.notes,notesHeld.count);
+  if(!names)return false;
   nameNotes(notesHeld.notes,notesHeld.count);
   auto& art=editorArt;art.traces=art.boxes=art.labels=art.glyphs=art.lines=0;
   // Twelve equal steps keep the first line for the chord, so the notes do not
   // move when one forms; other tunings give the notes every line.
   if(noteText.twelve)drawChord();
-  drawNoteNames(noteText.twelve?22:2,62,true);
+  drawNoteNames(noteText.twelve?22:2,58,true); // Clear of the ring's top note.
   scene.art=1;scene.noStatus=1;
   return true;
 }
@@ -925,7 +979,7 @@ bool jiScene(uint32_t now,bool names){
   const int span=(peak+49)/50*50,mid=(kJiChartTop+kJiChartBottom)/2,half=(kJiChartBottom-kJiChartTop)/2; // Tenths of a cent.
   if(art.lines<MenuDisplay::Art::kLines)art.line[art.lines++]={uint8_t(kJiChartLeft),uint8_t(mid),uint8_t(kJiChartLeft+DynamicTuning::kHistory-1),uint8_t(mid),0x4208};
   {char scale[8];snprintf(scale,sizeof(scale),"+%d",span/10);label(kJiChartLeft-4-int(strlen(scale))*6,kJiChartTop-3,scale,0x8410);
-   snprintf(scale,sizeof(scale),"-%d",span/10);label(kJiChartLeft-4-int(strlen(scale))*6,kJiChartBottom-5,scale,0x8410);}
+   snprintf(scale,sizeof(scale),"-%d",span/10);label(kJiChartLeft-4-int(strlen(scale))*6,kJiChartBottom-10,scale,0x8410);} // Clear of the ring's top.
   unsigned used=0;
   for(unsigned k=0;k<v.count;++k){
     const unsigned c=v.color[k];if(c>=DynamicTuning::kColors||art.traces>=MenuDisplay::Art::kTraces)continue;
@@ -936,8 +990,8 @@ bool jiScene(uint32_t now,bool names){
     t={uint8_t(kJiChartLeft+start),uint8_t(count),uint8_t(lo),uint8_t(hi),uint16_t(used),kJiColors[c],0,0,0};
     used+=count;++art.traces;
   }
-  // The notes' names above their ratios, in the same colours and order.
-  if(names){
+  // The notes on the ring, and their names above the ratios, in the same colours.
+  {
     static NoteDisplay::Note notes[NoteDisplay::kMaxNotes];const auto* map=MidiOutput::currentMap();
     const unsigned count=std::min<unsigned>(v.count,NoteDisplay::kMaxNotes);
     for(unsigned k=0;k<count;++k){
@@ -950,15 +1004,18 @@ bool jiScene(uint32_t now,bool names){
       }
       note.color=kJiColors[std::min<unsigned>(v.color[k],DynamicTuning::kColors)];notes[k]=note;
     }
-    nameNotes(notes,count);
-    if(noteText.twelve){drawChord();drawNoteNames(16,24,false);}else drawNoteNames(2,22,false);
-    scene.noStatus=1;
+    ringNotes(notes,count,v.centi);
+    if(names){
+      nameNotes(notes,count);
+      if(noteText.twelve){drawChord();drawNoteNames(16,24,false);}else drawNoteNames(2,22,false);
+      scene.noStatus=1;
+    }
   }
   scene.art=1;
   return true;
 }
 // Performance rows 2-4: the sound, tuning and layout that keys play now, in
-// their sections' colours. A sound that is edited or unsaved shows its engine.
+// their sections' colours and icons. A sound that is edited or unsaved shows its engine.
 void performanceSetup(){
   using Section=MenuDisplay::Section;
   const unsigned engine=unsigned(SynthOutput::selectedInstrument());
@@ -975,8 +1032,9 @@ void performanceSetup(){
     textLine(2,*name?name:presetEngineName(engine));scene.rowColor[2]=presetColor(engine);
   }
   const char* tuning=WebControl::activeContentName(2);const char* layout=WebControl::activeContentName(1);
-  if(*tuning){textLine(3,tuning);scene.rowColor[3]=MenuDisplay::accent(Section::Tuning);}
-  if(*layout){textLine(4,layout);scene.rowColor[4]=MenuDisplay::accent(Section::Layout);}
+  scene.icon[2]=MenuDisplay::kIconSound;
+  if(*tuning){textLine(3,tuning);scene.rowColor[3]=MenuDisplay::accent(Section::Tuning);scene.icon[3]=MenuDisplay::kIconTuning;}
+  if(*layout){textLine(4,layout);scene.rowColor[4]=MenuDisplay::accent(Section::Layout);scene.icon[4]=MenuDisplay::kIconLayout;}
 }
 void clearArt(){auto& art=editorArt;art.traces=art.boxes=art.labels=art.glyphs=art.lines=0;scene.art=1;}
 // What each push of the stick does, around (x,y): bright while the stick
@@ -1068,6 +1126,9 @@ void openPresetSave(){
 void closeEditor(){SoundEditor::close();}
 bool editorAfterStart=false; // Edit sound is waiting for the sound it started.
 bool openEditor(uint32_t now);
+// New sound: the synth to start once what plays has stopped; None when idle.
+MusicalSpi::Instrument newSoundEngine=MusicalSpi::Instrument::None;uint32_t newSoundAt=0;
+bool newSoundAsked=false;     // It has said that the edits are not saved.
 }
 #include "menu_rows.h"
 namespace {
@@ -1081,6 +1142,14 @@ bool openEditor(uint32_t now){
   if(!SoundEditor::isOpen()){if(!SoundEditor::open(editorHost,now))return false;editorSerial=SynthOutput::soundSerial();editorInstrument=SynthOutput::selectedInstrument();}
   navigation.page=MenuNavigation::Page::SoundEdit;navigation.editing=false;navigation.requireCenter();
   return true;
+}
+// Starts the new sound once the old one has stopped, wherever the menu has gone.
+void serviceNewSound(uint32_t now){
+  if(newSoundEngine==MusicalSpi::Instrument::None||SynthOutput::active()||SynthOutput::pending())return;
+  const bool started=SynthOutput::startPlain(newSoundEngine);
+  if(!started&&now-newSoundAt<3000)return;
+  newSoundEngine=MusicalSpi::Instrument::None;refreshed=0;
+  if(started)publishSoundLoad();else{editorAfterStart=false;presetNotice="Synth did not start";}
 }
 // Key controls. While the editor's page is on screen and the player's option
 // is on, the editor's lit keys are borrowed from the layout: the event drain
@@ -1180,7 +1249,7 @@ void refresh(bool valid) {
     return;
   }
   if(sketchCard&&navigation.page==sketchCardPage){drawSketchCard();return;}
-  scene.section=(navigation.page==Page::SamplerInstruments||navigation.page==Page::SamplerFolders||navigation.page==Page::PresetEngines||soundPage(navigation.page)||navigation.page==Page::PresetFolders||navigation.page==Page::Synth||navigation.page==Page::Presets||navigation.page==Page::SavePreset||navigation.page==Page::ConfirmPreset||navigation.page==Page::Metronome||navigation.page==Page::Arpeggiator||navigation.page==Page::Glide)?Section::Presets:(navigation.page==Page::Content||navigation.page==Page::ContentFolders)?(navigation.category==1?Section::Layout:navigation.category==2?Section::Tuning:navigation.category==3?Section::Scale:Section::Presets):(navigation.page==Page::DynamicJi||navigation.page==Page::RetuneMotion||navigation.page==Page::PurityMotion)?Section::Tuning:navigation.page==Page::Lights?Section::Colors:navigation.page==Page::Performance||navigation.page==Page::Quick?Section::Performance:Section::Settings;
+  scene.section=(navigation.page==Page::SamplerInstruments||navigation.page==Page::SamplerFolders||navigation.page==Page::PresetEngines||soundPage(navigation.page)||navigation.page==Page::PresetFolders||navigation.page==Page::Synth||navigation.page==Page::Presets||navigation.page==Page::SavePreset||navigation.page==Page::ConfirmPreset||navigation.page==Page::Metronome||navigation.page==Page::Arpeggiator||navigation.page==Page::Glide||navigation.page==Page::NewSound)?Section::Presets:(navigation.page==Page::Content||navigation.page==Page::ContentFolders)?(navigation.category==1?Section::Layout:navigation.category==2?Section::Tuning:navigation.category==3?Section::Scale:Section::Presets):(navigation.page==Page::DynamicJi||navigation.page==Page::RetuneMotion||navigation.page==Page::PurityMotion)?Section::Tuning:navigation.page==Page::Lights?Section::Colors:navigation.page==Page::Performance||navigation.page==Page::Quick?Section::Performance:Section::Settings;
   if(navigation.page==Page::Sketchbook||navigation.page==Page::SketchIdea||(sketchSoundIdea&&soundPage(navigation.page)))scene.section=Section::Sketchbook;
   auto line=textLine;
   const ListPage* const listed=listPage(navigation.page);
@@ -1255,14 +1324,15 @@ void refresh(bool valid) {
   }else if(navigation.page==Page::StickCheck){drawStickCheck();
   }else if(navigation.page==Page::Calibration){DeviceCalibration::draw(scene);
   }else if(navigation.page==Page::Performance||navigation.page==Page::Quick){
-    // The quick menu seats over the Performance text, which fades under it.
+    // Performance clears before its ring grows into the quick menu's hexagon.
     // A seated quick menu carries no text; one reached without a hold is seated.
     const bool quick=navigation.page==Page::Quick;
     const bool moving=wasHolding||!MenuDisplay::settled(reveal,millis());
     if(!quick||moving){
       // While notes show, their names take the title, the status row and the setup names.
       const uint32_t at=millis();const bool names=UserSettings::get().noteDisplay!=NoteDisplay::Off;
-      const bool ji=jiScene(at,names),notes=names&&(ji||notesScene(at));
+      scene.ring=1;ringDue=true;ringNotes(nullptr,0);ringNames();
+      const bool ji=jiScene(at,names),notes=ji?names:notesScene(at,names);
       // One status row: a problem replaces the reminder of what the stick does.
       const auto cal=Calibration::summary();
       bool reminder=false,uncalibrated=false;
@@ -1271,19 +1341,21 @@ void refresh(bool valid) {
         if(!valid)line(1,"Joystick unavailable");
         else if((uncalibrated=cal.valid_keys<HexBoardHardware::kLedCount)){numberLine(1,"Calibrated ",cal.valid_keys,"/133");scene.rowColor[1]=MenuDisplay::accent(Section::Presets);}
         else if(const auto& stick=UserSettings::get().stick;stick.across!=StickJobs::Off||stick.upDown!=StickJobs::Off){
-          char text[22];const char* const across=StickJobs::kNames[stick.across].brief;const char* const upDown=StickJobs::kNames[stick.upDown].brief;
-          snprintf(text,sizeof(text),"Stick: %s/%s",across,upDown);line(1,text);scene.rowColor[1]=0x8410;reminder=true;}
+          // The ways the stick has a job, as arrows, and the job.
+          char text[22];const bool across=stick.across!=StickJobs::Off,upDown=stick.upDown!=StickJobs::Off;
+          snprintf(text,sizeof(text),"%s%s%s%s%s",across?"\x11\x10 ":"",across?StickJobs::kNames[stick.across].brief:"",across&&upDown?" ":"",upDown?"\x1e\x1f ":"",upDown?StickJobs::kNames[stick.upDown].brief:"");
+          line(1,text);scene.rowColor[1]=0x8410;reminder=true;}
       }
-      if(!ji&&!notes){performanceSetup();if(valid){line(5,"2x click: keep idea");scene.rowColor[5]=MenuDisplay::accent(Section::Sketchbook);}}
+      if(!ji&&!notes){performanceSetup();}
       sketchTapeScene(millis());
       if(stickTextShown){textLine(MenuDisplay::kFooter,stickText);scene.rowColor[MenuDisplay::kFooter]=stickTextColor;scene.centerMask|=uint16_t(1u<<MenuDisplay::kFooter);}
-      else line(MenuDisplay::kFooter,!valid?"":"Hold stick: menu");
+      else if(valid){valueLine(MenuDisplay::kFooter,"Hold","2x click");scene.icon[MenuDisplay::kFooter]=MenuDisplay::kIconMenu;scene.keepHint=1;}
       // Played for long, the page would hold the same pixels lit. Resting, the
       // title, status icons and reminders leave; the names and an incomplete
       // calibration fall to half, then leave too, so only the tape stays lit.
       // A click brings everything back. A missing stick, which no click can
-      // answer, stays.
-      scene.restHide=uint16_t(1u|1u<<5|1u<<MenuDisplay::kFooter|MenuDisplay::kRestStatus|(reminder?1u<<1:0u));
+      // answer, stays. The ring's steps go with the names; held notes stay lit.
+      scene.restHide=uint16_t(1u|1u<<MenuDisplay::kFooter|MenuDisplay::kRestStatus|(reminder?1u<<1:0u));
       scene.restDim=uint16_t(7u<<2|(uncalibrated?1u<<1:0u));
     }
     scene.pie=quick||revealShown;
@@ -1455,7 +1527,7 @@ void begin(){if(!displayBegun){
  navigation.deadzone=settings.deadzone;navigation.holdMs=UserSettings::stickHoldMs();
  // The panel starts turned for the remembered layout, before content loads.
  setTurn(settings.upright?0:settings.turn);
- Joystick::loadCalibration();PerformanceControls::load();MenuDisplay::begin();MenuDisplay::setArt(&editorArt);displayBegun=true;
+ Joystick::loadCalibration();PerformanceControls::load();MenuDisplay::begin();MenuDisplay::setArt(&editorArt);MenuDisplay::setRing(&ringShape);MenuDisplay::setTurnKeys(turnKeys);displayBegun=true;
 }}
 void audioUpdate(AudioStage stage,uint32_t done,uint32_t total,const char* detail){
   begin();scene={};updateVisible=true;
@@ -1604,7 +1676,7 @@ void format(bool valid,uint32_t now){
   // live. The page keeps its normal look meanwhile; navigation still waits.
   refreshed=now;const uint32_t started=micros();refresh(valid||SynthOutput::pending());
   // Before the screen turns, the whole screen shows how to turn the board.
-  if(turnCard){scene.turnCard=turnHint;scene.turnFrom=screenTurn;scene.turnSince=turnCardAt;}
+  if(turnCard){scene.turnCard=turnHint;scene.turnFrom=screenTurn;scene.turnSince=turnCardAt;if(!turnKeysDue)turnKeysDue=1;}
   if(benchmarkUntil&&int32_t(benchmarkUntil-now)>0){
     textLine(0,"OLED timing test");scene.selected=(now/100)%MenuDisplay::kRows;
     scene.pie=(now/1000)%2;scene.sector=(now/50)%6;
@@ -1642,6 +1714,7 @@ void loop(){
       const uint32_t started=micros();SoundEditor::drawPicture(editorHost,editorArt);recordMaximum(formatMaxUs,started);return;
     }
     if(!transportWork&&now-refreshed>=50){format(input.valid,now);return;}
+    if(!transportWork&&(ringDue||turnKeysDue)){if(turnKeysDue)readTurnKeys();else{ringDue=false;ringSteps();}return;}
     const uint32_t started=micros();MenuDisplay::service(scene);recordMaximum(displayMaxUs,started);return;
   }
   logicRequested=false;logicSamples=samples;logicAt=now;
@@ -1661,7 +1734,7 @@ void loop(){
       else MenuDisplay::activity();
     }else if(turn!=screenTurn){
       if(MenuDisplay::status().blanked)setTurn(turn);
-      else{turnHint=uint8_t((turn-screenTurn)&3);turnCard=true;turnCardAt=now;MenuDisplay::touched();MenuDisplay::activity();refreshed=0;}
+      else{turnHint=uint8_t((turn-screenTurn)&3);turnCard=true;turnCardAt=now;turnKeyNext=0;turnKeysDue=uint8_t(std::size(turnKeys)/kTurnKeysRead);MenuDisplay::touched();MenuDisplay::activity();refreshed=0;}
       navigation.requireCenter();
     }
   }
@@ -1723,7 +1796,7 @@ void loop(){
     MenuDisplay::sleepAfter(editor?MenuDisplay::kEditorSleepMs:MenuDisplay::kSleepMs);
   }
   {
-    // Playing keeps Performance lit so the listening tape can be seen, and a
+    // Playing keeps Performance lit so its tape can be seen, and a
     // list being tried by ear on while it is played.
     static uint32_t heard=0;const uint32_t keys=Sketchbook::heard();
     if(keys!=heard){heard=keys;if(navigation.page==MenuNavigation::Page::Performance||navigation.page==MenuNavigation::Page::SoundEdit||browsingList(navigation.page))MenuDisplay::activity();}
@@ -1801,13 +1874,15 @@ void loop(){
   if(navigation.page!=MenuNavigation::Page::SoundEdit||!SoundEditor::isOpen())releaseKeyControls();
   // Edit sound started a sound: open the editor once it plays, if the player
   // is still on that row.
-  if(editorAfterStart&&(navigation.page!=Page::Synth||navigation.row!=kEditSoundRow))editorAfterStart=false;
-  else if(editorAfterStart&&!SynthOutput::pending()){
+  serviceNewSound(now);
+  if(newSoundAsked&&(navigation.page!=Page::NewSound||navigation.row!=previousRow)){newSoundAsked=false;presetNotice="";refreshed=0;}
+  if(editorAfterStart&&navigation.page!=Page::NewSound&&(navigation.page!=Page::Synth||navigation.row!=kEditSoundRow))editorAfterStart=false;
+  else if(editorAfterStart&&newSoundEngine==MusicalSpi::Instrument::None&&!SynthOutput::pending()){
     editorAfterStart=false;refreshed=0;
     if(openEditor(now)){presetNotice="";pendingMove=1;}else presetNotice="Synth did not start";
   }
   if(navigation.page==MenuNavigation::Page::StickTry){
-    if(action==MenuNavigation::Action::Click){navigation.page=MenuNavigation::Page::Stick;navigation.row=kTryStickRow;navigation.requireCenter();pendingMove=-1;refreshed=0;}
+    if(action==MenuNavigation::Action::Click){navigation.returnTo(MenuNavigation::Page::Stick);pendingMove=-1;refreshed=0;}
     return;
   }
   if(navigation.page==MenuNavigation::Page::SoundEdit){
@@ -1818,18 +1893,10 @@ void loop(){
   if(sketchSoundIdea&&previousPage==MenuNavigation::Page::PresetLibrary&&navigation.page==MenuNavigation::Page::Synth){
     navigation.page=MenuNavigation::Page::SketchIdea;navigation.row=MenuNavigation::IdeaRow::Sound;
   }
-  if(MenuNavigation::presetSubpage(previousPage)&&navigation.page==MenuNavigation::Page::PresetLibrary){
-    if(presetIndex)presetIndex->root();
-    navigation.row=presetReturnRow;
-  }
+  if(MenuNavigation::presetSubpage(previousPage)&&navigation.page==MenuNavigation::Page::PresetLibrary&&presetIndex)presetIndex->root();
   if(previousPage!=navigation.page&&(previousPage==MenuNavigation::Page::SamplerFolders||previousPage==MenuNavigation::Page::SamplerInstruments))SamplerLibrary::cancel();
-  // Back from a profile lands on its row, and from the list on Setup's first.
-  if(navigation.page==Page::Profiles&&previousPage==Page::ProfileSlot)navigation.row=profileSlot;
-  // Back from a motion page lands on its row.
-  if(navigation.page==Page::Midi&&previousPage==Page::MidiIn)navigation.row=kMidiInRow;
-  if(navigation.page==Page::DynamicJi&&(previousPage==Page::RetuneMotion||previousPage==Page::PurityMotion))navigation.row=previousPage==Page::RetuneMotion?kRetuneMotionRow:kPurityMotionRow;
   if(previousPage==MenuNavigation::Page::ConfirmPreset&&navigation.page==MenuNavigation::Page::SavePreset&&presetConfirmRoot){navigation.page=MenuNavigation::Page::PresetFolders;navigation.row=presetMenuRow;}
-  if(previousPage!=MenuNavigation::Page::ContentFolders&&navigation.page==MenuNavigation::Page::ContentFolders){contentSeek=0xffff;navigation.row=previousPage==MenuNavigation::Page::Content?contentFolderRow:0;const unsigned offset=contentOffset();WebControl::browseContent(navigation.category,-1,navigation.row>=offset?navigation.row-offset:0);}
+  if(previousPage!=MenuNavigation::Page::ContentFolders&&navigation.page==MenuNavigation::Page::ContentFolders){contentSeek=0xffff;if(previousPage==MenuNavigation::Page::Content)navigation.row=uint16_t(contentFolderRow);const unsigned offset=contentOffset();WebControl::browseContent(navigation.category,-1,navigation.row>=offset?navigation.row-offset:0);}
   using MenuNavigation::Page;using MenuNavigation::Action;
   if(previousRow!=navigation.row||previousPage!=navigation.page){presetNotice="";confirmingSoundLoad=false;profileAsk=ProfileAsk::None;}
   // The Kept card over the sound list takes its flicks: none reach the list.
@@ -1872,7 +1939,7 @@ void loop(){
       else if(navigation.row==1&&presetIndex){presetIndex->all();target=Page::PresetAll;}
       else if(entry.folder!=PresetBrowser::kNoFolder){presetIndex->open(entry.folder);target=Page::PresetLibraryFolder;}
       if(target!=Page::PresetLibrary){
-        presetReturnRow=navigation.row;navigation.page=target;navigation.row=0;navigation.requireCenter();presetNotice="";
+        navigation.page=target;navigation.row=0;navigation.requireCenter();presetNotice="";
       }
     }
     else if(navigation.page==Page::PresetEngines&&navigation.row==0){

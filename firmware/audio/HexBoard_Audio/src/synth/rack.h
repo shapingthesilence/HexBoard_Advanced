@@ -7,17 +7,19 @@
 #include "volume_steps.h"
 #include "reverb.h"
 #include "ensemble.h"
+#include "rack_delay.h"
 #include <cstddef>
 #include <cstdint>
 #include "audio_format.h"
 #include "delay_line.h"
 
 // Shared ordered FX rack: Distortion, Reverb, Volume Steps, Chorus, Filter,
-// Ensemble, EQ and Bitcrusher, behind an input gain and with global-source
+// Ensemble, EQ, Bitcrusher and Delay, behind an input gain and with global-source
 // routing. The rack also carries the output gain the engines apply after it. Physical Strings and wavetable use the
 // same instance and code; the selected engine supplies its policy through
 // Host. All allocation happens in begin()/end() while output is stopped; the
-// rack owns its reverb and chorus delay lines for every engine.
+// rack owns its reverb and chorus delay lines for every engine, and the
+// delay's lines in external RAM.
 namespace SynthRack {
 constexpr unsigned kBlock = SynthAudio::kBlockFrames;
 struct Host {
@@ -50,10 +52,13 @@ struct State {
   float lfoPhase = 0, lfo2Phase = 0; Modulators::State lfo, lfo2;
   RackFilter::State filter; VolumeSteps::State volumeSteps;
   SynthReverb::State reverb;
+  RackDelay::State delay; void* delayMemory = nullptr;
   SynthDelay::Line* chorus[2] = {};
   float* ensembleRing = nullptr; float ensemblePhase[4] = {};
   SynthEnsemble::Ensemble<2> ensemble2; SynthEnsemble::Ensemble<4> ensemble4;
-  Fixed::Sample fxDry[kBlock * 2] = {}, chorusMod[kBlock] = {};
+  // The chorus's dry copy, or the delay's past: the two never share a run.
+  union { Fixed::Sample fxDry[kBlock * 2] = {}; float delayWet[kBlock * 2]; };
+  Fixed::Sample chorusMod[kBlock] = {};
   Telemetry stats;
   bool ownsMemory = false;
 };
@@ -83,4 +88,6 @@ Telemetry telemetry();
 // Runs of channel-independent effects split left/right across both audio
 // cores (default). Off keeps the whole rack on core 0, for A/B measurement.
 void split(bool enabled);
+// The performance clock's tempo in tenths of a BPM, for the delay's divisions.
+void tempo(unsigned bpm10);
 }

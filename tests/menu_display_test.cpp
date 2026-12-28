@@ -164,11 +164,13 @@ int main(){
    scene.sector=-1;frame(scene);
    assert(at(59,60)==paper&&at(69,70)==paper&&at(61,62)==MenuDisplay::shade(paper)&&at(57,61)==paper&&at(64,63)==dim(paper,180));
    scene.sector=1;}
-  // Unseated, the hexagon starts at the screen corners and everything drawn is black.
+  // Unseated, the hexagon stands where Performance's ring does, without the menu's corners.
   {const auto tuning=MenuDisplay::accent(MenuDisplay::Section::Tuning);
    Scene pie;pie.input=true;pie.pie=true;pie.sector=1;pie.reveal={fake_millis,500,0,MenuDisplay::kPressed,MenuDisplay::kEaseIn};frame(pie);
    const auto lit=[](){unsigned n=0;for(unsigned y=12;y<128;++y)for(unsigned x=0;x<128;++x)n+=at(x,y)!=0;return n;};
-   assert(!lit());run(pie,250);assert(lit()>0&&at(111,37)!=tuning);
+   assert(lit()>0&&at(MenuDisplay::kRingX,MenuDisplay::kRingY-MenuDisplay::kRingR)==0x3186&&at(MenuDisplay::kRingX,MenuDisplay::kRingY+MenuDisplay::kRingR)==0x3186);
+   for(unsigned y=12;y<128;++y)for(unsigned x=MenuDisplay::kRingX+28;x<128;++x)assert(!at(x,y));
+   run(pie,250);assert(at(111,37)!=tuning);
    // Locking in stops it pressed inside its seat while the outline flashes toward white.
    const auto outline=[](){unsigned n=0;for(unsigned y=12;y<128;++y)for(unsigned x=0;x<128;++x)n+=at(x,y)==0x3186;return n;};
    run(pie,290);assert(!outline());
@@ -373,34 +375,85 @@ int main(){
     assert(at(64,118)==0&&at(64,35)!=0); // Power symbol stem, no band yet.
   }
   {
-    // Performance listening tape: a filled ring while keys sound, sounding notes
-    // white, the keep's phrase in paper, older notes gray, dots at the phrase start.
+    // Performance's tape: a filled dot while keys sound, sounding notes white,
+    // the keep's phrase in paper, older notes gray, dots at the phrase start.
     using namespace MenuDisplay;
-    const uint16_t paper=MenuDisplay::accent(Section::Sketchbook);
+    const uint16_t paper=MenuDisplay::accent(Section::Sketchbook),coral=MenuDisplay::accent(Section::Presets);
     auto scale=[](uint16_t c,unsigned level){return uint16_t(((c>>11)*level>>8)<<11|(((c>>5)&63)*level>>8)<<5|((c&31)*level>>8));};
+    // A note's column and row, as the tape places it right of the ring.
+    constexpr int w=kTapeRight-kTapeLeft;
+    const auto x=[](unsigned v){return unsigned(kTapeLeft+int(v)*w/255);};const auto y=[](unsigned v){return unsigned(kTapeBase-3-int(v)*(kTapeBase-kTapeTop-4)/255);};
     Scene tape;tape.input=true;tape.sketch=kSketchTape;tape.sketchFlags=kSketchSounding;tape.sketchPlayhead=140;
-    strcpy(tape.lines[6],"Listening");strcpy(tape.values[6],"0:07");
+    strcpy(tape.lines[6],"Recording");strcpy(tape.values[6],"0:07");
     static SketchbookCore::RollNote notes[SketchbookCore::kTapeNotes]={{10,40,0,20},{150,180,255,uint8_t(kTapePhrase|63)},{200,255,128,uint8_t(kTapePhrase|kTapeSounding|40)}};
     MenuDisplay::setTape(notes);tape.sketchRollCount=3;
     MenuDisplay::activity();tape.moveSerial=13;tape.move=0;frame(tape);run(tape,40);
-    assert(at(7,66)==paper&&at(4,66)==paper);                     // Filled ring.
-    assert(at(110,92)==0xffff&&at(110,93)==0xffff);               // Sounding note.
-    assert(at(80,77)==paper);                                     // Phrase note.
-    assert(at(15,107)==scale(0x8410,110+20*80/63));                // Older note.
-    assert(at(67,80)==scale(paper,115)&&at(67,81)==0);            // Dotted phrase start.
-    assert(at(60,110)==0x3186);                                   // Baseline.
+    assert(at(kTapeLeft+3,66)==coral&&at(kTapeLeft,66)==coral);   // Filled dot.
+    assert(at(x(220),y(128))==0xffff&&at(x(220),y(128)+1)==0xffff); // Sounding note.
+    assert(at(x(160),y(255))==paper);                             // Phrase note.
+    assert(at(x(20),y(0))==scale(0x8410,110+20*80/63));           // Older note.
+    assert(at(x(140)-2,80)==scale(paper,115)&&at(x(140)-2,81)==0); // Dotted phrase start.
+    assert(at(kTapeLeft+10,kTapeBase)==0x3186&&!at(kTapeLeft-1,kTapeBase)); // Baseline, clear of the ring.
     // Released: a hollow gray ring. Scrolling redraws only the tape's rows.
     Scene still=tape;still.sketchFlags=0;notes[0].x0=8;notes[0].x1=38;notes[2].level=uint8_t(kTapePhrase|40);
     const unsigned strips=frame(still);run(still,40);
-    assert(strips>0&&strips<=7&&at(7,66)==0&&at(4,66)==0x8410&&at(110,92)!=0xffff&&at(110,92)!=0);
+    assert(strips>0&&strips<=7&&at(kTapeLeft+3,66)==0&&at(kTapeLeft,66)==0x8410&&at(x(220),y(128))!=0xffff&&at(x(220),y(128))!=0);
     // The notes latch on their own: a moved note redraws the tape rows of an unchanged scene.
     notes[1].x0=100;notes[1].x1=120;const unsigned moved=frame(still);run(still,40);
-    assert(moved>0&&moved<=7&&at(80,77)==0&&at(55,77)==paper);
+    assert(moved>0&&moved<=7&&at(x(160),y(255))==0&&at(x(108),y(255))==paper);
     // Every note on a full tape is drawn, including the newest of 192.
     for(unsigned i=0;i<SketchbookCore::kTapeNotes;++i)notes[i]={uint8_t(i),uint8_t(i+2),0,20};
     notes[SketchbookCore::kTapeNotes-1]={250,255,255,uint8_t(kTapePhrase|63)};
     still.sketchRollCount=uint8_t(SketchbookCore::kTapeNotes);frame(still);run(still,40);
-    assert(at(121,77)==paper&&at(4,107)==scale(0x8410,110+20*80/63));
+    assert(at(x(252),y(255))==paper&&at(kTapeLeft,y(0))==scale(0x8410,110+20*80/63));
+  }
+  {
+    // Performance's ring: steps in their colours round a hexagon from the top,
+    // held notes white-centred and joined into a filled shape.
+    using namespace MenuDisplay;
+    static Ring ring;MenuDisplay::setRing(&ring);
+    for(unsigned i=0;i<12;++i)ring.step[i]={uint16_t(i*128),0xf800};
+    ring.steps=12;ring.key=0;ring.cycle=12;
+    Scene play;play.input=true;play.ring=1;play.sketch=kSketchTape;strcpy(play.lines[6],"Recording");strcpy(play.lines[2],"AAAA");
+    strcpy(play.lines[kFooter],"A");play.icon[kFooter]=kIconMenu;
+    MenuDisplay::activity();play.moveSerial=20;play.move=0;frame(play);run(play,40);
+    const unsigned topY=kRingY-kRingR,bottomY=kRingY+kRingR;
+    assert(at(kRingX,topY)==0xf800&&at(kRingX+1,topY+1)==0xf800);  // The key's step, a size up.
+    assert(at(kRingX,bottomY)==0xf800&&at(kRingX+1,bottomY+1)!=0xf800&&!at(kRingX,kRingY));
+    // A chord on the top, the right and the bottom: only the ring's rows are drawn again.
+    ring.note[0]={0,0x07e0};ring.note[1]={512,0x07e0};ring.note[2]={768,0x07e0};ring.notes=3;
+    const unsigned drawn=frame(play);assert(drawn>0&&drawn<=9);
+    assert(at(kRingX,topY)==0xffff&&at(kRingX+2,topY)==0x07e0&&at(kRingX,bottomY)==0xffff);
+    assert(at(kRingX+6,kRingY)==0x21c9&&!at(kRingX-6,kRingY));      // Filled between the notes only.
+    // A held note's dot stays above the footer's text.
+    for(unsigned px=0;px<128;++px)assert(!at(px,bottomY+4)||at(px,bottomY+4)!=0x07e0);
+    // Two notes in tune are joined in white over the shape; the others in their colours.
+    ring.pure[0]=1u<<2;frame(play);
+    assert(at(kRingX,kRingY)==0xffff&&at(kRingX+1,kRingY)==0xffff&&at(kRingX+6,kRingY)==0x21c9);
+    const uint16_t side=at(kRingX+12,topY+21);assert(side!=0xffff);
+    // An unchanged ring sends nothing.
+    assert(!frame(play));
+    // The key and scale wait for the notes to go, then stand in the middle in white and the scale's colour.
+    ring.split=RingLabel::draw("C","Dorian",ring.label);frame(play);assert(at(kRingX+6,kRingY)==0x21c9);
+    // Holding the stick: the page clears, the ring grows, and only then do the
+    // menu's names light, so no two texts are ever lit together.
+    ring.notes=0;ring.pure[0]=0;for(auto& n:ring.note)n={};
+    strcpy(play.lines[2],"AAAAAAAAAAAAAAAAAAAA");frame(play);
+    const auto bodyText=[&]{unsigned n=0;for(unsigned py=20;py<28;++py)for(unsigned px=30;px<128;++px)n+=at(px,py)!=0;return n;};
+    assert(bodyText()>0);
+    const auto middle=[&](uint16_t color){unsigned n=0;for(unsigned py=kRingY-14;py<kRingY+14;++py)for(unsigned px=kRingX-21;px<kRingX+22;++px)n+=color?at(px,py)==color:at(px,py)!=0;return n;};
+    assert(middle(0xffff)==11&&middle(MenuDisplay::accent(Section::Scale))>30&&middle(0)==middle(0xffff)+middle(MenuDisplay::accent(Section::Scale)));
+    Scene hold=play;hold.pie=true;hold.sector=-1;
+    const auto still=[&](int level){hold.reveal={0,0,int16_t(level),int16_t(level)};frame(hold);run(hold,40);};
+    still(kClearFrom);assert(bodyText()>0&&at(kRingX,topY)==0xf800);
+    // Cleared, the ring still stands where it was, or has only begun to grow.
+    still(kClearTo);
+    assert(!middle(0)); // The key and scale leave with the page's text.
+    {unsigned text=0;for(unsigned py=20;py<28;++py)for(unsigned px=2;px<122;++px)text+=at(px,py)!=0;assert(!text);}
+    const auto names=[&]{unsigned n=0;for(unsigned py=79;py<87;++py)for(unsigned px=76;px<88;++px)n+=at(px,py)!=0;return n;};
+    still(kNamesFrom);assert(!names());
+    still(kFull);assert(names()>0&&at(64,64-kMenuR)!=0&&!at(kRingX,topY+20));
+    MenuDisplay::setRing(nullptr);
   }
   {
     // Kept card: double-size names keep their descenders (the font's eighth row).
@@ -513,6 +566,15 @@ int main(){
      std::vector<uint16_t> p;for(unsigned y=36;y<97;++y)for(unsigned x=34;x<96;++x)p.push_back(at(x,y));return p;};
    const auto upright=pose(MenuDisplay::kTurnClockwise,0,250),turned=pose(MenuDisplay::kTurnClockwise,0,1100);
    assert(upright!=turned&&pose(MenuDisplay::kTurnAnticlockwise,1,250)==turned&&pose(MenuDisplay::kTurnAnticlockwise,1,1100)==upright);
+   // Its keys wear the lights given: the first is top left, the last bottom right, and a dark key stays faint.
+   {static uint16_t keys[133]={};keys[0]=0xf800;keys[132]=0x001f;MenuDisplay::setTurnKeys(keys);
+    const auto shows=[](unsigned x,unsigned y,unsigned shift){unsigned best=0;for(unsigned dy=0;dy<3;++dy)for(unsigned dx=0;dx<3;++dx){const uint16_t c=at(x-1+dx,y-1+dy);best=std::max(best,unsigned(c>>shift&31));}return best;};
+    pose(MenuDisplay::kTurnClockwise,0,250); // Key centres, from the picture's middle at (64,66), 16ths of a pixel.
+    const unsigned x0=64+(-260+36)/16,y0=66-405/16,x1=64+(-260+9*72)/16,y1=66+(-405+13*62)/16;
+    assert(shows(x0,y0,11)>=20&&shows(x1,y1,0)>=20&&shows(x1,y1,11)<8&&shows(64,66,11)>0&&shows(64,66,11)<8);
+    // A quarter turn clockwise takes the top left to the top right.
+    pose(MenuDisplay::kTurnClockwise,0,1100);assert(shows(64+405/16,66+(-260+36)/16,11)>=20);
+    MenuDisplay::setTurnKeys(nullptr);}
    MenuDisplay::activity();run(back,100);}
   const unsigned afterWake=SPI1.attempts;
   back.lines[1][0]='C';MenuDisplay::service(back);MenuDisplay::service(back);assert(SPI1.pending);

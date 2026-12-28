@@ -2074,13 +2074,19 @@ bool syncPerformanceClock(unsigned bpm10,bool volumeSync,bool lfoSync,unsigned d
  // serviced from inside a web request, and a rack is over a kilobyte of
  // core 0's stack.
  if(volumeSync){const auto value=stepTempoWord(bpm10);if(fx.values[kStepTempoRow][kStepTempoColumn]!=value){static MusicalSpi::FxRack rack;rack=fx;rack.values[kStepTempoRow][kStepTempoColumn]=value;if(!applyFx(rack))return false;}}
- static unsigned sent=~0u;
- if(!running||pending()){sent=~0u;return true;}
+ static unsigned sent=~0u,sentTempo=0,wavering=0;
+ if(!running||pending()){sent=~0u;sentTempo=0;return true;}
  const unsigned rate=lfoSync?std::min(50000u,(bpm10*1000u*(1u<<std::min(division,5u))+300u)/600u):0;
- if(rate!=sent){
-  MusicalSpi::Event event;event.kind=MusicalSpi::LfoTempo;event.value=rate;
+ // The delay's divisions follow the tempo itself. A followed clock can waver
+ // by a tenth of a BPM, and each change bends the repeats, so a tenth is sent
+ // only once it has held for half a second (ten visits).
+ const unsigned tempo=std::clamp(bpm10,400u,2400u),apart=tempo>sentTempo?tempo-sentTempo:sentTempo-tempo;
+ wavering=apart==1?wavering+1:0;
+ const bool moved=apart>1||wavering>=10;
+ if(rate!=sent||moved){
+  MusicalSpi::Event event;event.kind=MusicalSpi::LfoTempo;event.value=rate;event.pressure=uint16_t(moved?tempo:sentTempo);
   if(!emit(event))return false;
-  sent=rate;
+  sent=rate;if(moved){sentTempo=tempo;wavering=0;}
  }
  return true;
 }
@@ -2181,14 +2187,26 @@ bool loadStartup(ThresholdStrike::Config& velocity){
   sampleInfo=sound->sample;sampleReceived=sampleInfo.length;sampleExpectedCrc=sampleInfo.crc;sampleSync=0;sampleConfigPending=sampleLoopPending=true;
   return true;
 }
-// A plain Wavetable sound for the on-board editor when nothing is playing: the
-// editor's starting point, with Basic Shapes, the built-in attacks and an
-// empty rack. Built in place, as core 0's stack has no room for a patch.
-bool startPlainWavetable(){
- if(running||pending()||sampleInfo.uploading||attackUpload.active||advancedBusy())return false;
- new(&wavetable) WavetableSynth::Patch(WavetableSynth::initial());new(&fx) MusicalSpi::FxRack{};
+// A plain sound of either editable synth, for the on-board editor to build on:
+// Basic Shapes and the built-in attacks, or one plucked string. No glide,
+// arpeggio or effects. Nothing is read from storage, so a board with no presets
+// can start one. Built in place, as core 0's stack has no room for a patch.
+bool startPlain(MusicalSpi::Instrument sound){
+ if(running||pending()||sampleInfo.uploading||attackUpload.active||advancedBusy()||presetJobState().phase==kPresetWorking||auditionHeld())return false;
+ if(sound==MusicalSpi::Instrument::Wavetable){new(&wavetable) WavetableSynth::Patch(WavetableSynth::initial());nameAssets({});}
+ else if(sound==MusicalSpi::Instrument::Physical){
+  std::unique_ptr<PhysicalWords::Sound> plain(new(std::nothrow) PhysicalWords::Sound);if(!plain)return false;
+  PhysicalWords::makePlain(*plain);
+  static_assert(sizeof(parameters)==sizeof(plain->parameters)&&sizeof(modSettings)==sizeof(plain->settings)&&sizeof(routes)==sizeof(plain->routes),"A plain sound holds every word");
+  memcpy(parameters,plain->parameters,sizeof(parameters));memcpy(modSettings,plain->settings,sizeof(modSettings));memcpy(routes,plain->routes,sizeof(routes));
+  memset(tiltRoutes,0,sizeof(tiltRoutes));memset(modRoutes,0,sizeof(modRoutes));memset(controllerRoutes,0,sizeof(controllerRoutes));
+  new(&physicalMatrix) PhysicalMatrix::Patch{};
+  sampleInfo={};sampleReceived=0;sampleExpectedCrc=0;sampleSync=0;sampleConfigPending=sampleLoopPending=true;
+ }else return false;
+ clearKeys();instrument=sound;new(&fx) MusicalSpi::FxRack{};monoConfig={};
+ auto performance=Performance::config();performance.values[Arpeggio::Enabled]=0;applyPerformance(performance);
  selectedChoice={};++soundReplaced;DynamicTuning::recall({});
- return requestStart(MusicalSpi::Instrument::Wavetable);
+ return requestStart(sound);
 }
 #if defined(ARDUINO_ARCH_RP2040)
 static void capturePresetTiming(uint32_t generation,uint32_t age){

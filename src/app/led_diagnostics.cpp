@@ -544,6 +544,13 @@ void setCalibrationColors(const HexBoardContent::Color* colors){
   g_rendering=false;g_dirty=true;
 }
 
+uint16_t keyLight565(unsigned key){
+  if(key>=kLedCount)return 0;
+  LedColor color=LedTransport::Color(80,180,255);
+  if(g_sampler_colors){const auto* c=g_sampler_palette[key];color=LedTransport::Color(c[0],c[1],c[2]);}
+  else if(g_web_colors){const auto c=g_web_palette[key];color=LedColorMath::hsv(c.hue,c.saturation,c.value);}
+  return uint16_t((color.r>>11)<<11|(color.g>>10)<<5|color.b>>11);
+}
 uint16_t keyColor565(unsigned key){
   if(key>=kLedCount)return 0;
   LedColor color;

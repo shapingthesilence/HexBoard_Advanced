@@ -80,6 +80,18 @@ int main(){
    assert(extension(PairPan)==503&&extension(PairPitch)==486&&extension(PairWidth)==519&&!s[519]&&MusicalSpi::validModSetting(519,65535)&&MusicalSpi::validModSetting(517,Bipolar)&&!MusicalSpi::validModSetting(518,1<<10)&&MusicalSpi::validModSetting(kSettings-2,Bipolar)&&!MusicalSpi::validModSetting(kSettings-1,1<<10));
    assert(!s[kPartnerAlone]&&MusicalSpi::validModSetting(kPartnerAlone,1)&&!MusicalSpi::validModSetting(kPartnerAlone,2));
    assert(!PhysicalMatrix::validCell(PhysicalMatrix::kCells));
+   // The rack's first twenty targets keep the cells released sounds address;
+   // the delay's four follow every other cell, in the rack's own order.
+   {namespace M=PhysicalMatrix;constexpr unsigned kLast=SynthFx::kTargets*SynthFx::kSources-1;
+    assert(M::kFirstRackTargets==20&&M::rackCellAt(0)==M::kRack&&M::rackCellAt(139)==M::kCoarse-1&&M::rackCellAt(140)==M::kMoreRack&&M::rackCellAt(kLast)==M::kCells-1);
+    for(unsigned i=0;i<=kLast;++i)assert(M::rackCell(M::rackCellAt(i))&&M::validCell(M::rackCellAt(i))&&M::rackIndex(M::rackCellAt(i))==i);
+    assert(!M::rackCell(M::kRack-1)&&!M::rackCell(M::kCoarse)&&!M::rackCell(M::kMoreRack-1)&&!M::rackCell(M::kCells));
+    // A curve belongs to a voice connection, never a rack one; a modifier on a
+    // rack connection takes a global source only.
+    M::Patch patch;for(unsigned i=0;i<4;++i)WavetableSynth::straightCurve(patch.words+M::kCurveBase+25*i);
+    patch.words[M::kAssignments]=uint16_t(1+M::rackCellAt(140));patch.words[M::kAssignments+1]=3;patch.words[M::kAssignments+2]=20000;assert(patch.valid());
+    patch.words[M::kAssignments+1]=1;assert(!patch.valid());patch.words[M::kAssignments+1]=3;
+    patch.words[0]=uint16_t(1024|M::rackCellAt(140));assert(!patch.valid());}
    for(unsigned mode:{256u,289u,511u})assert(MusicalSpi::validModSetting(kPartner,mode));
    for(unsigned mode:{255u,512u})assert(!MusicalSpi::validModSetting(kPartner,mode));
    for(unsigned row=0;row<kDetailCount;++row){
