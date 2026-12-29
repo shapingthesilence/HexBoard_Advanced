@@ -308,6 +308,75 @@ int main(int argc,char** argv){
      assert(next(64)==4&&next(64)==3&&next(67)==5&&next(70)==6&&next(72)==-1);
      r->reset({d.get(),nullptr,nullptr});assert(next(60)==1&&next(64)==3);} // A sound starts from the first.
   }
+  { // A kit's key may hold several sounds: the strike's velocity picks among bands, and sounds that
+    // answer the same strike play in turn. Other keys are untouched, whatever pitch the layout gives them.
+    std::ifstream file(dir+"/layered-kit.hbs",std::ios::binary);const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),{});
+    auto d=std::make_unique<DirectoryFixture>(bytes);assert(d->header.zones==6);
+    auto r=std::make_unique<Sampler::Renderer>();r->reset({d.get(),nullptr,nullptr});
+    const auto pitch=[](double midi){return MusicalSpi::logHzForMidi(midi);};
+    const auto plays=[&](unsigned key,unsigned velocity,double midi=60){const int z=r->chooseZone(pitch(midi),uint8_t(velocity),uint16_t(key));return z<0?-1:int(d->zones[z].asset);};
+    assert(plays(5,1)==0&&plays(5,63)==0&&plays(5,64)==1&&plays(5,127)==1);
+    assert(plays(9,100)==2&&plays(9,20)==3&&plays(9,100)==4&&plays(9,100)==2);   // In turn, whatever the velocity.
+    assert(plays(11,90)==5&&plays(11,90)==5&&plays(5,90,72)==1);
+    assert(plays(7,100)==-1&&plays(65535,100)==-1);                              // A key with no sound, and a note from no key.
+  }
+  { // Straight falls. A SoundFont's decay and release fall in a straight line in decibels, and their times are
+    // those of a 100 dB fall: a falls record carries them, and the renderer multiplies the level once a block.
+    const auto read=[&](const char* name){std::ifstream file(dir+name,std::ios::binary);return std::vector<uint8_t>((std::istreambuf_iterator<char>(file)),{});};
+    for(const char* name:{"/falls.hbs","/falls-paged.hbs"}){
+      const auto bytes=read(name);auto d=std::make_unique<DirectoryFixture>(bytes);
+      assert(d->header.hasMore&&d->header.zones>=3&&!d->newer);
+      // Pitch protection may split a region; each piece keeps its region's falls. Find them by their release.
+      unsigned seen=0;
+      for(unsigned z=0;z<d->header.zones;++z){const auto& zone=d->zones[z];
+        if(zone.straight==(Sampler::Zone::StraightDecay|Sampler::Zone::StraightRelease)){assert(fabsf(zone.decay-4)<1e-4f&&fabsf(zone.release-2)<1e-4f&&fabsf(zone.sustain-.1f)<1e-4f);seen|=1;}
+        else if(zone.straight==Sampler::Zone::StraightRelease){assert(fabsf(zone.release-45)<1e-4f&&zone.decay==0);seen|=2;}   // Longer than a region's own record can say.
+        else{assert(!zone.straight&&fabsf(zone.decay-.3f)<1e-4f&&fabsf(zone.release-.2f)<1e-4f);seen|=4;}}
+      assert(seen==7);
+      // Without the record's times the same regions hold curved stages: shorter, and never past 20 seconds.
+      Sampler::Zone own;const size_t first=Sampler::kHeaderBytes+d->header.assets*Sampler::kAssetBytes+d->header.levels*Sampler::kLevelBytes;
+      assert(Sampler::decodeZone(bytes.data()+first,own)&&!own.straight&&own.decay>1&&own.decay<3.5f&&own.release>.5f&&own.release<1.5f);
+      // A record of the wrong length for the regions is refused.
+      Sampler::Header h;assert(Sampler::decodeHeader(bytes.data(),h));DirectoryFixture again(h);
+      const size_t section=Sampler::kHeaderBytes+h.assets*Sampler::kAssetBytes+h.levels*Sampler::kLevelBytes+h.zones*Sampler::kZoneBytes+h.pages*4+Sampler::kPerformanceBytes;
+      assert(bytes[section]==Sampler::kMoreMark&&bytes[section+8]==Sampler::kFallsRecord);
+      auto wrong=bytes;wrong[section+8]='G';const uint32_t crc=Sampler::crc32(wrong.data()+Sampler::kHeaderBytes,h.metadata-Sampler::kHeaderBytes);
+      for(unsigned i=0;i<4;++i)wrong[28+i]=uint8_t(crc>>(8*i));memset(wrong.data()+36,0,4);const uint32_t head=Sampler::crc32(wrong.data(),Sampler::kHeaderBytes);for(unsigned i=0;i<4;++i)wrong[36+i]=uint8_t(head>>(8*i));
+      assert(Sampler::decodeHeader(wrong.data(),h)&&!again.decode(wrong.data(),wrong.size())&&!again.newer);
+    }
+    // The step and the depth are worked out without the maths library: against it.
+    for(float seconds:{.04f,.1f,.5f,2.f,18.f,60.f}){const float a=Sampler::kFallBlock/seconds,exact=expf(-a);assert(fabsf(Sampler::fallStep(seconds)-exact)<a*a*a*a*a/500+3e-7f);}
+    assert(Sampler::fallStep(.02f)==0&&Sampler::fallStep(0)==0);
+    for(float level:{1.f,.9f,.5f,.1f,.01f,1e-3f,3e-5f})assert(fabsf(Sampler::fallDepth(level)+log10f(level)/5)<6e-4f);
+    assert(Sampler::fallDepth(2)==0&&Sampler::fallDepth(0)==1&&Sampler::fallDepth(1e-6f)==1);
+    // Played: 100 dB in four seconds down to a sustain 20 dB under, then 100 dB in two seconds from there.
+    {Sampler::Header h;h.assets=h.levels=1;h.zones=2;h.decayShape=-.74f;h.releaseShape=-.74f;auto d=std::make_unique<DirectoryFixture>(h);const auto pitch=[](double midi){return MusicalSpi::logHzForMidi(midi);};
+     d->assets[0].root=pitch(60);d->assets[0].frames=d->levels[0].frames=1<<22;d->assets[0].levels=1;
+     const auto zone=[&](unsigned i,double low,double high,uint8_t straight){auto& z=d->zones[i];z.low=pitch(low-.5)+1;z.high=pitch(high+.5);z.attack=0;z.decay=4;z.sustain=.1f;z.release=2;z.straight=straight;};
+     zone(0,48,59,Sampler::Zone::StraightDecay|Sampler::Zone::StraightRelease);zone(1,60,72,0);
+     Sampler::Source source{d.get(),nullptr,[](void*,unsigned,uint32_t,unsigned n,int16_t* out){std::fill_n(out,n,0);return true;}};
+     auto r=std::make_unique<Sampler::Renderer>();r->reset(source);
+     constexpr double dt=double(Sampler::kBlock)/Sampler::kRate;
+     const auto block=[&]{r->prepareBlock(0);r->prepareBlock(1);r->finishBlock();};
+     const auto level=[&](uint16_t id){const int v=r->find(id,1);return v<0?-200.:20*log10(std::max(1e-10,double(r->voices[v].envelope.env)));};
+     assert(r->on(1,1,pitch(50),100)&&r->on(2,1,pitch(64),100));
+     // The decay: 25 dB a second, in a straight line, and it stops at the sustain after 0.8 s.
+     double worst=0,curved=0;unsigned blocks=0;
+     for(;blocks*dt<1.2;++blocks){block();const double t=(blocks+1)*dt,want=std::max(-20.,-25*t);
+       worst=std::max(worst,fabs(level(1)-want));curved=std::max(curved,fabs(level(2)-want));
+       if(blocks)assert(r->voices[r->find(1,1)].envelopeFrom>=r->voices[r->find(1,1)].envelopeTo);}
+     assert(worst<.15&&fabs(level(1)+20)<.01);
+     // The other region still runs its four seconds along the sound's curve, nowhere near that line.
+     assert(curved>5&&level(2)>-20);
+     // Released from 20 dB down: 50 dB a second from there, silent after the 1.6 s that 80 dB takes.
+     r->off(1,1);r->off(2,1);worst=0;unsigned heard=0;const int one=r->find(1,1);assert(one>=0);
+     for(unsigned b=0;b<unsigned(1.7/dt);++b){block();const double t=(b+1)*dt;if(r->voices[one].envelope.done())break;++heard;if(t<1.55)worst=std::max(worst,fabs(level(1)-(-20-50*t)));}
+     assert(worst<.01&&fabs(heard*dt-1.6)<.01&&r->voices[one].envelope.done()&&r->voices[one].envelope.env==0);
+     // A choke's three milliseconds stay a short line, straight region or not.
+     assert(r->on(3,1,pitch(50),100));block();const int three=r->find(3,1);assert(three>=0);
+     r->releaseEnvelope(r->voices[three],.003f);assert(!r->voices[three].fallRelease);block();block();assert(r->voices[three].envelope.done());
+     r->panic();}
+  }
   { // Width zero is mono; long decay stays finite and retains more late energy.
     auto energy=[](float decay,float width){auto r=std::make_unique<SynthReverb::State>();assert(r->begin());double energy=0;for(unsigned b=0;b<1400;++b){float audio[Sampler::kBlock*2]={};if(!b)audio[0]=audio[1]=1;r->process(audio,Sampler::kBlock,1,decay,.5f,width);for(unsigned n=0;n<Sampler::kBlock;++n){assert(std::isfinite(audio[n*2])&&std::isfinite(audio[n*2+1]));if(!width&&b>100)assert(fabsf(audio[n*2]-audio[n*2+1])<.00001f);if(b>350)energy+=audio[n*2]*audio[n*2]+audio[n*2+1]*audio[n*2+1];}}r->end();return energy;};assert(energy(4,1)>energy(.4f,0)*100);
   }

@@ -51,6 +51,20 @@ if(directory){
     await writeFile(`${directory}/${name}.hbs`,made.bytes);}
    // Every group silencing only itself needs no further record, and plays on firmware from before them.
    assert.equal(new DataView((await preparePatch({assets:[hit],zones:zones.map(z=>({...z,choke:Math.min(z.choke??0,16),cutBy:undefined}))})).bytes.buffer).getUint16(18,true)&32,0);}
+  // Regions that fall straight in decibels: their 100 dB times ride in a falls record, and their own records
+  // hold the nearest curved stages for firmware that does not read it. One region is left as it was.
+  {const tone={channels:[sine(44100,440)],rate,rootMidi:69,mode:0},
+    zones=[{asset:0,lowMidi:-.5,highMidi:59.5,straight:true,decay:4000,sustain:.1,release:2000},{asset:0,lowMidi:59.5,highMidi:71.5,decay:300,sustain:.5,release:200},{asset:0,lowMidi:71.5,highMidi:127.5,straight:true,decay:0,sustain:1,release:45000}];
+   for(const [name,storage] of [['falls','resident'],['falls-paged','streaming']]){
+    const made=await prepareAdvanced({name:'Falls',storage,assets:[tone],zones,settings:{decayShape:-.74,releaseShape:-.74}});
+    assert.equal(new DataView(made.bytes.buffer).getUint16(18,true)&32,32);
+    await writeFile(`${directory}/${name}.hbs`,made.bytes);}}
+  // A kit whose keys hold several sounds: key 6 a soft and a hard hit by velocity, key 10 three takes that play in turn,
+  // key 12 one sound. Each key's sounds are regions on that key alone.
+  {const hit=(hz)=>({channels:[sine(2205,hz)],rate,rootMidi:69,mode:2}),pad=(asset,key,more={})=>({asset,key,lowMidi:0,highMidi:127,fixed:true,color:'#658eda',...more});
+   const made=await prepareAdvanced({name:'Layered kit',storage:'streaming',assets:[220,330,440,550,660,770].map(hit),
+    zones:[pad(0,5,{velocityLow:1,velocityHigh:63}),pad(1,5,{velocityLow:64,velocityHigh:127}),pad(2,9),pad(3,9,{roundRobin:1}),pad(4,9,{roundRobin:2}),pad(5,11)]});
+   await writeFile(`${directory}/layered-kit.hbs`,made.bytes);}
   await writeFile(`${directory}/kit.hbs`,(await preparePatch({name:'Mapped kit',assets:[{channels:[sine(44100,440)],rate,rootMidi:69,mode:1}],zones:[{asset:0,key:132,fixed:true,color:'#dd6633'}],settings:{attack:2,cutoff:19000,pressure:0}})).bytes);
   await writeFile(`${directory}/sine.hbs`,packet.bytes);
   await writeFile(`${directory}/companion.hbs`,(await preparePatch({name:'Piano accessories',assets:[{channels:[sine(44100,440)],rate,rootMidi:69,mode:0}],settings:{attack:2,sustain:1,pressure:0,pianoDamper:1}})).bytes);

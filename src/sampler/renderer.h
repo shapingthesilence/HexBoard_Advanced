@@ -135,6 +135,25 @@ struct Filter {
   float x1=0,x2=0,y1=0,y2=0;
   float next(float x,const float* c){const float y=c[0]*x+c[1]*x1+c[2]*x2-c[3]*y1-c[4]*y2;x2=x1;x1=x;y2=y1;y1=std::isfinite(y)?y:0;return y1;}
 };
+// A fall that is straight in decibels, as a SoundFont plays its decay and
+// release: `seconds` is how long 100 dB takes. The level is multiplied by one
+// step a block. The step is exp(-a) as a Pade quotient and the depth a
+// mantissa polynomial, so a chord's start or end calls no library. A fall
+// shorter than about ten blocks keeps the stage's own line.
+constexpr float kFallBlock=float(kBlock)/kRate*11.512925f; // ln(10)*100/20, for one block.
+inline float fallStep(float seconds){
+  if(seconds<=0)return 0;
+  const float a=kFallBlock/seconds;if(a>1)return 0;
+  const float even=1+a*a*(1.f/12),odd=a*.5f;return (even-odd)/(even+odd);
+}
+// How far below full a level lies, as a share of 100 dB: 0 at full, 1 at or under -100 dB.
+inline float fallDepth(float level){
+  if(level>=1)return 0;if(level<=1e-5f)return 1;
+  uint32_t bits;memcpy(&bits,&level,4);const int exponent=int(bits>>23&255)-127;bits=(bits&0x7fffffu)|0x3f800000u;
+  float mantissa;memcpy(&mantissa,&bits,4);
+  // log2 of a mantissa in [1,2), within 0.009: 0.05 dB.
+  return std::min(1.f,-(exponent+((-.33582878f*mantissa+2.f)*mantissa-1.65871759f))*.0602060f);
+}
 struct Voice {
   MonoSynth::Glide glide; // Retune glide (Dynamic JI), log2 Hz.
   uint32_t generation=0,age=0;uint16_t id=0,zone=0;bool held=false,sustained=false,stagingOk=true,looped=false,oldLooped=false,exactPitch=false;
@@ -151,7 +170,10 @@ struct Voice {
   float recentLevel=0;
   Motion modulation;uint32_t motionFrames=0;float motionReleased=-1,motionReleaseValue=0,strikeVelocity=0,noteMidi=60,volumeDecay=-1;
   // Shared block-rate amp envelope; render ramps linearly across each block.
-  float lastOutput[2]={},envelopeFrom=0,envelopeTo=0,releaseSeconds=0,holdSeconds=0;Modulators::Envelope envelope;Filter filters[2];Window<kWindow> window;Window<kOldWindow> oldWindow;
+  float lastOutput[2]={},envelopeFrom=0,envelopeTo=0,releaseSeconds=0,holdSeconds=0;Modulators::Envelope envelope;
+  // Straight falls: the level now, each stage's step a block (zero keeps the stage's line) and the stage last seen.
+  float fallLevel=0,fallDecay=0,fallRelease=0;uint8_t fallStage=0;bool straightRelease=false;
+ Filter filters[2];Window<kWindow> window;Window<kOldWindow> oldWindow;
   VoiceSteal::Fade steal;  // Fading out for the note waiting in this slot.
 };
 // A note waiting for a stolen slot (VoiceSteal), with what on() needs to start it.
@@ -208,7 +230,9 @@ struct Renderer {
     // level into the release instead of bringing back the lost energy.
     v.envelope.env*=v.damperGain;
     v.damperGain=1;v.damperKey=65535;v.damperRate=0;
-    v.releaseSeconds=seconds;v.envelope.off();
+    // A straight release takes `seconds` for 100 dB, so what is left of them from the level it starts at.
+    v.fallRelease=v.straightRelease?fallStep(seconds):0;
+    v.releaseSeconds=v.fallRelease?std::max(seconds*(1-fallDepth(v.envelope.env)),1.f/kRate):seconds;v.envelope.off();
   }
   void keyDamper(unsigned key,uint16_t lift,uint32_t time){
     if(key>=133||!source.directory||!source.directory->header.pianoDamper)return;
@@ -222,7 +246,21 @@ struct Renderer {
   Modulators::EnvelopeShape envelopeShape(const Voice& v)const{
     const auto& h=source.directory->header;const auto& z=source.directory->zones[v.zone];Modulators::EnvelopeShape e;
     e.attack=z.attack>=0?z.attack:h.attack;const float decay=v.volumeDecay<0?z.decay:v.volumeDecay;e.decay=decay>=0?decay:h.decay;e.sustain=z.sustain>=0?z.sustain:h.sustain;
-    e.release=v.releaseSeconds;e.delay=z.delay;e.hold=v.holdSeconds;e.attackCurve=h.attackShape;e.decayCurve=h.decayShape;e.releaseCurve=h.releaseShape;return e;
+    e.release=v.releaseSeconds;e.delay=z.delay;e.hold=v.holdSeconds;e.attackCurve=h.attackShape;e.decayCurve=v.fallDecay?0:h.decayShape;e.releaseCurve=v.fallRelease?0:h.releaseShape;return e;
+  }
+  // After the shared envelope has kept time: a straight stage's level is the last one times its step.
+  // The block a stage begins in takes the share of a step that has passed.
+  static void straighten(Voice& v,float sustain){
+    constexpr float blocks=float(kRate)/kBlock; // A second, in blocks.
+    auto& e=v.envelope;const uint8_t stage=uint8_t(e.stage);
+    if(stage==Modulators::Envelope::Decay&&v.fallDecay){
+      v.fallLevel=v.fallStage==stage?v.fallLevel*v.fallDecay:1-(1-v.fallDecay)*(e.time*blocks);
+      e.env=std::max(v.fallLevel,sustain);
+    }else if(stage==Modulators::Envelope::Release&&v.fallRelease){
+      v.fallLevel=v.fallStage==stage?v.fallLevel*v.fallRelease:e.from*(1-(1-v.fallRelease)*(e.time*blocks));
+      e.env=v.fallLevel;
+    }
+    v.fallStage=stage;
   }
   unsigned held()const{unsigned n=0;for(const auto& v:voices)n+=v.id&&v.held;for(const auto& p:pending)n+=p.note.held();return n;}
   unsigned active()const{unsigned n=0;for(const auto& v:voices)n+=v.id!=0;return n;}
@@ -341,7 +379,7 @@ struct Renderer {
     if(v.id)++stats.steals;
     v.steal.clear();
     // Keep the caches allocated; resetting voice controls is bounded metadata.
-    v.id=id;v.generation=generation;v.zone=zone;v.glide={};v.age=++age;v.held=true;v.sustained=false;v.looped=v.oldLooped=false;v.position=0;v.pitch=double(z.fixed?d.assets[z.asset].root:pitch)/(1<<24);v.increment=1;v.transition=0;v.strikeVelocity=(z.fixedVelocity?z.fixedVelocity:velocity)/127.f;v.velocity=z.velocityCurve==2?1:v.strikeVelocity;if(z.velocityCurve==1)v.velocity*=v.velocity;else if(z.velocityCurve>=3)v.velocity=z.velocityCurve==cachedVelocityCurve?velocityTable[z.fixedVelocity?z.fixedVelocity:velocity]:powf(v.velocity,(z.velocityCurve-3)*.02f);v.pressure=v.pressureTarget=pressure/65535.f;v.pressureFresh=true;v.filterRamp=false;v.envelope={};v.noteMidi=z.fixedNote>=0?z.fixedNote:69+(v.pitch-std::log2(440.0))*12;v.modulation=d.motionFor(zone);v.motionFrames=0;v.motionReleased=-1;v.motionReleaseValue=0;const auto& m=motion(v);v.envelope.startEnvelope();v.envelopeFrom=v.envelopeTo=0;v.releaseSeconds=release(v);v.holdSeconds=keyTime(z.hold,m.volHoldKey,v.noteMidi);v.volumeDecay=m.volDecayKey?keyTime(z.decay<0?d.header.decay:z.decay,m.volDecayKey,v.noteMidi):-1;v.filters[0]={};v.filters[1]={};v.lastOutput[0]=v.lastOutput[1]=0;v.preparedCutoff=v.preparedResonance=-1;v.gain=0;updateGain(v);v.level=~0u;
+    v.id=id;v.generation=generation;v.zone=zone;v.glide={};v.age=++age;v.held=true;v.sustained=false;v.looped=v.oldLooped=false;v.position=0;v.pitch=double(z.fixed?d.assets[z.asset].root:pitch)/(1<<24);v.increment=1;v.transition=0;v.strikeVelocity=(z.fixedVelocity?z.fixedVelocity:velocity)/127.f;v.velocity=z.velocityCurve==2?1:v.strikeVelocity;if(z.velocityCurve==1)v.velocity*=v.velocity;else if(z.velocityCurve>=3)v.velocity=z.velocityCurve==cachedVelocityCurve?velocityTable[z.fixedVelocity?z.fixedVelocity:velocity]:powf(v.velocity,(z.velocityCurve-3)*.02f);v.pressure=v.pressureTarget=pressure/65535.f;v.pressureFresh=true;v.filterRamp=false;v.envelope={};v.noteMidi=z.fixedNote>=0?z.fixedNote:69+(v.pitch-std::log2(440.0))*12;v.modulation=d.motionFor(zone);v.motionFrames=0;v.motionReleased=-1;v.motionReleaseValue=0;const auto& m=motion(v);v.envelope.startEnvelope();v.envelopeFrom=v.envelopeTo=0;v.releaseSeconds=release(v);v.holdSeconds=keyTime(z.hold,m.volHoldKey,v.noteMidi);v.volumeDecay=m.volDecayKey?keyTime(z.decay<0?d.header.decay:z.decay,m.volDecayKey,v.noteMidi):-1;v.fallLevel=v.fallDecay=v.fallRelease=0;v.fallStage=0;v.straightRelease=(z.straight&Zone::StraightRelease)!=0;if(z.straight&Zone::StraightDecay){const float fall=v.volumeDecay<0?z.decay:v.volumeDecay;v.fallDecay=fallStep(fall);v.volumeDecay=v.fallDecay?fall*fallDepth(z.sustain>=0?z.sustain:d.header.sustain):fall;}v.filters[0]={};v.filters[1]={};v.lastOutput[0]=v.lastOutput[1]=0;v.preparedCutoff=v.preparedResonance=-1;v.gain=0;updateGain(v);v.level=~0u;
     v.damperKey=65535;v.damperGain=1;v.damperRate=v.damperForce=0;
     v.exactPitch=exactPitch&&!z.fixed;
     v.releaseAccentPlayed=false;v.recentLevel=0;
@@ -380,7 +418,7 @@ struct Renderer {
     for(unsigned index=worker;index<kVoices;index+=2){auto& v=voices[index];if(v.id){const auto& z=d.zones[v.zone];const auto& a=d.assets[z.asset];
       // Ramp main's 8 ms pressure steps before gain, filter and motion read them.
       if(v.pressure!=v.pressureTarget){PressureStep::follow(v.pressure,v.pressureTarget,kPressureStep);updateGain(v);}
-      v.envelopeFrom=v.envelope.env;v.envelope.advanceEnvelope(envelopeShape(v),dt,v.held||v.sustained);v.envelopeTo=v.envelope.env;if(looping(v,a)&&v.position>=a.loopEnd){v.position=a.loopStart+std::fmod(v.position-a.loopStart,a.loopEnd-a.loopStart);v.looped=true;}
+      v.envelopeFrom=v.envelope.env;v.envelope.advanceEnvelope(envelopeShape(v),dt,v.held||v.sustained);if(v.fallDecay||v.fallRelease)straighten(v,z.sustain>=0?z.sustain:d.header.sustain);v.envelopeTo=v.envelope.env;if(looping(v,a)&&v.position>=a.loopEnd){v.position=a.loopStart+std::fmod(v.position-a.loopStart,a.loopEnd-a.loopStart);v.looped=true;}
       if(v.damperRate){
         const uint16_t keyLift=v.damperKey<133?keyDampers[v.damperKey].lift:(v.held?65535:0);
         const float keyContact=1-keyLift*(1.f/65535);

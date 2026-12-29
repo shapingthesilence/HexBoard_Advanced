@@ -167,6 +167,29 @@ A second groups record, or one whose length is not twice the zone count, fails
 the file. Sync writes it only when some zone is silenced by a group other than
 its own or a group number passes 16.
 
+**Falls (`F`, version 1).** Four bytes for each zone, in zone order: two U16
+times in milliseconds, how long a fall of 100 dB takes in the zone's decay and
+in its release. A stage with a time here falls in a straight line in decibels,
+as a SoundFont plays it:
+
+- The decay falls at that rate from full level and ends at the sustain level
+  (after `time x depth / 100`, the sustain's depth in dB capped at 100). Key
+  scaling of the decay scales the time.
+- The release falls at that rate from the level the note has when it is let
+  go, and ends 100 dB under full level. Velocity and the pedal shorten the time
+  as they shorten any release. A choke keeps its 3 ms line.
+- Zero leaves the stage as the zone record has it. The times replace the zone
+  record's decay and release, which a writer fills with the nearest stages of
+  the ordinary kind (Sync's `curvedTimes`), so firmware that passes the record
+  over plays those. A time may reach 65,535 ms, past the 20 s a zone record holds.
+- A fall quicker than 100 dB in about 33 ms (ten blocks) is played as the
+  ordinary stage of that length.
+
+A second falls record, or one whose length is not four times the zone count,
+fails the file. The record is not marked as one that must be understood.
+Firmware reads it from 1.0.14. SoundFont players take a decay or release time
+as that of 96 dB (full scale to silence); Sync writes that time times 100/96.
+
 ## Optional piano accents
 
 The `.hba` companion uses the same basename and storage directory as its `.hbs`

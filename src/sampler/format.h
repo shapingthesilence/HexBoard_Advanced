@@ -31,6 +31,9 @@ constexpr uint8_t kMoreMark='X',kMoreVersion=1,kMoreRequired=1;
 // and the group whose notes silence it (0 for none), in place of the zone
 // record's one number that meant both.
 constexpr uint8_t kGroupsRecord='G';
+// Falls: for each zone, how long a 100 dB fall takes in its decay and in its
+// release, as a SoundFont gives them; such a stage falls in a straight line in decibels.
+constexpr uint8_t kFallsRecord='F';
 inline uint16_t u16(const uint8_t* p){return uint16_t(p[0])|(uint16_t(p[1])<<8);}
 inline uint32_t u32(const uint8_t* p){return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);}
 inline uint32_t crcStep(uint32_t crc,const void* bytes,size_t size){
@@ -83,10 +86,12 @@ struct Zone {
   // choke: the group this zone's notes belong to. cutBy: the group whose notes silence it.
   uint8_t velocityLow=1,velocityHigh=127,choke=0,roundRobin=0;
   float gain=1,pan=0,cutoff=20000,attack=-1,release=-1,decay=-1,sustain=-1,delay=0,hold=0,keyTrack=1;uint8_t velocityCurve=0,fixedVelocity=0;float resonance=-1;int16_t fixedNote=-1;bool fixed=false,colorAssigned=false;uint8_t color[3]={};
+  // Stages that fall straight in decibels: their time is that of a 100 dB fall.
+  enum Straight:uint8_t { StraightDecay=1, StraightRelease=2 };uint8_t straight=0;
   int16_t tuneCents=0;Damper damper=Normal;uint8_t cutBy=0;
   float tuning()const{return tuneCents*(1.f/1200);}
 };
-static_assert(sizeof(Zone)==76,"A zone's cut-by group rides in padding: the directory must not grow");
+static_assert(sizeof(Zone)==76,"A zone's cut-by group and straight falls ride in padding: the directory must not grow");
 inline bool decodeHeader(const uint8_t* p,Header& h){
   if(u32(p)!=kMagic||u16(p+4)!=kVersion||u16(p+6)!=kHeaderBytes||u32(p+8)!=kRate)return false;
   uint8_t checked[kHeaderBytes];memcpy(checked,p,kHeaderBytes);memset(checked+36,0,4);if(crc32(checked,kHeaderBytes)!=u32(p+36))return false;
@@ -224,7 +229,7 @@ struct Directory {
     if(room<kMoreHeaderBytes||p[0]!=kMoreMark||p[1]!=kMoreVersion)return false;
     const unsigned records=u16(p+2);length=u32(p+4);
     if(length<kMoreHeaderBytes||length>room||length>kMoreMaximumBytes||(length&3))return false;
-    size_t at=kMoreHeaderBytes;bool groups=false;
+    size_t at=kMoreHeaderBytes;bool groups=false,falls=false;
     for(unsigned i=0;i<records;++i){
       if(at+kMoreRecordBytes>length)return false;
       const uint8_t label=p[at],version=p[at+1],flags=p[at+2];const uint32_t body=u32(p+at+4);
@@ -235,6 +240,14 @@ struct Directory {
       if(label==kGroupsRecord&&version==1){
         if(groups||body!=size_t(header.zones)*2)return false;groups=true;
         for(unsigned z=0;z<header.zones;++z){zones[z].choke=b[z*2];zones[z].cutBy=b[z*2+1];}
+      }else if(label==kFallsRecord&&version==1){
+        // Milliseconds for 100 dB, decay then release; zero leaves that stage as the zone has it.
+        if(falls||body!=size_t(header.zones)*4)return false;falls=true;
+        for(unsigned z=0;z<header.zones;++z){
+          const unsigned decay=u16(b+z*4),release=u16(b+z*4+2);
+          if(decay){zones[z].decay=decay/1000.f;zones[z].straight|=Zone::StraightDecay;}
+          if(release){zones[z].release=release/1000.f;zones[z].straight|=Zone::StraightRelease;}
+        }
       }else if(flags&kMoreRequired){newer=true;return false;}
       at+=kMoreRecordBytes+padded;
     }
