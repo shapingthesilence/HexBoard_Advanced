@@ -5,13 +5,12 @@
    the ones the selected engine runs. Code every engine runs stays resident.
 
      __hb_engine_begin
-     | rack (Physical, Wavetable) | Physical common | exciter kernel | Physical data |
-     | rack (Physical, Wavetable) | Wavetable                        |
-     | Sampler                    |
+     | rack | Physical common | exciter kernel | Physical data |
+     | rack | Wavetable                                        |
+     | rack | Sampler                                          |
      | ... the rest of the region is each engine's allocator pool ...
 
-   The rack is the only code shared by two engines, so it sits first and
-   Sampler's image overlays it. The kernel slot holds one Physical exciter
+   The rack is the code every engine shares, so it sits first. The kernel slot holds one Physical exciter
    image (Strike, Sample, Clean bow, Natural bow). Startup does not initialize
    this region; the muted engine lifecycle owns it. */
 SECTIONS {
@@ -33,15 +32,8 @@ SECTIONS {
       . = ALIGN(32);
       __hb_rack_end = .;
     }
-    .hb_sampler_code {
-      *(.hb_sampler_code*)
-      *(.hb_sampler_data*)
-      . = ALIGN(16);
-      __hb_sampler_end = .;
-    }
   } > RAM AT> FLASH
   __hb_rack_load = LOADADDR(.hb_rack_code);
-  __hb_sampler_load = LOADADDR(.hb_sampler_code);
   OVERLAY __hb_rack_end : NOCROSSREFS {
     .hb_physical_code {
       __hb_physical_begin = .;
@@ -69,9 +61,18 @@ SECTIONS {
       . = ALIGN(16);
       __hb_wavetable_end = .;
     }
+    .hb_sampler_code {
+      /* Sampler follows the rack as the other engines do. The rack ends on a
+         32-byte stripe, so Sampler keeps the phase it had at the region's start. */
+      *(.hb_sampler_code*)
+      *(.hb_sampler_data*)
+      . = ALIGN(16);
+      __hb_sampler_end = .;
+    }
   } > RAM AT> FLASH
   __hb_physical_load = LOADADDR(.hb_physical_code);
   __hb_wavetable_load = LOADADDR(.hb_wavetable_code);
+  __hb_sampler_load = LOADADDR(.hb_sampler_code);
   OVERLAY __hb_physical_end : NOCROSSREFS {
     .hb_physical_strike {
       __hb_kernel_begin = .;

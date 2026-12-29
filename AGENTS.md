@@ -26,7 +26,8 @@ One UF2 holds the firmware for both, and they must match. Ship them together.
   long work into short visits, because every job on that core shares it.
 - **Flash writes stop the main processor for up to a few hundred milliseconds.**
   Settings are saved together, 5–10 seconds after the last change, with keys released.
-  Never write in the background while someone plays. A save the player asks for may
+  If playing or a tool fills that time, they are saved once the board has been left
+  alone for five seconds. Never write in the background while someone plays. A save the player asks for may
   pause briefly.
 - **Audio SRAM is nearly full.** The build checks what is left. Prefer flash for
   code that does not run in the render path.

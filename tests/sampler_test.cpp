@@ -9,6 +9,7 @@
 #include "../firmware/audio/HexBoard_Audio/src/synth/piano_resonance.h"
 #include "../firmware/audio/HexBoard_Audio/src/synth/piano_accent_player.h"
 #include "../src/sampler/settings.h"
+#include "../src/sampler/rack_record.h"
 #include <map>
 #include "../src/sampler/wav.h"
 #include "../src/sampler/kw_cache.h"
@@ -244,8 +245,68 @@ int main(int argc,char** argv){
     assert(fabsf(Sampler::evaluateMotion(m,.05f,60,.5f,1).pitch-50)<.0001f);
     m.vibratoDepth=0;m.pitch=1200;assert(fabsf(Sampler::evaluateMotion(m,1,60,1,1,.8f,.5f).pitch-300)<.001f);
     assert(fabsf(Sampler::keyTime(1,100,72)-.5f)<.0001f);assert(Sampler::keyTime(0,1200,-1000)==0&&Sampler::keyTime(.001f,1200,-1000)==20&&std::isfinite(Sampler::keyTime(20,1200,1000)));
+    // Sync's rack record, read by this firmware: the file validates, the record decodes to the rack Sync wrote,
+    // and a damaged record fails the whole file.
+    {std::ifstream racked(dir+"/rack.hbs",std::ios::binary);std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(racked)),{});auto d=std::make_unique<DirectoryFixture>(bytes);
+     assert(d->header.hasRack&&d->header.hasMotion&&d->header.hasJi&&d->rackBytes);
+     MusicalSpi::FxRack rack;assert(Sampler::decodeRack(d->rackBytes,rack));
+     assert(rack.order[0]==7&&rack.order[1]==2&&rack.order[2]==0&&rack.values[1][0]==41000&&rack.values[11][2]==41285&&rack.steps[3]==1234);
+     assert(rack.routes[0][0]==6000&&rack.routes[SynthFx::kTargets-1][SynthFx::kSources-1]==-4000&&Sampler::rackConnections(rack)==2);
+     uint8_t damaged[Sampler::kRackBytes];memcpy(damaged,d->rackBytes,sizeof(damaged));damaged[20]^=1;MusicalSpi::FxRack kept;assert(!Sampler::decodeRack(damaged,kept)&&kept.order[0]==0);}
     std::ifstream input(dir+"/motion.hbs",std::ios::binary);std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});auto d=std::make_unique<DirectoryFixture>(bytes);{const uint8_t ji[Sampler::kJiSettingsBytes]={1,4,2,65,0xc2,1,0,0,0xd4,0xfe,0,0,0,0,0,0,0,0,0,0,0xe8,3,1,0};assert(d->header.hasJi&&d->performance.hasJi&&!memcmp(d->performance.ji,ji,sizeof(ji)));}assert(d->header.hasMotion);auto decoded=d->motionFor(0);assert(decoded.pitch==200&&decoded.vibratoDepth==35&&decoded.source==1&&decoded.attack==.5f&&d->zones[0].fixedVelocity==90&&fabsf(d->zones[0].resonance-2)<.001f&&d->header.roomWidth==0);
     assert(SamplerEngine::begin((dir+"/motion.hbs").c_str()));for(unsigned i=0;i<10000&&SamplerEngine::loading().phase==1;++i)SamplerEngine::service();const unsigned before=allocations;SamplerEngine::event(on(1,1,69));for(unsigned b=0;b<300;++b)SamplerEngine::render();auto release=on(1,1,69);release.kind=MusicalSpi::Off;SamplerEngine::event(release);for(unsigned b=0;b<200;++b)SamplerEngine::render();assert(allocations==before&&!SamplerEngine::held()&&!SamplerEngine::telemetry().starved&&SamplerEngine::telemetry().levelChanges<5);SamplerEngine::stop();assert(!outstanding);
+  }
+  { // Further records, read by label: groups say who silences whom, a record this firmware does not know is passed
+    // over, and one marked as needing to be understood refuses the sound and says why.
+    const auto read=[&](const char* name){std::ifstream file(dir+name,std::ios::binary);return std::vector<uint8_t>((std::istreambuf_iterator<char>(file)),{});};
+    for(const char* name:{"/groups.hbs","/groups-paged.hbs"}){
+      const auto bytes=read(name);auto d=std::make_unique<DirectoryFixture>(bytes);
+      assert(d->header.hasMore&&d->header.zones==4&&!d->newer);
+      const uint8_t expected[4][2]={{1,0},{2,1},{200,200},{0,0}};
+      for(unsigned z=0;z<4;++z)assert(d->zones[z].choke==expected[z][0]&&d->zones[z].cutBy==expected[z][1]);
+      // Damage inside the section fails the file's checksum; a section that lies about its length fails by itself.
+      Sampler::Header h;assert(Sampler::decodeHeader(bytes.data(),h));DirectoryFixture again(h);
+      const size_t section=Sampler::kHeaderBytes+h.assets*Sampler::kAssetBytes+h.levels*Sampler::kLevelBytes+h.zones*Sampler::kZoneBytes+h.pages*4+Sampler::kPerformanceBytes;
+      assert(bytes[section]==Sampler::kMoreMark&&bytes[section+8]==Sampler::kGroupsRecord&&bytes[section+8+8+8]=='z');
+      auto wrong=bytes;wrong[section+4]+=4;const uint32_t crc=Sampler::crc32(wrong.data()+Sampler::kHeaderBytes,h.metadata-Sampler::kHeaderBytes);
+      for(unsigned i=0;i<4;++i)wrong[28+i]=uint8_t(crc>>(8*i));memset(wrong.data()+36,0,4);const uint32_t head=Sampler::crc32(wrong.data(),Sampler::kHeaderBytes);for(unsigned i=0;i<4;++i)wrong[36+i]=uint8_t(head>>(8*i));
+      assert(Sampler::decodeHeader(wrong.data(),h)&&!again.decode(wrong.data(),wrong.size())&&!again.newer);
+      assert(again.decode(bytes.data(),bytes.size()));
+    }
+    {const auto bytes=read("/newer.hbs");Sampler::Header h;assert(Sampler::decodeHeader(bytes.data(),h)&&h.hasMore);DirectoryFixture later(h);
+     assert(!later.decode(bytes.data(),bytes.size())&&later.newer);
+     const auto good=read("/groups.hbs");assert(later.decode(good.data(),good.size())&&!later.newer);}
+    // A file without the section keeps its one number for both: a group silences itself.
+    {const auto bytes=read("/kit.hbs");auto d=std::make_unique<DirectoryFixture>(bytes);assert(!d->header.hasMore&&d->zones[0].cutBy==d->zones[0].choke);}
+    // Notes silence the regions cut by their group, and only those.
+    {Sampler::Header h;h.assets=h.levels=1;h.zones=3;auto d=std::make_unique<DirectoryFixture>(h);const auto pitch=[](double midi){return MusicalSpi::logHzForMidi(midi);};
+     d->assets[0].root=pitch(60);d->assets[0].frames=d->levels[0].frames=1<<20;d->assets[0].levels=1;
+     const auto zone=[&](unsigned i,double midi,uint8_t group,uint8_t cut){auto& z=d->zones[i];z.low=pitch(midi-.5)+1;z.high=pitch(midi+.5);z.choke=group;z.cutBy=cut;};
+     zone(0,42,1,0);zone(1,46,2,1);zone(2,49,0,0); // Closed hi-hat, open hi-hat, a cymbal in no group.
+     Sampler::Source source{d.get(),nullptr,[](void*,unsigned,uint32_t,unsigned n,int16_t* out){std::fill_n(out,n,0);return true;}};
+     auto r=std::make_unique<Sampler::Renderer>();r->reset(source);
+     const auto block=[&]{r->prepareBlock(0);r->prepareBlock(1);r->finishBlock();};
+     const auto ringing=[&](uint16_t id){const int v=r->find(id,1);return v>=0&&r->voices[v].held;};
+     assert(r->on(1,1,pitch(46),100)&&r->on(2,1,pitch(49),100));block();assert(ringing(1)&&ringing(2));
+     assert(r->on(3,1,pitch(42),100));block();assert(!ringing(1)&&ringing(2)&&ringing(3)); // Closed cuts open, not the cymbal.
+     assert(r->on(4,1,pitch(46),100));block();assert(ringing(3)&&ringing(4));              // Open does not cut closed.
+     assert(r->on(5,1,pitch(42),100));block();assert(ringing(3)&&!ringing(4)&&ringing(5)); // Closed does not cut itself here.
+     r->panic();}
+    // Regions that overlap take turns in the order of their places, each semitone keeping its own count.
+    {Sampler::Header h;h.assets=h.levels=1;h.zones=7;auto d=std::make_unique<DirectoryFixture>(h);const auto pitch=[](double midi){return MusicalSpi::logHzForMidi(midi);};
+     d->assets[0].root=pitch(60);d->assets[0].frames=d->levels[0].frames=1<<20;d->assets[0].levels=1;
+     const auto zone=[&](unsigned i,double low,double high,uint8_t place){auto& z=d->zones[i];z.low=pitch(low-.5)+1;z.high=pitch(high+.5);z.roundRobin=place;};
+     zone(0,60,61,3);zone(1,60,61,0);zone(2,60,61,1); // Three alternates on two keys, stored out of order, with a place left empty.
+     zone(3,64,64,0);zone(4,64,64,0);                 // Two that share a place, as older files have them.
+     zone(5,67,67,5);zone(6,70,70,0);                 // One alone, whatever its place.
+     auto r=std::make_unique<Sampler::Renderer>();r->reset({d.get(),nullptr,nullptr});
+     const auto next=[&](double midi){return r->chooseZone(pitch(midi),100);};
+     assert(next(60)==1&&next(60)==2);
+     assert(next(61)==1);                 // Another key starts its own order,
+     assert(next(64)==3&&next(67)==5);    // and other keys between do not disturb this one's:
+     assert(next(60)==0&&next(60)==1&&next(61)==2&&next(61)==0);
+     assert(next(64)==4&&next(64)==3&&next(67)==5&&next(70)==6&&next(72)==-1);
+     r->reset({d.get(),nullptr,nullptr});assert(next(60)==1&&next(64)==3);} // A sound starts from the first.
   }
   { // Width zero is mono; long decay stays finite and retains more late energy.
     auto energy=[](float decay,float width){auto r=std::make_unique<SynthReverb::State>();assert(r->begin());double energy=0;for(unsigned b=0;b<1400;++b){float audio[Sampler::kBlock*2]={};if(!b)audio[0]=audio[1]=1;r->process(audio,Sampler::kBlock,1,decay,.5f,width);for(unsigned n=0;n<Sampler::kBlock;++n){assert(std::isfinite(audio[n*2])&&std::isfinite(audio[n*2+1]));if(!width&&b>100)assert(fabsf(audio[n*2]-audio[n*2+1])<.00001f);if(b>350)energy+=audio[n*2]*audio[n*2]+audio[n*2+1]*audio[n*2+1];}}r->end();return energy;};assert(energy(4,1)>energy(.4f,0)*100);
@@ -492,7 +553,7 @@ int main(int argc,char** argv){
     r->pedal(false);r->prepareBlock(0);
     assert(v.damperGain<halfPedal&&v.damperForce>.24f&&v.damperForce<.25f);
     const float dampedLevel=v.envelopeTo;
-    zone.choke=1;r->keyDamper(3,65535,5000);
+    zone.choke=zone.cutBy=1;r->keyDamper(3,65535,5000);
     assert(r->on(2,4,pitch,100,0,65535,-1,3));r->prepareBlock(0);
     assert(v.envelope.stage==Modulators::Envelope::Release&&fabsf(v.envelopeFrom-dampedLevel)<.0001f);
   }

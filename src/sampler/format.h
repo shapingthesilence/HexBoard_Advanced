@@ -18,6 +18,19 @@ namespace Sampler {
 constexpr uint32_t kMagic=0x32534248,kVersion=3,kRate=44100;
 constexpr unsigned kHeaderBytes=128,kAssetBytes=48,kLevelBytes=16,kZoneBytes=48;
 constexpr uint32_t kMaximumFileBytes=0x40000000;
+// More records (flag bit 5): a section after every other optional record that
+// firmware reads by label. Eight bytes open it: 'X', version 1, the number of
+// records (U16) and the section's bytes with these eight (U32, a multiple of
+// four). Each record opens with its label, its version, flags (bit 0: firmware
+// that does not know this label and version must refuse the sound), a zero
+// byte and its body's bytes (U32); the body is padded with zeros to four.
+// A record this firmware does not know is passed over unless it is required.
+constexpr unsigned kMoreHeaderBytes=8,kMoreRecordBytes=8,kMoreMaximumBytes=65536;
+constexpr uint8_t kMoreMark='X',kMoreVersion=1,kMoreRequired=1;
+// 'G', version 1: two bytes for each zone in order, the group it belongs to
+// and the group whose notes silence it (0 for none), in place of the zone
+// record's one number that meant both.
+constexpr uint8_t kGroupsRecord='G';
 inline uint16_t u16(const uint8_t* p){return uint16_t(p[0])|(uint16_t(p[1])<<8);}
 inline uint32_t u32(const uint8_t* p){return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);}
 inline uint32_t crcStep(uint32_t crc,const void* bytes,size_t size){
@@ -44,7 +57,7 @@ inline Glide decodeGlide(const uint8_t* p){return {uint16_t((p[106]>>4)|((p[107]
 inline void encodeGlide(uint8_t* p,Glide g){p[106]=uint8_t((p[106]&15)|(g.word&15)<<4);p[107]=uint8_t((p[107]&7)|((g.word>>4)&31)<<3);p[127]=uint8_t((p[127]&1)|(g.word>>9)<<1);p[126]=uint8_t((p[126]&127)|(g.off?128:0));}
 struct Header {
   uint32_t total=0,metadata=0,metadataCrc=0,payloadCrc=0,pages=0;bool streaming=false;
-  uint16_t assets=0,levels=0,zones=0;uint8_t version=3,heldVoices=kDefaultHeld,tailVoices=kTails;bool hasPerformance=false,hasMotion=false,hasJi=false;
+  uint16_t assets=0,levels=0,zones=0;uint8_t version=3,heldVoices=kDefaultHeld,tailVoices=kTails;bool hasPerformance=false,hasMotion=false,hasJi=false,hasRack=false,hasMore=false;
   float attack=.005f,decay=.15f,sustain=.8f,release=.3f,cutoff=18000,resonance=.7f,pressure=.5f,space=.1f;
   float roomDecay=1.6f,roomTone=.34090909f,roomWidth=1;
   float ensemble=0,drive=0,velocityCutoff=0;
@@ -67,11 +80,13 @@ struct Zone {
   enum Damper:uint8_t { Normal, Light, None };
   int32_t low=0,high=0;
   uint16_t asset=0,key=65535;
+  // choke: the group this zone's notes belong to. cutBy: the group whose notes silence it.
   uint8_t velocityLow=1,velocityHigh=127,choke=0,roundRobin=0;
   float gain=1,pan=0,cutoff=20000,attack=-1,release=-1,decay=-1,sustain=-1,delay=0,hold=0,keyTrack=1;uint8_t velocityCurve=0,fixedVelocity=0;float resonance=-1;int16_t fixedNote=-1;bool fixed=false,colorAssigned=false;uint8_t color[3]={};
-  int16_t tuneCents=0;Damper damper=Normal;
+  int16_t tuneCents=0;Damper damper=Normal;uint8_t cutBy=0;
   float tuning()const{return tuneCents*(1.f/1200);}
 };
+static_assert(sizeof(Zone)==76,"A zone's cut-by group rides in padding: the directory must not grow");
 inline bool decodeHeader(const uint8_t* p,Header& h){
   if(u32(p)!=kMagic||u16(p+4)!=kVersion||u16(p+6)!=kHeaderBytes||u32(p+8)!=kRate)return false;
   uint8_t checked[kHeaderBytes];memcpy(checked,p,kHeaderBytes);memset(checked+36,0,4);if(crc32(checked,kHeaderBytes)!=u32(p+36))return false;
@@ -93,7 +108,7 @@ inline bool decodeHeader(const uint8_t* p,Header& h){
   h.ensemble=u16(p+120)/65535.f;h.drive=u16(p+122)/65535.f;h.velocityCutoff=int16_t(u16(p+124));
   if(std::abs(h.velocityCutoff)>kVelocityCutoffCents)return false;
   {h.fastRelease=u16(p+96)/1000.f;h.releaseResponse=u16(p+98)/65535.f;h.releaseCurve=.25f+u16(p+100)/65535.f*3.75f;h.pedalRelease=u16(p+102)/1000.f;h.pressureGain=u16(p+104)/65535.f;if(h.fastRelease<.005f||h.fastRelease>20||h.pedalRelease<.005f||h.pedalRelease>20)return false;}
-  const auto flags=u16(p+18);if(flags&~15u||(flags&10u)==8)return false;h.hasPerformance=flags&2;h.hasMotion=flags&4;h.hasJi=flags&8;
+  const auto flags=u16(p+18);if(flags&~63u||(flags&10u)==8)return false;h.hasPerformance=flags&2;h.hasMotion=flags&4;h.hasJi=flags&8;h.hasRack=flags&16;h.hasMore=flags&32;
   h.streaming=flags&1;h.pages=u32(p+40);const uint32_t descriptor=u32(p+44);
   if((descriptor&1)!=h.streaming||!decodePianoMix(descriptor,h.pianoMix)||
      (h.streaming?(!h.pages||h.pages>65535):h.pages!=0))return false;
@@ -103,12 +118,21 @@ inline bool decodeHeader(const uint8_t* p,Header& h){
   if(h.streaming?(h.assets>kAssets||h.levels!=h.assets||h.zones>kZones):
      (h.assets>kResidentAssets||h.levels>kLevels||h.zones>kResidentZones))return false;
   h.total=u32(p+20);h.metadata=u32(p+24);h.metadataCrc=u32(p+28);h.payloadCrc=u32(p+32);
-  const uint32_t minimum=kHeaderBytes+h.assets*kAssetBytes+h.levels*kLevelBytes+h.zones*kZoneBytes+h.pages*4+(h.hasPerformance?kPerformanceBytes:0)+(h.hasJi?kJiBytes:0)+(h.hasMotion?(h.zones+1)*kMotionBytes:0);
-  if(h.metadata!=(h.streaming?(minimum+4095u)&~4095u:aligned(minimum))||h.total<h.metadata||h.total>kMaximumFileBytes||(h.streaming&&uint64_t(h.pages)*4096+h.metadata!=h.total))return false;
+  const uint32_t minimum=kHeaderBytes+h.assets*kAssetBytes+h.levels*kLevelBytes+h.zones*kZoneBytes+h.pages*4+(h.hasPerformance?kPerformanceBytes:0)+(h.hasJi?kJiBytes:0)+(h.hasMotion?(h.zones+1)*kMotionBytes:0)+(h.hasRack?kRackBytes:0);
+  // The more-records section gives its own length, which the directory checks against this.
+  const auto whole=[&](uint32_t n){return h.streaming?(n+4095u)&~4095u:aligned(n);};
+  if((h.hasMore?h.metadata<whole(minimum+kMoreHeaderBytes)||h.metadata>whole(minimum+kMoreMaximumBytes)||h.metadata!=whole(h.metadata):h.metadata!=whole(minimum))||h.total<h.metadata||h.total>kMaximumFileBytes||(h.streaming&&uint64_t(h.pages)*4096+h.metadata!=h.total))return false;
   h.attack=u16(p+48)/1000.f;h.decay=u16(p+50)/1000.f;h.sustain=u16(p+52)/65535.f;h.release=u16(p+54)/1000.f;
   h.cutoff=u16(p+56);h.resonance=.5f+u16(p+58)/65535.f*3.5f;h.pressure=u16(p+60)/65535.f;h.space=u16(p+62)/65535.f;
   if(h.attack>10||h.decay>20||h.release>20||h.cutoff<40||h.cutoff>20000)return false;
   memcpy(h.name,p+64,32);h.name[32]=0;return true;
+}
+// A sound whose header is whole but holds what only later firmware reads: a later
+// version, or a flag this one does not know.
+inline bool newerHeader(const uint8_t* p){
+  if(u32(p)!=kMagic||u16(p+6)!=kHeaderBytes)return false;
+  uint8_t checked[kHeaderBytes];memcpy(checked,p,kHeaderBytes);memset(checked+36,0,4);
+  return crc32(checked,kHeaderBytes)==u32(p+36)&&(u16(p+4)>kVersion||(u16(p+18)&~63u));
 }
 inline bool decodeJi(const uint8_t* bytes,PatchPerformance& out){
   if(crc32(bytes,kJiSettingsBytes)!=u32(bytes+kJiSettingsBytes))return false;
@@ -124,7 +148,7 @@ inline bool decodeAsset(const uint8_t* p,Asset& a){
 }
 inline bool decodeLevel(const uint8_t* p,Level& l){l.offset=u32(p);l.frames=u32(p+4);l.crc=u32(p+8);return !u32(p+12)&&!(l.offset&511)&&l.frames>0;}
 inline bool decodeZone(const uint8_t* p,Zone& z){
-  z.low=int32_t(u32(p));z.high=int32_t(u32(p+4));z.asset=u16(p+8);z.key=u16(p+10);z.velocityLow=p[12];z.velocityHigh=p[13];z.choke=p[14];z.roundRobin=p[15];
+  z.low=int32_t(u32(p));z.high=int32_t(u32(p+4));z.asset=u16(p+8);z.key=u16(p+10);z.velocityLow=p[12];z.velocityHigh=p[13];z.choke=z.cutBy=p[14];z.roundRobin=p[15];
   z.gain=u16(p+16)/32768.f;z.pan=int16_t(u16(p+18))/32767.f;
   z.fixed=(p[20]&1)!=0;z.damper=Zone::Damper(p[20]>>1);z.colorAssigned=p[24]!=0;memcpy(z.color,p+21,3);if(z.damper>Zone::None||p[24]>1||(!z.colorAssigned&&(p[21]||p[22]||p[23])))return false;{z.attack=u16(p+25)/1000.f;z.release=u16(p+27)/1000.f;z.cutoff=u16(p+29);z.velocityCurve=p[31];if(z.attack>10||z.release>20||z.cutoff<40||z.cutoff>20000||z.velocityCurve>103)return false;}
   {z.decay=u16(p+32)==65535?-1:u16(p+32)/1000.f;z.sustain=z.decay<0?-1:u16(p+34)/65535.f;z.delay=u16(p+36)/1000.f;z.hold=u16(p+38)/1000.f;z.keyTrack=u16(p+40)/100.f;if(z.decay>20||z.delay>10||z.hold>20||z.keyTrack>2)return false;z.resonance=u16(p+42)? .5f+(u16(p+42)-1)/65534.f*3.5f:-1;z.fixedVelocity=p[44];z.fixedNote=p[45]?int16_t(p[45])-1:-1;z.tuneCents=int16_t(u16(p+46));if(z.fixedVelocity>127||p[45]>128||std::abs(z.tuneCents)>1200)return false;}
@@ -132,6 +156,10 @@ inline bool decodeZone(const uint8_t* p,Zone& z){
 }
 struct Directory {
   Header header;PatchPerformance performance;Motion motion;const uint8_t* motionBytes=nullptr;
+  // The sound's rack record, checked for damage only: main decides whether it can play it.
+  const uint8_t* rackBytes=nullptr;
+  // Set when the last decode refused a sound for a record only later firmware knows.
+  bool newer=false;
   Asset* assets=nullptr;Level* levels=nullptr;Zone* zones=nullptr;
   static constexpr unsigned kPitchBins=64,kVelocityBins=8,kMappedKeys=133;
   uint32_t* zoneMasks=nullptr;
@@ -191,9 +219,31 @@ struct Directory {
       }
     }
   }
+  // The more-records section at `p`, with `room` bytes to the end of the metadata.
+  bool decodeMore(const uint8_t* p,size_t room,size_t& length){
+    if(room<kMoreHeaderBytes||p[0]!=kMoreMark||p[1]!=kMoreVersion)return false;
+    const unsigned records=u16(p+2);length=u32(p+4);
+    if(length<kMoreHeaderBytes||length>room||length>kMoreMaximumBytes||(length&3))return false;
+    size_t at=kMoreHeaderBytes;bool groups=false;
+    for(unsigned i=0;i<records;++i){
+      if(at+kMoreRecordBytes>length)return false;
+      const uint8_t label=p[at],version=p[at+1],flags=p[at+2];const uint32_t body=u32(p+at+4);
+      if(!label||p[at+3]||body>length-at-kMoreRecordBytes)return false;
+      const uint8_t* b=p+at+kMoreRecordBytes;const size_t padded=(size_t(body)+3)&~size_t(3);
+      if(padded>length-at-kMoreRecordBytes)return false;
+      for(size_t n=body;n<padded;++n)if(b[n])return false;
+      if(label==kGroupsRecord&&version==1){
+        if(groups||body!=size_t(header.zones)*2)return false;groups=true;
+        for(unsigned z=0;z<header.zones;++z){zones[z].choke=b[z*2];zones[z].cutBy=b[z*2+1];}
+      }else if(flags&kMoreRequired){newer=true;return false;}
+      at+=kMoreRecordBytes+padded;
+    }
+    return at==length;
+  }
   Motion motionFor(unsigned zone)const{Motion result;if(motionBytes&&zone<header.zones)decodeMotion(motionBytes+zone*kMotionBytes,result);else result=motion;return result;}
   bool decode(const uint8_t* bytes,size_t size,void(*refill)()=nullptr){
     Header decoded;
+    newer=false;
     if(!assets||size<kHeaderBytes||!decodeHeader(bytes,decoded)||size<decoded.metadata||
        decoded.assets!=header.assets||decoded.levels!=header.levels||decoded.zones!=header.zones)return false;
     header=decoded;
@@ -218,6 +268,12 @@ struct Directory {
     if(header.hasJi){if(at+kJiBytes>header.metadata||!decodeJi(bytes+at,performance))return false;at+=kJiBytes;}
     motion={};motionBytes=nullptr;
     if(header.hasMotion){if(!decodeMotion(bytes+at,motion))return false;at+=kMotionBytes;motionBytes=bytes+at;Motion checked;for(unsigned i=0;i<header.zones;++i,at+=kMotionBytes)if(!decodeMotion(bytes+at,checked))return false;}
+    rackBytes=nullptr;
+    if(header.hasRack){if(at+kRackBytes>header.metadata||crc32(bytes+at,kRackBytes-4)!=u32(bytes+at+kRackBytes-4))return false;rackBytes=bytes+at;at+=kRackBytes;}
+    if(header.hasMore){
+      size_t length=0;if(!decodeMore(bytes+at,header.metadata-at,length))return false;
+      at+=length;if((header.streaming?(uint32_t(at)+4095u)&~4095u:aligned(uint32_t(at)))!=header.metadata)return false;
+    }
     for(;at<header.metadata;++at)if(bytes[at])return false;
     if(previous!=(header.streaming?header.total:aligned(header.total)))return false;
     indexZones(refill);

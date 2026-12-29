@@ -354,13 +354,13 @@ void process() {
     case PresetProbe:case PresetOpen:case PresetRead:case PresetBegin:case PresetData:case PresetCommit:case PresetClose:case PresetDelete:case PresetPrepare:case PresetPrepared:case PresetPcmBegin:case PresetPcmData:case PresetPcmCommit:case PresetDirectory:case PresetNames:case PresetRelabel:case PresetRelabelState:case kPresetFindIdentity:
       if(SamplerEngine::loading().phase==1&&!recallPaused){result=NotReady;break;}
       SamplerEngine::pause(false);result=PresetStore::command(request,reply);SamplerEngine::resume(false);break;
-    case AssetBegin:case AssetData:case AssetCommit:case AssetAbort:case AssetColors:case AssetSource:case AssetCatalog:case AssetPerformance:case AssetSettings:case AssetLibraryBegin:case AssetLibraryManage:
+    case AssetBegin:case AssetData:case AssetCommit:case AssetAbort:case AssetColors:case AssetSource:case AssetCatalog:case AssetPerformance:case AssetSettings:case AssetLibraryBegin:case AssetLibraryManage:case kAssetRack:
       // Catalog reads also precede sampler creation. The ended music lease
       // has silenced any previous instrument;
       // read-only browsing must not require loading a sampler first. The store
       // quiesces any resident sampler reader without destroying its arena.
       if(request.op==AssetBegin||request.op==AssetLibraryBegin){AudioOutputTest::stop(Serial,"asset_upload");SynthEngine::stop();}
-      if((AudioOutputTest::active()&&request.op!=AssetSource&&request.op!=AssetCatalog&&request.op!=AssetPerformance&&request.op!=AssetSettings&&
+      if((AudioOutputTest::active()&&request.op!=AssetSource&&request.op!=AssetCatalog&&request.op!=AssetPerformance&&request.op!=kAssetRack&&request.op!=AssetSettings&&
           !(SamplerEngine::ready()&&request.op==AssetColors)))result=NotReady;
       else result=request.op==AssetCatalog?readCatalog(request,reply):SamplerStore::command(request,reply);
       break;

@@ -69,7 +69,7 @@ struct Runtime {
   struct ResonancePitch {uint32_t age=0;float pitch=0;bool exact=false,deferred=false;};
   ResonancePitch resonancePitches[Sampler::kVoices];
   SynthLimiter::Lookahead<Sampler::kBlock> limiter;SynthReverb::State* reverb=nullptr;
-  uint32_t renderBlocks=0,control=0,pcmBytes=0,loadMs=0,postMixMax=0,stageMax=0,stage[2]={},coreMax[2]={};
+  uint32_t renderBlocks=0,control=0,pcmBytes=0,loadMs=0,postMixMax=0,rackMax=0,stageMax=0,stage[2]={},coreMax[2]={};
   SamplerLoading::State* loading=nullptr;
   StreamState* stream=nullptr;void* streamMaps=nullptr;void* streamLookup=nullptr;
   bool content=false,kernelsReady=false;unsigned maintenance=0,readOnlyMaintenance=0;
@@ -231,7 +231,7 @@ Telemetry telemetry(){
  std::copy_n(runtime->accents.starts,4,t.accentStarts);
  t.pcmBytes=runtime->pcmBytes;
  t.sramBytes=arenaBytes+runtime->directorySram+sizeof(SynthReverb::State)+SynthReverb::kStorageBytes;
- t.loadMs=runtime->loadMs;t.postMixMaxUs=runtime->postMixMax;t.stageMax=runtime->stageMax;t.core0Max=runtime->coreMax[0];t.core1Max=runtime->coreMax[1];
+ t.loadMs=runtime->loadMs;t.postMixMaxUs=runtime->postMixMax;t.rackMaxUs=runtime->rackMax;t.stageMax=runtime->stageMax;t.core0Max=runtime->coreMax[0];t.core1Max=runtime->coreMax[1];
  t.firstStarvedZone=s.firstStarvedZone;t.firstStarvedFrame=s.firstStarvedFrame;
  t.heldLimit=runtime->renderer.heldLimit;t.voiceSlots=runtime->renderer.activeLimit;
  if(const auto* stream=runtime->stream){
@@ -256,7 +256,7 @@ void clearContent(){
  runtime->content=false;runtime->renderer.panic();SamplerReader::close();upkeep();
  SynthMemory::release(runtime->streamLookup);runtime->streamLookup=nullptr;SynthMemory::release(runtime->streamMaps);runtime->streamMaps=nullptr;SynthMemory::release(runtime->stream);runtime->stream=nullptr;SynthMemory::release(runtime->loading);runtime->loading=nullptr;SynthMemory::release(runtime->pcmAllocation?runtime->pcmAllocation:runtime->pcm);runtime->pcmAllocation=nullptr;runtime->pcm=nullptr;upkeep();
  SynthMemory::release(runtime->directoryAllocation);runtime->directoryAllocation=nullptr;runtime->directorySram=0;runtime->offsets=nullptr;
- runtime->directory={};runtime->renderer.reset({});upkeep();runtime->limiter={};runtime->effects.clear();runtime->resonance.clear();runtime->resonanceSolo=false;runtime->reverb->clear();runtime->pcmBytes=runtime->loadMs=runtime->stageMax=runtime->postMixMax=0;
+ runtime->directory={};runtime->renderer.reset({});upkeep();runtime->limiter={};runtime->effects.clear();runtime->resonance.clear();runtime->resonanceSolo=false;runtime->reverb->clear();runtime->pcmBytes=runtime->loadMs=runtime->stageMax=runtime->postMixMax=runtime->rackMax=0;
  std::fill_n(runtime->stage,2,0);std::fill_n(runtime->coreMax,2,0);std::fill_n(runtime->output,Sampler::kBlock*2,0);
 }
 void stop(){assert(SynthRender::job.idle());previous=telemetry();clearContent();if(!runtime)return;void* allocation=runtime->allocation;void* kernels=runtime->kernelAllocation;auto* reverb=runtime->reverb;runtime->~Runtime();reverb->end();SynthMemory::release(reverb);SynthMemory::release(kernels);SynthMemory::release(allocation);runtime=nullptr;++lifetime.stops;}
@@ -510,8 +510,8 @@ bool begin(const char* path){
  // allocation cannot split that region during a cold sampler restart.
  if(flash&&!allocateRuntime()){clearContent();return false;}
  if(!SamplerReader::mount(flash)){lastError=SamplerReader::error();return false;}
- unsigned file;uint8_t bytes[Sampler::kHeaderBytes];Sampler::Header header;
- if(!SamplerReader::map(path,file)||!SamplerReader::setupRead(file,0,bytes,sizeof(bytes))||!Sampler::decodeHeader(bytes,header)||SamplerReader::size(file)!=header.total){lastError="invalid_header_or_map";clearContent();return false;}
+ unsigned file;uint8_t bytes[Sampler::kHeaderBytes]={};Sampler::Header header;
+ if(!SamplerReader::map(path,file)||!SamplerReader::setupRead(file,0,bytes,sizeof(bytes))||!Sampler::decodeHeader(bytes,header)||SamplerReader::size(file)!=header.total){lastError=Sampler::newerHeader(bytes)?"needs_newer_firmware":"invalid_header_or_map";clearContent();return false;}
  if(!allocateRuntime()||!allocateLoading(header.streaming?0:header.levels)){clearContent();return false;}
  const unsigned motionBytes=header.hasMotion?header.zones*Sampler::kMotionBytes:0;
  if(header.streaming){
@@ -528,7 +528,7 @@ bool begin(const char* path){
  auto* metadata=static_cast<uint8_t*>(SynthMemory::allocateWith(header.metadata,1));if(!metadata){lastError="metadata_memory";clearContent();return false;}
  const bool read=SamplerReader::setupRead(file,0,metadata,header.metadata);upkeep();
  const bool valid=read&&runtime->directory.decode(metadata,header.metadata,upkeep);upkeep();
- if(!valid){SynthMemory::release(metadata);lastError="invalid_directory";clearContent();return false;}
+ if(!valid){SynthMemory::release(metadata);lastError=runtime->directory.newer?"needs_newer_firmware":"invalid_directory";clearContent();return false;}
  if(header.streaming){
   auto& stream=*runtime->stream;
   auto* marks=static_cast<uint32_t*>(runtime->streamMaps);
@@ -729,14 +729,14 @@ bool preparePiano(const char* sampleDirectory){
 bool prepare(const char* path){
   if(usePiano&&strcmp(path,"/sampler/active.hbs")==0)return preparePiano();
   stop();lastError="open_failed";const uint32_t began=clockMs();Input file;if(!file.open(path))return false;
-  uint8_t headerBytes[Sampler::kHeaderBytes];Sampler::Header header;
-  if(!file.read(0,headerBytes,sizeof(headerBytes))||!Sampler::decodeHeader(headerBytes,header)||file.size()!=header.total){lastError="invalid_header";return false;}
+  uint8_t headerBytes[Sampler::kHeaderBytes]={};Sampler::Header header;
+  if(!file.read(0,headerBytes,sizeof(headerBytes))||!Sampler::decodeHeader(headerBytes,header)||file.size()!=header.total){lastError=Sampler::newerHeader(headerBytes)?"needs_newer_firmware":"invalid_header";return false;}
   if(header.streaming){lastError="use_streaming_begin";return false;}
   if(!allocateRuntime()||!allocateDirectory(header)){stop();return false;}
   auto* metadata=static_cast<uint8_t*>(SynthMemory::allocateWith(header.metadata,1));
   if(!metadata){lastError="metadata_memory";stop();return false;}
   const bool valid=file.read(0,metadata,header.metadata)&&runtime->directory.decode(metadata,header.metadata);if(valid&&header.hasMotion)runtime->motionMetadata=metadata;else SynthMemory::release(metadata);
-  if(!valid){lastError="invalid_directory";stop();return false;}
+  if(!valid){const bool newer=runtime->directory.newer;stop();lastError=newer?"needs_newer_firmware":"invalid_directory";return false;}
   uint64_t bytes=0;
   for(unsigned a=0;a<header.assets;++a){const auto& asset=runtime->directory.assets[a];for(unsigned n=0;n<asset.levels;++n){const unsigned l=asset.firstLevel+n;runtime->offsets[l]=uint32_t(bytes);bytes+=uint64_t(runtime->directory.levels[l].frames)*asset.channels*2;}}
   // Resident vertical slice. Reserve 1.5 MiB read-ahead + metadata/maintenance
@@ -860,7 +860,7 @@ void prepareAccents(Runtime& r){
 #if defined(ARDUINO_ARCH_RP2040)
 __attribute__((noinline,optimize("O3"),flatten,section(".hb_sampler_code.output")))
 #endif
-void mixOutput(Runtime& r){
+void mixOutput(Runtime& r,SamplerEngine::Rack rack,float inputGain,float rackGain,bool rackRoom){
   auto* mixed=r.renderer.output[0];for(unsigned n=0;n<Sampler::kBlock*2;++n)mixed[n]+=r.renderer.output[1][n];
   const auto& h=r.directory.header;
   const bool solo=h.pianoDamper&&r.resonanceSolo;
@@ -868,11 +868,22 @@ void mixOutput(Runtime& r){
   // Accents keep their timing during a resonance solo, but are not heard.
   if(solo){float discarded[Sampler::kBlock*2]={};r.accents.process(discarded);}else r.accents.process(mixed);
   r.effects.widen(mixed,Sampler::kBlock,Sampler::kRate,h.ensemble);
-  r.reverb->process(mixed,Sampler::kBlock,h.space,h.roomDecay,h.roomTone,h.roomWidth);
+  if(!rackRoom)r.reverb->process(mixed,Sampler::kBlock,h.space,h.roomDecay,h.roomTone,h.roomWidth);
   r.effects.saturate(mixed,Sampler::kBlock,h.drive);
+  // The shared rack follows the sound's own effects on the joined bus: planar for the rack, and back.
+  if(rack){
+    float left[Sampler::kBlock],right[Sampler::kBlock];
+    for(unsigned n=0;n<Sampler::kBlock;++n){left[n]=mixed[2*n]*inputGain;right[n]=mixed[2*n+1]*inputGain;}
+    const uint32_t began=clockUs();
+    rack(left,right,Sampler::kBlock);
+    r.rackMax=std::max(r.rackMax,clockUs()-began);
+    const float level=rackGain;
+    for(unsigned n=0;n<Sampler::kBlock;++n){mixed[2*n]=left[n]*level;mixed[2*n+1]=right[n]*level;}
+  }
   r.limiter.process(Sampler::kBlock,[&](unsigned n,unsigned c){return mixed[n*2+c];},[&](unsigned n,unsigned c,float value){r.output[n*2+c]=SynthLimiter::wide(value);});
 }
-const int32_t* render(){
+SynthReverb::State* room(){return runtime?runtime->reverb:nullptr;}
+const int32_t* render(Rack rack,float inputGain,float rackGain,bool rackRoom){
   if(!runtime)return nullptr;if(!runtime->content||runtime->maintenance>runtime->readOnlyMaintenance){std::fill_n(runtime->output,Sampler::kBlock*2,0);return runtime->output;}
   // 23.2 ms planner cadence against >=500 ms of read-ahead. New note/release
   // ownership changes still force a plan at the next available page boundary.
@@ -881,7 +892,7 @@ const int32_t* render(){
   prepareResonance(*runtime);SynthRender::job.start(renderWorker);
   const uint32_t staged=clockUs();runtime->renderer.prepareBlock(0);runtime->stage[0]=clockUs()-staged;const uint32_t began=clockUs();runtime->renderer.render<0>();runtime->coreMax[0]=std::max(runtime->coreMax[0],clockUs()-began);
   SynthRender::job.join();runtime->stageMax=std::max(runtime->stageMax,std::max(runtime->stage[0],runtime->stage[1]));runtime->renderer.finishBlock();
-  const uint32_t post=clockUs();prepareAccents(*runtime);mixOutput(*runtime);runtime->postMixMax=std::max(runtime->postMixMax,clockUs()-post);
+  const uint32_t post=clockUs();prepareAccents(*runtime);mixOutput(*runtime,rack,inputGain,rackGain,rackRoom);runtime->postMixMax=std::max(runtime->postMixMax,clockUs()-post);
   return runtime->output;
 }
 }

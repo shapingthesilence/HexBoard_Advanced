@@ -72,10 +72,10 @@ void begin(Code code) {
   if (poolBytes >= sizeof(Block)) new (pool) Block{poolBytes - sizeof(Block), true};
 #ifndef HEXBOARD_HOST_TEST
   // No render job may refer to this region during replacement.
-  if (physical || code == Code::Wavetable) load(__hb_rack_begin, __hb_rack_end, __hb_rack_load);
+  load(__hb_rack_begin, __hb_rack_end, __hb_rack_load);  // Every engine plays through the rack.
   if (physical) load(__hb_physical_begin, __hb_physical_end, __hb_physical_load);
   if (code == Code::Wavetable) load(__hb_rack_end, __hb_wavetable_end, __hb_wavetable_load);
-  if (code == Code::Sampler) load(__hb_engine_begin, __hb_sampler_end, __hb_sampler_load);
+  if (code == Code::Sampler) load(__hb_rack_end, __hb_sampler_end, __hb_sampler_load);
   if (physical) loadPhysicalKernel(PhysicalExciter::Strike);
   else { __dsb(); __isb(); }
 #endif

@@ -497,7 +497,7 @@ void panic() {
     bool interruptedSample=sampleSync!=~0u;
     for(unsigned i=0;i<queue.count&&!interruptedSample;++i){const auto kind=MusicalSpi::Queue::value(queue.events[(queue.read+i)%MusicalSpi::kQueueCapacity]).kind;interruptedSample=kind>=MusicalSpi::SampleBegin&&kind<=MusicalSpi::SampleCommit;}
     queue.panic();outputFadePending=true;monoPending=true;if(sendsTuning()){tuningSync=0;tuningQueued=false;}if(monoActive())sendMonoConfiguration();controllerPending=performancePending=true;modelPending=fxPending=tiltPending=modPending=true;advancedSync=wavetableSelected()?0:~0u;advancedQueued=false;
-    if(instrument==MusicalSpi::Instrument::Sampler||instrument==MusicalSpi::Instrument::Wavetable){modelPending=fxPending=tiltPending=modPending=false;sampleSync=~0u;sampleConfigPending=sampleLoopPending=false;return;}
+    if(instrument==MusicalSpi::Instrument::Sampler||instrument==MusicalSpi::Instrument::Wavetable){modelPending=tiltPending=modPending=false;fxPending=instrument==MusicalSpi::Instrument::Sampler;sampleSync=~0u;sampleConfigPending=sampleLoopPending=false;return;}
     if(interruptedSample)sampleSync=0;
     sampleConfigPending=sampleLoopPending=true;previewUntil=0;
   }
@@ -552,6 +552,8 @@ void stop() {
 #endif
 }
 bool pending();
+static void fxAdopt(const MusicalSpi::FxRack& rack);
+static MusicalSpi::FxRack fxNext;  // The rack being built for the next change: an edit's, or a sampler sound's own.
 #if defined(ARDUINO_ARCH_RP2040)
 static SampleProtocol::Identity exciterFor(MusicalSpi::Instrument target){
   if(target==MusicalSpi::Instrument::Wavetable)
@@ -672,6 +674,9 @@ static bool serviceStart() {
       AudioUpdate::samplerPerformanceBegin();
       START_COMMAND();
       if(!SamplerLibrary::acceptPerformance(AudioUpdate::samplerPerformanceEnd(s.step,s.performance),s.performance))out.println("error,sampler_performance_unavailable");
+      AudioUpdate::samplerRackBegin();
+      START_COMMAND();
+      AudioUpdate::samplerRackEnd(s.step,fxNext);fxAdopt(fxNext);  // Empty when it cannot be read.
     } else {
       // Release another engine only when actually selecting a sampler instrument.
       if(!samplerResident())START_TEXT("engine stop");
@@ -681,6 +686,9 @@ static bool serviceStart() {
       AudioUpdate::samplerPerformanceBegin();
       START_COMMAND();
       if(!SamplerLibrary::acceptPerformance(AudioUpdate::samplerPerformanceEnd(s.step,s.performance),s.performance)){out.println("error,sampler_source_unavailable");return true;}
+      AudioUpdate::samplerRackBegin();
+      START_COMMAND();
+      AudioUpdate::samplerRackEnd(s.step,fxNext);fxAdopt(fxNext);  // Empty when it cannot be read.
     }
     samplerEdits={};
   }
@@ -766,7 +774,7 @@ static bool serviceStart() {
   lastSend = waitingSince = servicedAt = millis(); running = true;hold=Hold::None;leaseHeldUntil=0;
   instrument = s.sound; globalBend = 0;outputFadePending=outputFadeMs!=0;sendMonoConfiguration();
   unsigned kept=0;for(auto id:fx.order)if(id)fx.order[kept++]=id;while(kept<MusicalSpi::kFxCount)fx.order[kept++]=0;
-  if(s.sound==MusicalSpi::Instrument::Sampler){if(sendsTuning()){tuningSync=0;tuningQueued=false;}advancedSync=~0u;modelPending=fxPending=tiltPending=modPending=sampleConfigPending=sampleLoopPending=false;sampleSync=~0u;BoardBringup::requestScannerStart();out.println("synth,state=live,instrument=sampler,held_limit=16,tail_slots=4");return true;}
+  if(s.sound==MusicalSpi::Instrument::Sampler){if(sendsTuning()){tuningSync=0;tuningQueued=false;}advancedSync=~0u;fxPending=true;modelPending=tiltPending=modPending=sampleConfigPending=sampleLoopPending=false;sampleSync=~0u;BoardBringup::requestScannerStart();out.println("synth,state=live,instrument=sampler,held_limit=16,tail_slots=4");return true;}
   if(s.sound==MusicalSpi::Instrument::Wavetable){tuningSync=0;tuningQueued=false;advancedSync=0;fxPending=true;modelPending=tiltPending=modPending=sampleConfigPending=sampleLoopPending=false;sampleSync=~0u;BoardBringup::requestScannerStart();out.print("synth,state=live,instrument=wavetable,held_limit=");out.print(s.voiceLimit);out.println(",tail_slots=2");return true;}
   {
     // The stored model already passed the DSP budget and the queue is empty,
@@ -1065,7 +1073,15 @@ bool applyFx(const MusicalSpi::FxRack& rack) {
 }
 // One rack change: audio stages the rack it has at FxBegin, so the change
 // alone travels. A rack still waiting to be sent whole carries it instead.
-static MusicalSpi::FxRack fxNext;
+// A sampler sound's own rack, read from its file when it is chosen. fxNext is free then: no edit is under way.
+bool readSamplerRack(){
+#if defined(ARDUINO_ARCH_RP2040)
+  const bool read=AudioUpdate::samplerRack(fxNext);
+#else
+  const bool read=false;fxNext={};
+#endif
+  fxAdopt(fxNext);if(running)fxPending=true;return read;
+}
 static bool fxEdit(const MusicalSpi::Event& change) {
   if(!fxAccepted(fxNext,3))return false;
   if(running&&!fxPending) {

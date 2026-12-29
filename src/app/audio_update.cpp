@@ -7,6 +7,7 @@
 #include "synth_output.h"
 #include "sampler_library.h"
 #include "../sampler/format.h"
+#include "../sampler/rack_record.h"
 #include "audio_swd.h"
 #include "board_bringup.h"
 #include "led_diagnostics.h"
@@ -239,7 +240,8 @@ bool samplerInstrument(unsigned source,const char* path){
   if(!SynthOutput::samplerResident())diagnostic("engine stop",Serial);
   begin();
   if(!samplerInstrumentBegin(source,path)||!samplerInstrumentEnd(finish(),source))return false;
-  return SamplerLibrary::restorePerformance();
+  // The sound's own rack follows its playing settings.
+  return SamplerLibrary::restorePerformance()&&SamplerLibrary::restoreRack();
 }
 bool readSamplerCatalog(unsigned first,uint8_t* entries){
  if(first>=2*SamplerLibrary::kFlashSource||first%SamplerLibrary::kFlashSource>=SamplerLibrary::kDirectory+32||first%4||!entries||SynthOutput::pending())return false;
@@ -268,6 +270,11 @@ static bool decodePerformance(const Frame& response,Sampler::PatchPerformance& v
  const bool ji=response.length==Sampler::kPerformanceBytes+Sampler::kJiBytes;
  return (ji||response.length==Sampler::kPerformanceBytes)&&Sampler::crc32(response.data,Sampler::kPerformanceBytes-4)==Sampler::u32(response.data+Sampler::kPerformanceBytes-4)&&Sampler::decodePerformance(response.data,value)&&
         (!ji||Sampler::decodeJi(response.data+Sampler::kPerformanceBytes,value));
+}
+bool samplerRack(MusicalSpi::FxRack& rack){
+ rack={};if(SynthOutput::active()||SynthOutput::pending())return false;
+ begin();samplerRackBegin();
+ return samplerRackEnd(finish(),rack);
 }
 bool samplerPerformance(Sampler::PatchPerformance& value){
  value={};if(SynthOutput::active()||SynthOutput::pending())return false;
@@ -446,6 +453,13 @@ void samplerPerformanceBegin(){stepRequest().op=AssetPerformance;stepSend(15000)
 bool samplerPerformanceEnd(Step result,Sampler::PatchPerformance& value){
   value={};
   return result==Step::Done&&decodePerformance(stepped.response,value);
+}
+void samplerRackBegin(){stepRequest().op=kAssetRack;stepSend(15000);}
+bool samplerRackEnd(Step result,MusicalSpi::FxRack& rack){
+  rack={};
+  if(result!=Step::Done)return false;
+  if(stepped.response.length==Sampler::kRackBytes)Sampler::decodeRack(stepped.response.data,rack);
+  return true;
 }
 void samplerColorsBegin(unsigned key){
   Frame& packet=stepRequest();packet.op=AssetColors;packet.arg0=key;packet.arg1=std::min(32u,133-key);

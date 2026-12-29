@@ -456,6 +456,38 @@ int main(){
     MenuDisplay::setRing(nullptr);
   }
   {
+    // Rested for two minutes, the ring's outline and steps leave with the names.
+    // Notes are read against them, so they come back at half while any are held
+    // and for eight seconds after, and leave again once nothing is played.
+    using namespace MenuDisplay;
+    static Ring ring;MenuDisplay::setRing(&ring);
+    for(unsigned i=0;i<12;++i)ring.step[i]={uint16_t(i*128),0xf800};
+    ring.steps=12;ring.key=0;ring.cycle=12;
+    Scene play;play.input=true;play.ring=1;play.restDim=uint16_t(1u<<2);strcpy(play.lines[2],"AAAA");
+    const unsigned topY=kRingY-kRingR,sideY=kRingY-7;unsigned sideX=0;
+    const auto name=[]{return peak(0,22,128,32);};
+    MenuDisplay::touched();MenuDisplay::rest(true);MenuDisplay::activity();const uint32_t from=fake_millis;play.moveSerial=21;play.move=0;frame(play);run(play,200);
+    for(unsigned px=kRingX;px<kRingX+kRingR+2;++px)if(at(px,sideY)==0x3186)sideX=px; // The outline, clear of every step.
+    assert(sideX&&at(kRingX,topY)==0xf800&&name()==63);
+    auto scale=[](uint16_t c,unsigned level){return uint16_t(((c>>11)*level>>8)<<11|(((c>>5)&63)*level>>8)<<5|((c&31)*level>>8));};
+    const uint16_t half=scale(0x3186,128);
+    const auto rested=[&](uint32_t ms){fake_millis=from+ms;MenuDisplay::activity();run(play,200);};
+    rested(9400);assert(at(sideX,sideY)==half&&at(kRingX,topY)&&name()==31);
+    rested(kTapeOnlyMs+1400);assert(!at(sideX,sideY)&&!at(kRingX,topY)&&!name());
+    // A note alone on the black panel says nothing: the ring returns with it, the names do not.
+    ring.note[0]={384,0x07e0};ring.notes=1;run(play,200);
+    assert(at(sideX,sideY)==half&&at(kRingX,topY)&&!name()&&at(kRingX+24,kRingY)==0xffff);
+    rested(kTapeOnlyMs+60000);assert(at(sideX,sideY)==half&&at(kRingX,topY)); // For as long as it is held.
+    ring.note[0]={};ring.notes=0;run(play,200);const uint32_t released=fake_millis-from;
+    rested(released+7000);assert(at(sideX,sideY)==half&&at(kRingX,topY)&&!name());
+    rested(released+8400);assert(at(sideX,sideY)&&at(sideX,sideY)!=half); // Fading.
+    rested(released+9600);assert(!at(sideX,sideY)&&!at(kRingX,topY));
+    ring.note[0]={0,0x07e0};ring.notes=1;run(play,200);assert(at(sideX,sideY)==half);
+    // A click brings everything back at full.
+    MenuDisplay::touched();run(play,200);assert(at(sideX,sideY)==0x3186&&name()==63);
+    ring.note[0]={};ring.notes=0;MenuDisplay::rest(false);frame(play);MenuDisplay::setRing(nullptr);
+  }
+  {
     // Kept card: double-size names keep their descenders (the font's eighth row).
     using namespace MenuDisplay;
     Scene card;card.input=true;card.sketch=kSketchCard;card.section=Section::Sketchbook;

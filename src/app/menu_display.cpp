@@ -87,7 +87,10 @@ MenuDisplay::Status stats;
 uint32_t idleMs=MenuDisplay::kSleepMs; // The page showing sets how long the panel stays on.
 uint32_t deadline=0,transferAt=0,lastActivity=0,lastTouch=0,fadeInAt=0,contrastAt=0;
 bool resting=false;
-uint16_t restHideShown=256,restDimShown=256;uint32_t restAt=0; // Resting levels on the panel now.
+uint16_t restHideShown=256,restDimShown=256,restRingShown=256;uint32_t restAt=0; // Resting levels on the panel now.
+// The ring is what its notes are read against: once notes have been on it, it
+// stays at half for kRingKeepMs after the last one, however long the page has rested.
+constexpr uint32_t kRingKeepMs=8000;uint32_t ringNoteAt=0;bool ringNoted=false;
 // Strip launch time (micros) and measured wire time per byte (Q16 µs), which in
 // SPI mode 0 includes the controller's gap between bytes.
 uint32_t launchUs=0,byteQ16=0,nominalByteQ16=0;
@@ -113,7 +116,7 @@ struct Frame {
   uint32_t now=0; int16_t dxIn=0,dxOut=0; bool slide=false;
   int16_t barY=-1; uint8_t flash=0; int16_t shimmerX=-100,lockT=-1;
   uint16_t knob[kRows]={}; uint8_t meter[kRows]={}; int8_t progress=-1,load=-1;
-  uint16_t hide=256,dim=256; // Resting levels for restHide and restDim content, of 256.
+  uint16_t hide=256,dim=256,ringDim=256; // Resting levels for restHide and restDim content and the ring, of 256.
   // The hexagon, between Performance's ring and the quick menu: its centre, its
   // scale of the menu's size (Q8), vertices, the ring's dots and what is lit.
   int16_t hexCx=64,hexCy=64,hexK=256,hexX[6]={},hexY[6]={};
@@ -837,7 +840,7 @@ void MENU_RENDER_RAM content(const Scene& s,int dx,bool live){
   if(s.pie||s.ring){
     // One hexagon: Performance's ring at rest, the quick menu once grown. A held
     // lock (kPressed) sits about 6% inside the seat.
-    const unsigned rest=s.ring&&live?f.dim:256;
+    const unsigned rest=s.ring&&live?f.ringDim:256;
     // Locking in flashes the outline and dots toward white.
     unsigned pulse=0;
     if(live&&f.lockT>=0&&f.lockT<int(kLockMs)){const unsigned left=kLockMs-unsigned(f.lockT);pulse=255*left*left/(kLockMs*kLockMs);}
@@ -1323,13 +1326,14 @@ uint16_t powerRegion(const Scene& s,uint32_t now){
   return 0;
 }
 // Resting levels, of 256: static content fades out as the panel dims (hide),
-// names to half and then out once only the tape is worth lighting (dim).
-void restLevels(uint32_t now,unsigned& hide,unsigned& dim){
-  hide=dim=256;if(!resting)return;
+// names to half and then out once only the tape is worth lighting (dim). The
+// ring's outline and steps go with the names, but not while notes are on it.
+void restLevels(uint32_t now,unsigned& hide,unsigned& dim,unsigned& ring){
+  hide=dim=ring=256;if(!resting)return;
+  const auto fade=[](uint32_t idle,uint32_t from){return idle<from?0u:idle-from>=kRestFadeMs?256u:unsigned((idle-from)*256/kRestFadeMs);};
   const uint32_t idle=now-lastTouch;
-  const auto fade=[idle](uint32_t from){return idle<from?0u:idle-from>=kRestFadeMs?256u:unsigned((idle-from)*256/kRestFadeMs);};
-  const unsigned rest=fade(kRestMs),alone=fade(MenuDisplay::kTapeOnlyMs);
-  hide=256-rest;dim=(256-rest/2)*(256-alone)>>8;
+  const unsigned rest=fade(idle,kRestMs),alone=fade(idle,MenuDisplay::kTapeOnlyMs),unread=ringNoted?fade(now-ringNoteAt,kRingKeepMs):256u;
+  hide=256-rest;dim=(256-rest/2)*(256-alone)>>8;ring=(256-rest/2)*(256-(alone<unread?alone:unread))>>8;
 }
 uint16_t restStrips(uint16_t lines){
   uint16_t mask=(lines&MenuDisplay::kRestStatus)?strips(0,12):0;
@@ -1426,6 +1430,7 @@ bool latch(const Scene& scene,uint32_t now){
   }
   // So does the ring, whose dots can reach past its outline.
   if(current.ring&&ringSource&&memcmp(&ringShown,ringSource,sizeof(ringShown))){memcpy(&ringShown,ringSource,sizeof(ringShown));mask|=ringStrips();}
+  if(current.ring&&ringSource&&ringShown.notes){ringNoteAt=now;ringNoted=true;}
   // Editor art latches with its scene and redraws only the rows that changed.
   if(current.art&&artSource){
     const uint16_t changed=artStrips(artShown,*artSource);
@@ -1457,15 +1462,16 @@ bool latch(const Scene& scene,uint32_t now){
      now-current.sketchSince<MenuDisplay::kSketchRevealMs+kShimmerFrameMs){powerAt=now;mask=kAll;}
   {
     // Resting fades step at the animation rate; a touch restores them at once.
-    unsigned hide,dim;restLevels(now,hide,dim);
-    if((hide!=restHideShown||dim!=restDimShown)&&(first||mask==kAll||(hide==256&&dim==256)||now-restAt>=kShimmerFrameMs)){
+    unsigned hide,dim,ring;restLevels(now,hide,dim,ring);
+    if((hide!=restHideShown||dim!=restDimShown||ring!=restRingShown)&&(first||mask==kAll||(hide==256&&dim==256&&ring==256)||now-restAt>=kShimmerFrameMs)){
       if(hide!=restHideShown)mask|=restStrips(current.restHide);
-      if(dim!=restDimShown)mask|=uint16_t(restStrips(current.restDim)|(current.ring?ringStrips():0));
-      restHideShown=uint16_t(hide);restDimShown=uint16_t(dim);restAt=now;
+      if(dim!=restDimShown)mask|=restStrips(current.restDim);
+      if(ring!=restRingShown&&current.ring)mask|=ringStrips();
+      restHideShown=uint16_t(hide);restDimShown=uint16_t(dim);restRingShown=uint16_t(ring);restAt=now;
     }
   }
   if(!mask)return false;
-  f.now=now;f.slide=sliding;f.hide=restHideShown;f.dim=restDimShown;
+  f.now=now;f.slide=sliding;f.hide=restHideShown;f.dim=restDimShown;f.ringDim=restRingShown;
   if(current.turnCard)turnFrame(current,now);
   if(sliding){
     const int16_t e=eased(int32_t(now-slideAt)*kFull/int32_t(kSlideMs));

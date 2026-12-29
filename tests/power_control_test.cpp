@@ -10,7 +10,8 @@ Stream Serial;
 #include "../src/app/activity.cpp"
 // Activity sources this suite does not exercise.
 namespace SynthOutput {bool presetEditing(){return false;}}
-namespace CalibrationLab {bool active(){return false;}}
+static bool labOpen=false,capturing=false;
+namespace CalibrationLab {bool active(){return labOpen;}}
 namespace SamplerLibrary {bool busy(){return false;}}
 #include "release_files.h"
 #include "sketchbook_stubs.h"
@@ -69,7 +70,7 @@ void restorePerformanceSettings(){}
 void endContentPreview(){}
 }
 namespace DeviceCalibration {bool active(){return false;}}
-namespace Calibration {CalibrationSummary summary(){return {};}}
+namespace Calibration {CalibrationSummary summary(){CalibrationSummary s{};s.active=capturing;return s;}}
 namespace Performance {Arpeggio::Status status(){return {};}}
 static bool notesHeld=false;
 static bool usbMidi=true,trsMidi=true;
@@ -381,7 +382,26 @@ int main() {
    storageBusy=true;step(1000);assert(saved().saver==BatteryPolicy::kDefaultSaver);storageBusy=false;
    step(1);assert(saved()==s);
    s.saver=3;PowerControl::setSettings(s);storageBusy=true;step(10000);storageBusy=false;
-   step(60000);assert(saved().saver==2); // No catch-up write during later play.
+   // The window closed unwritten. No write lands in later play: it waits until
+   // the board has been left alone for five seconds.
+   LedPower::idle.activity(fake_millis);step(4999);assert(saved().saver==2);
+   LedPower::idle.activity(fake_millis);step(4999);assert(saved().saver==2);
+   notesHeld=true;step(6000);assert(saved().saver==2);notesHeld=false;
+   LedPower::idle.activity(fake_millis);step(4999);assert(saved().saver==2);
+   {const auto before=fake_fs_writes;step(1);assert(saved()==s&&fake_fs_writes==before+1);step(60000);assert(fake_fs_writes==before+1);}
+   // Sync's calibration page holds the lab open, and with it the window. A
+   // choice made there is written at once; a key capture still holds it back.
+   s.saver=1;PowerControl::setSettings(s);labOpen=true;step(12000);assert(saved().saver==3);
+   capturing=true;assert(!PowerControl::saveLabChoice()&&saved().saver==3);capturing=false;
+   assert(PowerControl::saveLabChoice()&&saved()==s);
+   // One left pending there is written after the page closes.
+   s.saver=2;PowerControl::setSettings(s);step(12000);step(60000);assert(saved().saver==1);
+   labOpen=false;LedPower::idle.activity(fake_millis);step(4999);assert(saved().saver==1);step(1);assert(saved()==s);
+   // A failed write is not tried again until the next edit.
+   s.saver=3;PowerControl::setSettings(s);storageBusy=true;step(10000);storageBusy=false;
+   LittleFS.failRenameDestination=settingsPath;{const auto before=fake_fs_writes;step(60000);step(60000);LittleFS.failRenameDestination.clear();step(60000);
+    assert(saved().saver==2&&fake_fs_writes<=before+1);}
+   s.saver=2;PowerControl::setSettings(s);
    // The renderer may be live, but held keys postpone USB maintenance.
    assert(held&&midiEnabled);
    // MIDI In starts with its settings; without a saved tuning it has the default one.

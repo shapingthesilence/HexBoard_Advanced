@@ -34,6 +34,7 @@ suites = {
     'sampler_library_job': ['tests/sampler_library_job_test.cpp'],
     'preset_sd_paths': ['tests/preset_sd_paths_test.cpp'],
     'sampler_directory': ['tests/sampler_directory_test.cpp'],
+    'sampler_rack_record': ['tests/sampler_rack_record_test.cpp'],
     'device_calibration': ['tests/device_calibration_test.cpp','src/calibration/linearization_lut.cpp'],
     'menu_display': ['tests/menu_display_test.cpp','src/app/menu_display.cpp'],
     'menu_navigation': ['tests/menu_navigation_test.cpp'],
@@ -157,6 +158,8 @@ with tempfile.TemporaryDirectory(prefix='hexboard-tests-') as temp:
         if enabled('sampler_stream'):
             subprocess.run([sys.executable,'tests/sampler_stream_fixtures.py',str(sampler_fixtures)],cwd=root,check=True)
             subprocess.run([sys.executable,'tools/sampler/capacity_fixture.py',str(sampler_fixtures/'stream-large.hbs')],cwd=root,check=True)
+            subprocess.run([sys.executable,'tools/sampler/capacity_fixture.py',str(sampler_fixtures/'stream-fits.hbs'),
+                            '--recordings','6','--zones','6','--seconds','2'],cwd=root,check=True)
             subprocess.run([sys.executable,'tools/sampler/capacity_fixture.py',str(sampler_fixtures/'stream-poly.hbs'),
                             '--recordings','28','--zones','28','--seconds','2.2','--stereo','--held','24'],cwd=root,check=True)
         if enabled('sampler'):

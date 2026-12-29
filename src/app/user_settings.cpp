@@ -45,7 +45,7 @@ static_assert(sizeof(Header) + sizeof(Values) + sizeof(uint32_t) <= sizeof(image
 Values current, stored;
 uint32_t editedAt = 0, maxUs = 0;
 unsigned writeCount = 0;
-bool armed = false;
+bool armed = false, overdue = false;
 
 bool valid(const Values& v);
 bool load(Values& out) {
@@ -124,7 +124,7 @@ bool valid(const Values& v) {
 void begin() {
   current = {};
   payloadBytes = 0;
-  armed = false;
+  armed = overdue = false;
   LittleFS.setConfig(LittleFSConfig().setAutoFormat(false));
   if (LittleFS.begin()) {
     if (!load(current)) {
@@ -144,7 +144,7 @@ void seedArp(const Arpeggio::Config& config) {
   for (unsigned i = 0; i < Arpeggio::kWords; ++i)
     current.arp[i] = stored.arp[i] = i == Arpeggio::Enabled ? 0 : Arpeggio::word(config, i);
 }
-static void edited() { editedAt = millis(); armed = true; }
+static void edited() { editedAt = millis(); armed = true; overdue = false; }
 template<class T> static void update(T& field, const T& value) {
   if (!memcmp(&field, &value, sizeof(T))) return;
   field = value;
@@ -183,11 +183,13 @@ void usbAttached(uint32_t now) {
 }
 bool due(uint32_t now) {
   const uint32_t age = now - editedAt;
-  if (age >= kWindowEndMs) armed = false;
+  // A window that closed with the change unwritten: play or a tool was in the way throughout.
+  if (age >= kWindowEndMs) { overdue |= armed && pending(); armed = false; }
   return armed && age >= kDebounceMs && pending();
 }
+bool overdueSave() { return overdue && pending(); }
 bool save() {
-  armed = false; // Retry on the next edit or orderly standby.
+  armed = overdue = false; // A failed write waits for the next edit or orderly standby.
   if (!pending()) return true;
   if (!LittleFS.begin() || !valid(current)) return false;
   if (!payloadBytes) {

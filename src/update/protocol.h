@@ -27,6 +27,8 @@ constexpr uint32_t kAssetBulk=55;
 constexpr uint32_t kPresetFindIdentity=56;
 // Shared asset index (asset_index.h): arg0 = request | medium << 8 | kind << 16.
 constexpr uint32_t kAssetIndex=58;  // 57 is PowerLabBridge::kReplyOp.
+// The selected sampler sound's rack record (Sampler::kRackBytes), or nothing when it stores none.
+constexpr uint32_t kAssetRack=59;
 enum class WarmFailure : uint32_t { None, HandoffMissing, TableChanged, OutputNotPaused, EnginePrepare, OutputStage };
 enum class TableCheck : uint32_t { Selected, Durable, SelectDurable, StageDurable };
 enum Result : uint32_t { Ok = 0, BadFrame = 1, BadSize = 2, NoMemory = 3, BadOffset = 4, BadCrc = 5, NotReady = 6, VerifyFailed = 7 };

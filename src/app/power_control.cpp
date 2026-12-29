@@ -208,15 +208,19 @@ void serviceDrain(uint32_t now) {
     Serial.print(",charging="); Serial.print(battery.charging ? 1 : 0); Serial.println(",charging_stopped=1");
   } else if (was && !drain.active()) Serial.println("power,event=usb_drain_end");
 }
-// USB pays the flash pause only in the edit window. Standby flushes any
-// remaining dirty settings before releasing the battery hold.
+// USB pays the flash pause in the edit window. If play or a tool filled the whole
+// window, the write waits until the board has been left alone for a while, so it
+// never lands inside a phrase. Standby flushes any remaining dirty settings
+// before releasing the battery hold.
+constexpr uint32_t kOverdueQuietMs = 5000;
 void serviceSave(uint32_t now) {
   const bool preferencesDue = UserSettings::due(now);
   const auto performance = Performance::status();
-  if (LedPower::idle.elapsedMs(now) < 300 || MidiOutput::anyHeld() ||
+  const uint32_t quiet = LedPower::idle.elapsedMs(now);
+  if (quiet < 300 || MidiOutput::anyHeld() ||
       performance.notes || performance.running || Sketchbook::playingId() ||
       !flashAvailable()) return;
-  if (!unattached && preferencesDue) writeSettings();
+  if (!unattached && (preferencesDue || (UserSettings::overdueSave() && quiet >= kOverdueQuietMs))) writeSettings();
   else Sketchbook::saveQuietIdea(now);
 }
 // Kept out of line: its 532-byte palette must not sit under the startup sound's
@@ -389,6 +393,12 @@ bool storageAvailable() {
 // Settings and startup saves capture the sound, so they also wait out a preview.
 bool flashAvailable() { return storageAvailable() && Activity::idle(Activity::Preview); }
 bool saveSettings() { return flashAvailable() && writeSettings(); }
+// A choice made in Sync's calibration lab, which is open for as long as its page
+// is: the lab alone does not hold the write back, a key capture still does.
+bool saveLabChoice() {
+  return Activity::idle(uint16_t((Activity::PoweringOff | Activity::SynthSwitch | Activity::PresetJob | Activity::KeyWizard |
+                                  Activity::KeyCapture | Activity::kLibrary | Activity::Preview) & ~Activity::Lab)) && writeSettings();
+}
 bool chargeHeld() { return cap.capped(); }
 bool batteryPowered() { return onBattery(millis()); }
 NoticeState notice() {

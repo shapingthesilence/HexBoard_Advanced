@@ -109,12 +109,16 @@ constexpr Row kSynthRows[]={
   opens("Arpeggiator",Page::Arpeggiator),
   opens("Glide",Page::Glide),
   opens("Metronome",Page::Metronome),
-  // The sound's engine, with the player's own thresholds for it. It plays
-  // unless the player chose one engine for every sound.
-  value("Velocity",[]{return Shown{velocityEngineName(ThresholdStrike::engineChoice().sound)};},[](int d){
+  // The player's choice, the one Sync's Calibration shows: each sound's own
+  // engine, or one engine for every sound. Kept with the player's settings, so
+  // it is still chosen after the board has been off.
+  value("Velocity",[]{const uint8_t player=ThresholdStrike::engineChoice().player;return Shown{player==ThresholdStrike::kEachSound?"From sound":velocityEngineName(VelocityEngine(player))};},[](int d){
     if(!presetAvailable()){refuse(millis(),true);return;}
-    const bool fixed=ThresholdStrike::engineChoice().sound==VelocityEngine::Fixed,next=adjust(fixed?1u:0u,d,1,0,1)==1;
-    if(next!=fixed)ThresholdStrike::useSoundEngine(next?VelocityEngine::Fixed:VelocityEngine::Threshold);}),
+    const uint8_t player=ThresholdStrike::engineChoice().player;
+    const unsigned at=player==ThresholdStrike::kEachSound?0u:player==uint8_t(VelocityEngine::Fixed)?2u:1u,next=adjust(at,d,1,0,2);
+    if(next==at)return;
+    const uint8_t choice=next==0?ThresholdStrike::kEachSound:uint8_t(next==2?VelocityEngine::Fixed:VelocityEngine::Threshold);
+    ThresholdStrike::choosePlayerEngine(choice);UserSettings::set(&UserSettings::Values::engine,choice);}),
 };
 const char* presetJobNotice(){return presetNamesLoading(SynthOutput::presetJobState())?"Reading names...":*presetNotice?presetNotice:SynthOutput::offText();}
 

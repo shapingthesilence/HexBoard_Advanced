@@ -34,6 +34,23 @@ if(directory){
   await writeFile(`${directory}/progressive.hbs`,(await preparePatch({name:'Progressive roots',assets:[{channels:[sine(44100,261.625565)],rate,rootMidi:60,mode:1},{channels:[sine(44100,523.25113)],rate,rootMidi:72,mode:1}],zones:[{asset:0,lowMidi:0,highMidi:65},{asset:1,lowMidi:65.01,highMidi:127}],settings:{attack:2,release:100,cutoff:19000,pressure:0}})).bytes);
   await writeFile(`${directory}/motion.hbs`,(await preparePatch({name:'Motion contract',dynamicJi:{movement:1,drift:4,leader:2,purity:65,glideMs:450,purityRoutes:[0,-300,0,0],glideRoutes:[0,0,0,1000],shareComma:true},motion:{vibratoDepth:35,vibratoRate:6,source:1,attack:500,release:350,pitch:200,filter:1200,lfoRate:3,lfoPitch:20,lfoFilter:500,lfoVolume:3},assets:[{channels:[sine(44100,440)],rate,rootMidi:69,mode:1}],zones:[{asset:0,lowMidi:68,highMidi:70,resonance:2,fixedVelocity:90}],settings:{space:.2,roomDecay:3000,roomTone:.2,roomWidth:0}})).bytes);
   const damaged=packet.bytes.slice();damaged[view.getUint32(128+48,true)+10]^=1;await writeFile(`${directory}/bad-pcm.hbs`,damaged);
+  // A sound with its own effects rack, behind every other record: EQ then Reverb, the Reverb's amount changed,
+  // one volume step changed, and a connection at each end of the rack's table.
+  {const values=[[20000,16000,0,0],[41000,48589,35535,65535],[26214,35000,6000,47],[18000,22000,18000,0],[0,32768,32768,18000],[65535,10196,65535,0],[32768,52000,0,32768],[32768,32768,27626,32768],[41285,65535,0,0],[30583,45254,65535,0],[35208,32768,21928,32768],[39643,21928,41285,0],[29618,29618,0,0],[0,23200,16384,0],[39079,26000,16384,32768],[0,0,0,0]];
+   const steps=Array.from({length:16},(_,i)=>i===3?1234:i%2?0:65535),routes=Array(168).fill(0);routes[0]=6000;routes[167]=-4000;
+   const made=await preparePatch({name:'Rack contract',dynamicJi:{movement:1,drift:4,leader:2,purity:65,glideMs:450,purityRoutes:[0,-300,0,0],glideRoutes:[0,0,0,1000],shareComma:true},motion:{vibratoDepth:35,vibratoRate:6},rack:{order:[7,2],values,steps,routes},playback:{voices:12,tails:4},assets:[{channels:[sine(44100,440)],rate,rootMidi:69,mode:1}],settings:{attack:2}});
+   assert.equal(new DataView(made.bytes.buffer).getUint16(18,true)&16,16);
+   await writeFile(`${directory}/rack.hbs`,made.bytes);}
+  // Groups that do more than silence themselves, in the section of further records: a closed hi-hat nothing cuts,
+  // the open one it cuts, a group past the sixteenth, and a region with none. A record no firmware knows rides along;
+  // the same file with that record marked as one that must be understood is for later firmware only.
+  {const hit={channels:[sine(4410,440)],rate,rootMidi:69,mode:2},zones=[{asset:0,lowMidi:41.5,highMidi:42.5,choke:1,cutBy:0},{asset:0,lowMidi:45.5,highMidi:46.5,choke:2,cutBy:1},{asset:0,lowMidi:48.5,highMidi:49.5,choke:200},{asset:0,lowMidi:50.5,highMidi:51.5}];
+   for(const [name,storage,flags] of [['groups','resident',0],['groups-paged','streaming',0],['newer','resident',1]]){
+    const made=await prepareAdvanced({name:'Groups',storage,assets:[hit],zones,more:[{label:'z',version:3,flags,body:Uint8Array.of(9,8,7,6,5)}]});
+    assert.equal(new DataView(made.bytes.buffer).getUint16(18,true)&32,32);
+    await writeFile(`${directory}/${name}.hbs`,made.bytes);}
+   // Every group silencing only itself needs no further record, and plays on firmware from before them.
+   assert.equal(new DataView((await preparePatch({assets:[hit],zones:zones.map(z=>({...z,choke:Math.min(z.choke??0,16),cutBy:undefined}))})).bytes.buffer).getUint16(18,true)&32,0);}
   await writeFile(`${directory}/kit.hbs`,(await preparePatch({name:'Mapped kit',assets:[{channels:[sine(44100,440)],rate,rootMidi:69,mode:1}],zones:[{asset:0,key:132,fixed:true,color:'#dd6633'}],settings:{attack:2,cutoff:19000,pressure:0}})).bytes);
   await writeFile(`${directory}/sine.hbs`,packet.bytes);
   await writeFile(`${directory}/companion.hbs`,(await preparePatch({name:'Piano accessories',assets:[{channels:[sine(44100,440)],rate,rootMidi:69,mode:0}],settings:{attack:2,sustain:1,pressure:0,pianoDamper:1}})).bytes);

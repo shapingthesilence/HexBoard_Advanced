@@ -249,11 +249,17 @@ int main(){
   choose(Page::Synth,SynthRow::Arpeggiator);assert(navigation.page==Page::Arpeggiator&&navigation.parent==Page::Synth);
   choose(Page::Synth,SynthRow::Metronome);assert(navigation.page==Page::Metronome);
   choose(Page::Metronome,0);assert(Performance::metronome().enabled);synthRunning=false;
-  // Velocity offers Threshold and Fixed only, each with its own thresholds.
-  choose(Page::Synth,SynthRow::Velocity);assert(response.engine.kind==VelocityEngine::Fixed&&response.high_travel16==1758);
-  choose(Page::Synth,SynthRow::Velocity);assert(response.engine.kind==VelocityEngine::Fixed);
-  choose(Page::Synth,SynthRow::Velocity,-1);
-  assert(response.engine.kind==VelocityEngine::Threshold&&response.high_travel16==45875);
+  // Velocity is the player's choice, kept with their settings: each sound's own
+  // engine, or one for every sound, each engine with its own thresholds.
+  {const auto shown=[]{return std::string(kSynthRows[SynthRow::Velocity].shows().text);};const auto& kept=UserSettings::get().engine;
+   assert(shown()=="From sound"&&kept==ThresholdStrike::kEachSound&&ThresholdStrike::engineChoice().sound==VelocityEngine::Threshold);
+   choose(Page::Synth,SynthRow::Velocity);assert(shown()=="Threshold"&&kept==uint8_t(VelocityEngine::Threshold)&&response.engine.kind==VelocityEngine::Threshold&&UserSettings::pending());
+   choose(Page::Synth,SynthRow::Velocity);assert(shown()=="Fixed"&&kept==uint8_t(VelocityEngine::Fixed)&&response.engine.kind==VelocityEngine::Fixed&&response.high_travel16==1758);
+   choose(Page::Synth,SynthRow::Velocity);assert(shown()=="Fixed"&&response.engine.kind==VelocityEngine::Fixed);
+   // The sound keeps its own engine, which plays again with From sound.
+   assert(ThresholdStrike::engineChoice().sound==VelocityEngine::Threshold);
+   choose(Page::Synth,SynthRow::Velocity,-1);assert(shown()=="Threshold"&&response.engine.kind==VelocityEngine::Threshold&&response.high_travel16==45875);
+   choose(Page::Synth,SynthRow::Velocity,-1);assert(shown()=="From sound"&&kept==ThresholdStrike::kEachSound&&response.engine.kind==VelocityEngine::Threshold);}
   // The Synth page ends at Velocity: the speaker drive follows the volume.
   assert(MenuNavigation::State::rowCount(Page::Synth)==SynthRow::Count&&SynthRow::Velocity==SynthRow::Count-1);
   {

@@ -160,14 +160,14 @@ struct Statistics {uint32_t noteOns=0,noteOffs=0,rejected=0,steals=0,starved=0,h
 struct Renderer {
   Source source;Kernels kernels;Voice voices[kVoices];Statistics stats;
   struct Staged {uint32_t changes=0,starved=0,rejected=0,firstStarvedZone=65535,firstStarvedFrame=0;} staged[2];
-  float output[2][kBlock*2]={};float bend=0;bool sustain=false;uint32_t age=0,roundRobin=0;unsigned heldLimit=kDefaultHeld,activeLimit=kDefaultHeld+kTails;
+  float output[2][kBlock*2]={};float bend=0;bool sustain=false;uint32_t age=0;uint8_t roundRobin[kRoundRobinNotes]={};unsigned heldLimit=kDefaultHeld,activeLimit=kDefaultHeld+kTails;
   uint16_t pedalPosition=0;
   StealPending pending[kVoices];
   struct KeyDamper {uint32_t time=0;uint16_t lift=0;};
   KeyDamper keyDampers[133]={};
   MonoSynth::PolyGlide<kVoices> polyGlide;uint32_t blocks=0;
   float velocityTable[128]={};uint8_t cachedVelocityCurve=255;
-  void reset(const Source& s){source=s;stats={};bend=0;sustain=false;pedalPosition=0;for(auto& p:pending)p=StealPending{};age=roundRobin=0;for(auto& v:voices)v=Voice{};
+  void reset(const Source& s){source=s;stats={};bend=0;sustain=false;pedalPosition=0;for(auto& p:pending)p=StealPending{};age=0;for(auto& n:roundRobin)n=0;for(auto& v:voices)v=Voice{};
     for(auto& key:keyDampers)key={};polyGlide.clear();
     heldLimit=s.directory?s.directory->header.heldVoices:kDefaultHeld;
     activeLimit=heldLimit+(s.directory?s.directory->header.tailVoices:kTails);
@@ -247,21 +247,31 @@ struct Renderer {
       else if(!down&&v.sustained){v.sustained=false;motionOff(v);releaseEnvelope(v,std::min(release(v),source.directory->header.pedalRelease));}
     }
   }
+  // Zones that overlap are alternates, played in turn. Each has a place in the
+  // order (0 to 15) and they play in the order of their places; each semitone
+  // keeps its own count, so one key played again steps through its alternates
+  // whatever was played between. Alternates that share a place, as older files
+  // have them, take turns in file order.
   int chooseZone(int32_t pitch,uint8_t velocity,uint16_t key=65535){
     if(!source.directory)return -1;
     const auto& d=*source.directory;
     const auto matches=[&](const Zone& z){return pitch>=z.low&&pitch<=z.high&&velocity>=z.velocityLow&&velocity<=z.velocityHigh&&(z.key==65535||z.key==key);};
-    unsigned first=0,count=0;
-    d.visitZones(pitch,velocity,key,[&](unsigned i){if(matches(d.zones[i])){if(!count)first=i;++count;}return true;});
+    unsigned first=0,count=0;uint32_t places=0;
+    d.visitZones(pitch,velocity,key,[&](unsigned i){if(matches(d.zones[i])){if(!count)first=i;++count;places|=1u<<(d.zones[i].roundRobin&15);}return true;});
     if(!count)return -1;
-    unsigned choice=roundRobin++%count;
-    if(!choice)return first;
-    int selected=-1;
+    if(count==1)return first;
+    auto& turn=roundRobin[std::min<unsigned>(kRoundRobinNotes-1,unsigned((int64_t(std::max<int32_t>(pitch,0))*12+(1<<23))>>24))];
+    const bool placed=(places&(places-1))!=0;
+    const unsigned turns=placed?unsigned(__builtin_popcount(places)):count,step=turn%turns;turn=uint8_t((step+1)%turns);
+    // The place whose turn it is: the step-th of those present, lowest first.
+    unsigned place=0;if(placed){uint32_t left=places;for(unsigned n=0;n<step;++n)left&=left-1;place=unsigned(__builtin_ctz(left));}
+    int selected=-1;unsigned seen=0;
     d.visitZones(pitch,velocity,key,[&](unsigned i){
-      if(i>first&&matches(d.zones[i])&&!--choice){selected=i;return false;}
-      return true;
+      if(!matches(d.zones[i]))return true;
+      if(placed?d.zones[i].roundRobin==place:seen==step){selected=i;return false;}
+      ++seen;return true;
     });
-    return selected;
+    return selected>=0?selected:int(first);
   }
   // A played note arrived: call before on(), which also starts notes that waited.
   void arrive(){
@@ -286,7 +296,7 @@ struct Renderer {
     if(selected<0||unsigned(selected)>=d.header.zones){++stats.rejected;return false;}
     // Overlapping zones select one recording in round-robin order.
     const unsigned zone=unsigned(selected);const auto& z=d.zones[zone];
-    if(z.choke)for(auto& v:voices)if(v.id&&d.zones[v.zone].choke==z.choke){v.held=v.sustained=false;motionOff(v);releaseEnvelope(v,.003f);}
+    if(z.choke)for(auto& v:voices)if(v.id&&d.zones[v.zone].cutBy==z.choke){v.held=v.sustained=false;motionOff(v);releaseEnvelope(v,.003f);}
     // A slot whose note waits for a fade counts as that note.
     const auto candidate=[&](unsigned i){const auto& v=voices[i];const auto& p=pending[i].note;
       if(p.waiting)return SynthVoices::Candidate{p.released?SynthVoices::Releasing:SynthVoices::Held,p.age,0.f};

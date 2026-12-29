@@ -6,6 +6,8 @@ constexpr unsigned kPerformanceBytes=184,kPerformanceWords=56;
 // After the performance record, an instrument may keep how Dynamic JI moves its
 // notes: main's settings as they are, and a CRC-32.
 constexpr unsigned kJiSettingsBytes=24,kJiBytes=kJiSettingsBytes+4;
+// The sound's effects rack (rack_record.h), when the header says it has one.
+constexpr unsigned kRackBytes=256;
 struct PatchPerformance {bool present=false;uint8_t velocity=0;uint32_t words[kPerformanceWords]={};bool hasJi=false;uint8_t ji[kJiSettingsBytes]={};};
 inline void defaultPerformanceBytes(uint8_t* bytes,uint8_t velocity=0){
  memset(bytes,0,kPerformanceBytes);bytes[0]=1;bytes[1]=velocity;

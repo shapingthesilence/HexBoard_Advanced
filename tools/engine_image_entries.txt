@@ -30,14 +30,16 @@ PhysicalModel::noteOff(unsigned int) -> physical: (anonymous namespace)::control
 # output stage calls it through the pointer passed here.
 SynthEngine::render() -> rack: SynthRack::outputGain()
 SynthEngine::render() -> rack: SynthRack::process(float*, float*, unsigned int)
+SynthEngine::render() -> sampler: SynthRack::samplerInputGain()
+SynthEngine::render() -> sampler: SynthRack::samplerUse()
 
 # Sampler dispatch: render() and renderWorker() run only for the selected
 # Sampler; service() returns unless a Sampler runtime exists, which is created
 # after the Sampler image loads and released before the region is reused.
 SamplerEngine::(anonymous namespace)::prepareRenderer() -> sampler: (anonymous namespace)::fetch(void*, unsigned int, unsigned long, unsigned int, short*)
-SamplerEngine::render() -> sampler: Sampler::Renderer::prepareBlock(unsigned int)
-SamplerEngine::render() -> sampler: SamplerEngine::mixOutput((anonymous namespace)::Runtime&)
-SamplerEngine::render() -> sampler: void Sampler::Renderer::render<0u>()
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> sampler: Sampler::Renderer::prepareBlock(unsigned int)
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> sampler: SamplerEngine::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float, float, bool)
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> sampler: void Sampler::Renderer::render<0u>()
 SamplerEngine::renderWorker() -> sampler: Sampler::Renderer::prepareBlock(unsigned int)
 SamplerEngine::renderWorker() -> sampler: void Sampler::Renderer::render<1u>()
 SamplerEngine::service() -> sampler: Sampler::pageCrc32(unsigned char const*, unsigned int) [clone .constprop.0]

@@ -60,13 +60,29 @@ struct State {
   union { Fixed::Sample fxDry[kBlock * 2] = {}; float delayWet[kBlock * 2]; };
   Fixed::Sample chorusMod[kBlock] = {};
   Telemetry stats;
-  bool ownsMemory = false;
+  bool ownsMemory = false, borrowsRoom = false;
 };
 // memory: optional caller-owned storage of at least sizeof(State) (Physical's
 // fixed effects slot). Otherwise the rack allocates its own state.
-bool begin(const Host& host, State* memory = nullptr);
+// delayLines: whether the Delay gets its lines in external RAM. An engine that
+// needs that memory for itself (Sampler's page cache) starts the rack without
+// them: a Delay in the order then passes its input through.
+// room: a reverb network the engine already holds (Sampler's Room). The rack's
+// Reverb then plays through it instead of a second one; the engine leaves it
+// alone while reverbActive().
+bool begin(const Host& host, State* memory = nullptr, bool delayLines = true, SynthReverb::State* room = nullptr);
 void end();
 bool ready();
+// What Sampler's output stage does with this block. 0: pass it by, because
+// nothing is in the order, no change is fading in or out and the output gain is
+// at unity, so the block would come back untouched. 1: process it. 2: process
+// it, and the rack's Reverb is playing through the borrowed room.
+// It lives in Sampler's image: the rack's own image keeps its size, and with
+// it the place of every image that follows the rack.
+unsigned samplerUse();
+// The rack's input gain for Sampler's joined bus. The other engines apply it to
+// each voice from the voice's own sources; Sampler has the global ones only.
+float samplerInputGain();
 // Fx* events stage and commit the rack (returns true when consumed). Tilt,
 // PerformanceInput and Rock (Mod Spring's motion) update the global sources
 // and return false so the engine still receives them.

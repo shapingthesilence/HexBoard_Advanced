@@ -21,6 +21,7 @@ bool settingsStored(); // Flash already holds the current settings.
 bool poweringOff();      // A power-off or depleted shutdown is in progress.
 bool storageAvailable(); // Admission for an explicit main flash write that does not record the sound.
 bool flashAvailable(); // storageAvailable() and no sound preview held: settings and startup saves.
+bool saveLabChoice(); // Writes pending settings from Sync's calibration lab, which blocks the background write while open.
 bool saveSettings();   // Immediate write for bench use.
 bool chargeHeld();     // The charge limit is withholding automatic charging.
 bool batteryPowered(); // Running from the cell: USB has been absent for two seconds.

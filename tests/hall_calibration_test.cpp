@@ -68,7 +68,7 @@ int main() {
   assert(hallDamperRawPressure16(3650,2202,1,965,980)==0);
   assert(hallDamperEndAdc(1448,65535)==1448);
   assert(HallLinearization::travel16ToAdcDelta(HallLinearization::damperStartTravel16())==965);
-  assert(weakBelow()==1145); // 100 counts past a new board's 3.5 mm pressure start.
+  assert(weakBelow()==1120); // 75 counts past a new board's 3.5 mm pressure start.
 
   // A full board. Its first calibration is kept when a later save replaces it.
   const auto rest=[&]{for(auto& raw:frame.raw)raw=2200;};

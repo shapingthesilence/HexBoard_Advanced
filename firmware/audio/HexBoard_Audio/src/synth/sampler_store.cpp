@@ -142,6 +142,18 @@ AudioUpdateProtocol::Result command(const AudioUpdateProtocol::Frame& request,Au
     if(header.hasJi){if(input.read(reply.data+reply.length,Sampler::kJiBytes)!=Sampler::kJiBytes||!Sampler::decodeJi(reply.data+reply.length,performance))return BadCrc;reply.length+=Sampler::kJiBytes;}
     return Ok;
   }
+  if(request.op==kAssetRack){
+    if(request.length||request.arg0||request.arg1||file||!(AudioOutputTest::awaitingActivation()?store().begin():mount()))return NotReady;
+    reply.length=0;if(SamplerEngine::pianoSelected())return Ok;
+    AudioAssets::File input=store().open(SamplerEngine::selectedPath()+(SamplerEngine::selectedInstrument()>=SamplerLibrary::kFlashSource?7:0),FILE_READ);uint8_t bytes[Sampler::kHeaderBytes];Sampler::Header header;
+    if(!input||input.read(bytes,sizeof(bytes))!=sizeof(bytes)||!Sampler::decodeHeader(bytes,header)||input.size()!=header.total)return BadCrc;
+    if(!header.hasRack)return Ok;
+    const uint32_t at=Sampler::kHeaderBytes+header.assets*Sampler::kAssetBytes+header.levels*Sampler::kLevelBytes+header.zones*Sampler::kZoneBytes+header.pages*4+
+      (header.hasPerformance?Sampler::kPerformanceBytes:0)+(header.hasJi?Sampler::kJiBytes:0)+(header.hasMotion?(header.zones+1)*Sampler::kMotionBytes:0);
+    static_assert(Sampler::kRackBytes<=sizeof(reply.data),"The rack record fits one reply");
+    if(!input.seek(at)||input.read(reply.data,Sampler::kRackBytes)!=Sampler::kRackBytes||Sampler::crc32(reply.data,Sampler::kRackBytes-4)!=Sampler::u32(reply.data+Sampler::kRackBytes-4))return BadCrc;
+    reply.length=Sampler::kRackBytes;return Ok;
+  }
   if(request.op==AssetLibraryManage){
     if(request.arg1>1)return BadSize;storage=&AudioAssets::disk(request.arg1?AudioAssets::Medium::Flash:AudioAssets::Medium::Card);
     if(file||!mount())return NotReady;

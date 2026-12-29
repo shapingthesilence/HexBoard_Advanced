@@ -108,6 +108,8 @@ bool pending();
 bool powerStored();
 void usbAttached(uint32_t now);
 bool due(uint32_t now);
+// The edit window closed with the change unwritten; it is written once the board has been left alone.
+bool overdueSave();
 bool save(); // Core-0 storage maintenance. Caller owns admission.
 unsigned writes();
 uint32_t maxWriteUs();

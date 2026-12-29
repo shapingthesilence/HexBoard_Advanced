@@ -36,7 +36,7 @@ struct StreamCache {
  const Directory* directory=nullptr;const uint8_t* checksums=nullptr;uint8_t* pcm=nullptr;
  uint16_t* lookup=nullptr;uint32_t* marks=nullptr;uint16_t* indices=nullptr;
  Slot slots[kStreamSlots];Request requests[kStreamRequests];Head* heads=nullptr;
- unsigned slotCount=0,headSlots=0,requestCount=0,loadingSlot=0,background=0;
+ unsigned slotCount=0,headSlots=0,requestCount=0,loadingSlot=0,background=0,fill=0;
  unsigned warmedPages=0,warmedAssets=0,lastReadyAsset=kAssets;
  uint32_t epoch=0,generation=0,requestSequence=0,reads=0,bytesRead=0,crcErrors=0,evictions=0,overflows=0;
  mutable std::atomic<uint32_t> missedPage{~0u};mutable uint32_t missedEpoch=0,missedRequested=0,missedNeeded=0;mutable float missedDeadline=0;
@@ -128,8 +128,16 @@ struct StreamCache {
   for(unsigned n=0;n<requestCount;++n)if(!resident(requests[n].page)&&requests[n].deadline<deadline){best=n;deadline=requests[n].deadline;}
   if(best<0){
    while(background<headSlots&&slots[background].valid)++background;
-   if(background==headSlots)return false;
-   page=slots[background].page;
+   if(background<headSlots)page=slots[background].page;
+   else{
+    // A sound that fits the cache whole is read to its end once its starts
+    // are in, so that nothing is left on the card while it plays. Notes that
+    // need a page sooner still go first.
+    if(slotCount<directory->header.pages)return false;
+    while(fill<directory->header.pages&&resident(fill))++fill;
+    if(fill==directory->header.pages)return false;
+    page=fill;
+   }
   }else page=requests[best].page;
   unsigned slot=lookup[page];
   if(slot>=slotCount){uint32_t oldest=~0u;slot=slotCount;for(unsigned n=headSlots;n<slotCount;++n){const auto& candidate=slots[n];if(!candidate.valid||(candidate.stamp!=epoch&&candidate.stamp<oldest)){slot=n;oldest=candidate.stamp;if(!candidate.valid)break;}}
@@ -152,6 +160,8 @@ struct StreamCache {
  void cancel(){if(reading){auto& s=slots[loadingSlot];s.valid=false;if(!s.head){lookup[s.page]=65535;s={};}reading=false;++requestSequence;}}
  unsigned reserveSlots()const{for(unsigned a=0;a<directory->header.assets;++a)if(directory->assets[a].mode==3&&directory->assets[a].loopEnd<directory->assets[a].frames)return 1024;return 512;}
  unsigned readyAssets()const{return warmedAssets;}
+ // True once a sound that fits the cache has been read to its end.
+ bool whole()const{return directory&&slotCount>=directory->header.pages&&fill>=directory->header.pages;}
  uint32_t loadedHeads()const{return warmedPages*kStreamPage;}
 };
 }

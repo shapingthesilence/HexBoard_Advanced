@@ -30,7 +30,7 @@ static const char kCalibrationTempPath[] = "/hexboard-cal-v2.tmp";
 // The same record, with Calibration::Protected in `reserved`.
 static const char kProtectedPath[] = "/hexboard-cal-factory.bin";
 static const char kProtectedTempPath[] = "/hexboard-cal-factory.tmp";
-static constexpr uint16_t kWeakMarginAdc = 100;
+static constexpr uint16_t kWeakMarginAdc = 75;
 
 enum class CalibrationSource : uint8_t {
   None,

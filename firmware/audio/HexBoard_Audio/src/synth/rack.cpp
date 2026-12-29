@@ -197,7 +197,7 @@ template<unsigned Taps> void ensemble(SynthEnsemble::Ensemble<Taps>& e, Fixed::S
 }  // namespace
 
 namespace SynthRack {
-bool begin(const Host& host, State* memory) {
+bool begin(const Host& host, State* memory, bool delayLines, SynthReverb::State* room) {
   end();
   void* storage = memory ? static_cast<void*>(memory) : SynthMemory::allocate(sizeof(State));
   if (!storage) { FailureProbe::note(7); return false; }
@@ -209,10 +209,12 @@ bool begin(const Host& host, State* memory) {
   // remaining memory split into spans too small for it and refuse the start.
   for (auto& line : state->chorus) line = chorusLine();
   state->ensembleRing = static_cast<float*>(SynthMemory::allocateWith(kEnsembleFrames * sizeof(float), SynthMemory::kPreferEngineRam));
-  void* const delayTransfer = SynthMemory::allocateWith(sizeof(RackDelay::Transfer), SynthMemory::kPreferEngineRam);
+  void* const delayTransfer = delayLines ? SynthMemory::allocateWith(sizeof(RackDelay::Transfer), SynthMemory::kPreferEngineRam) : nullptr;
   const bool delayReady = RackDelay::begin(state->delay, delayTransfer);
   if (!state->chorus[0] || !state->chorus[1] || !state->ensembleRing) { FailureProbe::note(9); end(); return false; }
   FailureProbe::mark(9);
+  // A borrowed room is the engine's to allocate and free.
+  if (room && room->buffer) { state->reverb.buffer = room->buffer; state->borrowsRoom = true; }
   if (!state->reverb.begin()) { FailureProbe::note(8); end(); return false; }
   FailureProbe::mark(8);
   // The delay's lines live in external RAM. Without them the effect passes
@@ -229,6 +231,7 @@ bool begin(const Host& host, State* memory) {
 void end() {
   RackInputGain::controls={};
   if (!state) return;
+  if (state->borrowsRoom) state->reverb.buffer = nullptr;
   state->reverb.end();
   RackDelay::end(state->delay);
   if (state->delay.transfer) SynthMemory::release(state->delay.transfer->lines);
@@ -240,6 +243,17 @@ void end() {
   if (storage) SynthMemory::release(storage);
 }
 bool ready() { return state != nullptr; }
+HB_SAMPLER_HOT float samplerInputGain() { return state ? RackInputGain::controls.gain(state->sources) : 1.f; }
+HB_SAMPLER_HOT unsigned samplerUse() {
+  if (!state) return 0;
+  const auto& s = *state;
+  const auto& in = RackInputGain::controls;
+  if (!s.fxPending && !s.fxStaging && s.rackGain >= 1 && !s.activeFx.order[0] && !in.used && in.unmodulated == 1 &&
+      s.activeFx.values[SynthFx::kOutputRow][SynthFx::kOutputGain] == SynthFx::kGainUnity) return 0;
+  const unsigned bypass = s.activeFx.values[SynthFx::kEqRow4][SynthFx::kBypass];
+  for (auto id : s.activeFx.order) if (id == 2 && !SynthFx::bypassed(bypass, 2)) return 2;
+  return 1;
+}
 const FxRack& active() { return state->activeFx; }
 Telemetry telemetry() { return state ? state->stats : Telemetry{}; }
 void split(bool enabled) { splitRuns = enabled; }
@@ -429,7 +443,8 @@ HB_RACK_HOT void process(Fixed::Sample* samples, unsigned len) {
   const float delayPosition = std::clamp(targets[SynthFx::kDelayRow * kP + SynthFx::kDelayTime], 0.f, 1.f);
   const unsigned bypass = run.bypass = s.activeFx.values[SynthFx::kEqRow4][SynthFx::kBypass];
   bool reverb = false; for (auto id : s.activeFx.order) reverb |= id == 2 && !SynthFx::bypassed(bypass, 2);
-  if (!reverb) s.reverb.serviceFlush();
+  // A borrowed room is in its engine's hands whenever the rack's Reverb is out.
+  if (!reverb && !s.borrowsRoom) s.reverb.serviceFlush();
   if (s.activeFx.order[0]) {
     ++s.stats.fxBlocks; Fixed::Sample peak = 0; for (unsigned i = 0; i < len * 2; ++i) peak = std::max(peak, Fixed::Sample(std::abs(samples[i])));
     s.stats.fxInputPeak = std::max(s.stats.fxInputPeak, Fixed::to(peak));

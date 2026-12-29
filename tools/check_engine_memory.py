@@ -30,9 +30,9 @@ GROUPS = {'rack': ('.hb_rack_code',), 'sampler': ('.hb_sampler_code',),
           'physical': ('.hb_physical_code', *(section for _, section, _ in IMAGES)),
           'wavetable': ('.hb_wavetable_code',)}
 IMAGE_SECTIONS = {section: group for group, sections in GROUPS.items() for section in sections}
-# Code an image may call without review: its own group and, for the two rack
-# engines, the rack that is copied in with them.
-MAY_CALL = {'rack': {'rack'}, 'sampler': {'sampler'}, 'physical': {'physical', 'rack'}, 'wavetable': {'wavetable', 'rack'}}
+# Code an image may call without review: its own group and the rack that is
+# copied in with every engine.
+MAY_CALL = {'rack': {'rack'}, 'sampler': {'sampler', 'rack'}, 'physical': {'physical', 'rack'}, 'wavetable': {'wavetable', 'rack'}}
 # Functions that must run from each image, so no engine-only code is left
 # resident and no hot path falls back to flash.
 PLACEMENT = {
@@ -88,10 +88,9 @@ def audit(sections_text, symbols_text):
     end = spare[1] + spare[0]
     if heap[0] < HEAP_FLOOR_PAGES*HEAP_PAGE:
         errors.append(f'static SRAM over budget: heap {heap[0]} bytes is below {HEAP_FLOOR_PAGES} pages')
-    # Geometry: rack and Sampler at the region start; Physical common code and
-    # Wavetable after the rack; one exciter kernel after Physical's common code.
-    if sampler[1] != begin: errors.append('sampler image does not start the engine region')
-    if common[1] != rack_end or wavetable[1] != rack_end: errors.append('physical and wavetable images do not follow the rack')
+    # Geometry: the rack at the region start; Physical common code, Wavetable
+    # and Sampler after the rack; one exciter kernel after Physical's common code.
+    if common[1] != rack_end or wavetable[1] != rack_end or sampler[1] != rack_end: errors.append('engine images do not follow the rack')
     if any(k[1] != common_end for k in kernels): errors.append('exciter kernels do not follow physical common code')
     if not (slot_end <= data[1] <= slot_end+32): errors.append('physical data does not follow the kernel slot')
     if end < max(data_end, wavetable_end, sampler_end) or spare[1] < data_end: errors.append('engine region does not cover every engine')

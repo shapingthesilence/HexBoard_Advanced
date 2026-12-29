@@ -69,12 +69,14 @@ Sampler::Window<128u>::prepare(Sampler::Source const&, unsigned int, long long, 
 Sampler::Window<128u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> indirect blx (3 sites)
 Sampler::Window<320u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> code memset
 Sampler::Window<320u>::prepare(Sampler::Source const&, unsigned int, long long, unsigned int, bool, unsigned long, unsigned long, bool) -> indirect blx (3 sites)
-SamplerEngine::mixOutput((anonymous namespace)::Runtime&) -> code memset
-SamplerEngine::render() -> code __assert_func
-SamplerEngine::render() -> code memset
-SamplerEngine::render() -> code micros
-SamplerEngine::render() -> data SamplerEngine::renderWorker()
-SamplerEngine::render() -> data unnamed flash literals (3)
+SamplerEngine::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float, float, bool) -> code memset
+SamplerEngine::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float, float, bool) -> code micros
+SamplerEngine::mixOutput((anonymous namespace)::Runtime&, void (*)(float*, float*, unsigned int), float, float, bool) -> indirect blx (1 sites)
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> code __assert_func
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> code memset
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> code micros
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> data SamplerEngine::renderWorker()
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> data unnamed flash literals (3)
 SamplerEngine::renderWorker() -> code micros
 SynthRack::channelEffects(unsigned int) -> code __wrap_memcpy
 SynthRack::globalLfo(void (*)(Modulators::Config&), float, float&, Modulators::State&, Modulation::Sources&, Modulation::Source) -> code __wrap_memcpy
@@ -157,7 +159,7 @@ dst_not_word_aligned -> code copy_less_than_4
 dst_not_word_aligned -> code src_not_word_aligned
 dst_not_word_aligned -> code word_aligned
 entry (anonymous namespace)::block()
-entry SamplerEngine::render()
+entry SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool)
 entry SamplerEngine::renderWorker()
 entry WavetableEngine::render(void (*)(float*, float*, unsigned int), float)
 entry WavetableEngine::renderWorker()
@@ -238,7 +240,7 @@ SynthRack::process(long*, unsigned int) -> code ModSpring::State::advance(ModSpr
 # each engine's render entry, before the render jobs. Its out-of-line service is
 # note intake and an audit boundary, like event dispatch.
 (anonymous namespace)::block() -> code PhysicalEngine::serviceSteals()
-SamplerEngine::render() -> code Sampler::Renderer::serviceSteals()
+SamplerEngine::render(void (*)(float*, float*, unsigned int), float, float, bool) -> code Sampler::Renderer::serviceSteals()
 WavetableEngine::render(void (*)(float*, float*, unsigned int), float) -> code (anonymous namespace)::serviceSteals((anonymous namespace)::Runtime&)
 # December 7: Wavetable's overload governor runs after four renders over 2,500 us:
 # a ten-voice scan that may start one tail's fade. Other blocks pay one compare.

@@ -96,6 +96,7 @@ namespace SamplerLibrary {
  void noteSelection(unsigned source){chosen=source;}
  void notePath(const uint8_t*,unsigned){}
  bool restorePerformance(){++performanceReads;return performanceOk;}
+ bool restoreRack(){return true;}
 }
 namespace AudioUpdate {
  constexpr unsigned kStagingClockHz=8000000,kControlClockHz=100000;

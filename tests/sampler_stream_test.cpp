@@ -20,6 +20,26 @@ int main(int argc,char** argv){
   AudioWorker secondCore(SamplerEngine::worker);
  const uint8_t check[]={'1','2','3','4','5','6','7','8','9'};assert(Sampler::pageCrc32(check,9)==0xcbf43926u&&Sampler::pageCrc32(check,0)==0);
  assert(argc==2);const std::string path=std::string(argv[1])+"/stream.hbs";
+ { // A sound that fits the cache is read to its end behind its starts; a larger one stops at its starts.
+  for(const bool fits:{true,false}){
+   std::ifstream input(fits?std::string(argv[1])+"/stream-fits.hbs":path,std::ios::binary);std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});auto directory=std::make_unique<DirectoryFixture>(bytes);const auto& d=*directory;
+   const unsigned base=128+d.header.assets*48+d.header.levels*16+d.header.zones*Sampler::kZoneBytes;
+   auto cache=std::make_unique<Sampler::StreamCache>();std::vector<uint8_t> pool(Sampler::kStreamSlots*Sampler::kStreamPage);std::vector<uint16_t> lookup(d.header.pages),indices(d.header.pages);std::vector<uint32_t> marks(d.header.pages);std::vector<Sampler::StreamCache::Head> heads(120);
+   assert(d.header.streaming&&(d.header.pages<=Sampler::kStreamSlots)==fits);
+   assert(cache->configure(d,bytes.data()+base,pool.data(),lookup.data(),marks.data(),indices.data(),heads.data(),Sampler::kStreamSlots,1));
+   cache->epoch=1;uint32_t page;uint64_t ticket;unsigned reads=0;
+   const auto read=[&]{assert(cache->complete(ticket,bytes.data()+d.header.metadata+page*Sampler::kStreamPage));++reads;};
+   while(reads<cache->headSlots){assert(cache->begin(page,ticket));read();}
+   assert(reads<d.header.pages&&!cache->whole());
+   if(!fits){assert(!cache->begin(page,ticket));continue;}
+   // A note that needs a page goes ahead of the fill.
+   const uint32_t last=d.header.pages-1;assert(!cache->resident(last));cache->want(last,0);
+   assert(cache->begin(page,ticket)&&page==last);read();cache->requestCount=0;
+   while(cache->begin(page,ticket))read();
+   assert(reads==d.header.pages&&cache->whole()&&!cache->evictions);
+   for(uint32_t n=0;n<d.header.pages;++n)assert(cache->resident(n));
+  }
+ }
  { // Page ownership, publication, split fetches and late completions.
   std::ifstream input(path,std::ios::binary);std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});auto directory=std::make_unique<DirectoryFixture>(bytes);const auto& d=*directory;assert(d.header.streaming&&d.assets[0].mode==3&&d.assets[0].loopEnd<d.assets[0].frames);
   auto cache=std::make_unique<Sampler::StreamCache>();std::vector<uint8_t> pool(Sampler::kStreamSlots*Sampler::kStreamPage);std::vector<uint16_t> lookup(d.header.pages),indices(d.header.pages);std::vector<uint32_t> marks(d.header.pages);std::vector<Sampler::StreamCache::Head> heads(120);

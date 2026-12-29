@@ -138,6 +138,8 @@ const char* loadedPresetName();
 // patch from Sync), as single edits do not.
 uint32_t soundSerial();
 bool auditionHeld();
+// Reads the chosen sampler sound's rack and makes it the rack: its own, or an empty one. False when audio did not answer.
+bool readSamplerRack();
 bool restoreAudition();
 void releaseAudition();
 bool requestPresetPreview(SoundChoice choice);

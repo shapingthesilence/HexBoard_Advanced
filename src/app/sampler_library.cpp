@@ -33,6 +33,10 @@ bool applyPerformance(const Sampler::PatchPerformance& stored){
 }
 }
 namespace SamplerLibrary {
+bool restoreRack(){
+ // A sound whose rack cannot be read plays with an empty one.
+ SynthOutput::readSamplerRack();return true;
+}
 bool restorePerformance(){
  Sampler::PatchPerformance stored;
  return acceptPerformance(AudioUpdate::samplerPerformance(stored),stored);

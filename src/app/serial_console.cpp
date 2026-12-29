@@ -811,6 +811,10 @@ void dispatchVelocityCommand(char* subcommand, const char* command_name, char*& 
     ThresholdStrike::cancelManualCalibration();
     ThresholdStrike::choosePlayerEngine(choice);
     UserSettings::set(&UserSettings::Values::engine, choice);
+    // Asked for in Sync, whose calibration page holds the background write back
+    // for as long as it is open: written now. If something else is in the way,
+    // the change stays pending for the board's own quiet write.
+    PowerControl::saveLabChoice();
     out.println("velocity,use");
     return;
   }

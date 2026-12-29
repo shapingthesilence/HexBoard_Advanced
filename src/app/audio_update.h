@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include "../sampler/performance.h"
 #include "../update/protocol.h"
+#include "../synth/protocol.h"
 namespace AudioUpdate {bool samplerSource(bool piano);bool samplerInstrument(unsigned source,const char* path=nullptr);bool samplerCatalog(unsigned first,uint8_t* entries,bool& complete);bool readSamplerCatalog(unsigned first,uint8_t* entries);bool samplerPerformance(Sampler::PatchPerformance&); }
 namespace AudioUpdate {bool libraryCatalog(unsigned first,uint8_t* entries,bool& complete);}
 namespace AudioUpdate { bool samplerSettings(uint8_t* header,bool write=false); bool samplerAsset(unsigned operation,uint32_t offset,uint32_t checksum,const uint8_t* data,unsigned length,uint32_t& received); void status(Stream& out); void probe(Stream& out); void install(Stream& out, bool onlyIfDifferent = false, bool forceBootstrap = false); void automatic(Stream& out); void diagnostic(const char* text, Stream& out); }
@@ -34,6 +35,11 @@ bool samplerInstrumentBegin(unsigned source, const char* path); // False for an 
 bool samplerInstrumentEnd(Step result, unsigned source);
 void samplerPerformanceBegin();
 bool samplerPerformanceEnd(Step result, Sampler::PatchPerformance& value);
+// The selected sound's rack: its own, or the default (empty) one when it stores
+// none or stores one this firmware cannot play. False when audio did not answer.
+void samplerRackBegin();
+bool samplerRackEnd(Step result, MusicalSpi::FxRack& rack);
+bool samplerRack(MusicalSpi::FxRack& rack);  // Both, in place, with the synth stopped.
 void samplerColorsBegin(unsigned key);                          // 32 keys from `key`.
 bool samplerColorsEnd(Step result, unsigned key, uint8_t* colors);
 bool cacheSamplerSettingsBegin();                               // False when there is nothing to read.

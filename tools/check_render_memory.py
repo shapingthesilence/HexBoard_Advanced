@@ -13,7 +13,7 @@ from check_scanner_ram import find_objdump
 # also select a kernel image (one per exciter) at run time. Audit every
 # linked choice independently.
 ROOTS = ('PhysicalModel::render(', 'PhysicalModel::mix()',
-         '(anonymous namespace)::fetch(void*', 'WavetableEngine::render(', 'SamplerEngine::render()', '(anonymous namespace)::block()',
+         '(anonymous namespace)::fetch(void*', 'WavetableEngine::render(', 'SamplerEngine::render(', '(anonymous namespace)::block()',
          '(anonymous namespace)::physicalOutput(', 'WavetableEngine::renderWorker()',
          'SamplerEngine::renderWorker()', '(anonymous namespace)::renderUpperStrings()',
          'SynthRack::process(float*', 'WavetableEngine::rackScale(', 'WavetableEngine::rackLfo()',
@@ -37,6 +37,12 @@ REQUIRED_RAM = {'__wrap_exp2f', '__wrap_exp', '__wrap___aeabi_dmul', '__wrap_exp
                 '__wrap_sinf', '__wrap_cosf', '__wrap_tanf', '(anonymous namespace)::chorusDelay(long*, SynthDelay::Line*, long const*, long, unsigned int)',
                 '__wrap___aeabi_d2f', '__aeabi_f2d', 'exptab0', 'exptab1', 'exptab2'}
 FLASH = range(0x10000000, 0x11000000)
+
+
+# Whose image a resident function enters, by its name.
+ENGINE_IMAGES = (('SamplerEngine::', '.hb_sampler_code'), ('Sampler::', '.hb_sampler_code'),
+                 ('WavetableEngine::', '.hb_wavetable_code'),
+                 ('PhysicalEngine::', '.hb_physical_code'), ('PhysicalModel::', '.hb_physical_code'))
 
 
 def inspect(disassembly, symbols, roots=ROOTS, required_ram=REQUIRED_RAM):
@@ -105,6 +111,13 @@ def inspect(disassembly, symbols, roots=ROOTS, required_ram=REQUIRED_RAM):
         def follow(dest, origin_section=section, veneers=()):
             choices = owners.get(dest, {})
             targets = [choices[origin_section]] if origin_section in choices else choices.values()
+            # Resident code of one engine calls only that engine's image: the
+            # other engines' images sit at the same addresses and are not loaded.
+            if origin_section not in choices:
+                for prefix, image in ENGINE_IMAGES:
+                    if name.startswith(prefix) and image in choices:
+                        targets = [choices[image]]
+                        break
             # The four Physical kernels call their resident common code.
             # In this address range other engines can have an unrelated
             # instruction (even the literal half of a veneer) at the same PC.

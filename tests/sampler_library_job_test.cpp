@@ -25,11 +25,14 @@ bool restoringSamplerAudition(){return restoring;}
 bool requestSamplerStart(unsigned source,bool){last=source;if(!selectOk)return false;++starts;pendingStart=true;return true;}
 }
 DynamicTuning::SoundSettings tuned;
+unsigned rackReads=0;
+namespace SynthOutput {bool readSamplerRack(){++rackReads;return true;}}
 namespace AudioUpdate {
 bool samplerPerformance(Sampler::PatchPerformance& p){p={};if(hasPerformance){uint8_t b[Sampler::kPerformanceBytes];Sampler::defaultPerformanceBytes(b,1);assert(Sampler::decodePerformance(b,p));p.hasJi=hasJi;if(hasJi)memcpy(p.ji,&tuned,sizeof(tuned));}return true;}
 bool samplerCatalog(unsigned index,uint8_t* bytes,bool& complete){complete=false;if(!readReady)return true;++reads;if(!readOk)return false;memset(bytes,0,144);if(index==1020){strcpy(reinterpret_cast<char*>(bytes+3*36),"Last instrument");bytes[3*36+33]=2;}SamplerLibrary::acceptPage(index,bytes);complete=true;return true;}
 }
 int main(){using namespace SamplerLibrary;
+ assert(restoreRack()&&rackReads==1);  // A chosen sound's rack is read with its playing settings.
  hasPerformance=true;assert(restorePerformance()&&configuredArp==1&&configuredVelocity==1);held=true;assert(restorePerformance()&&deferredArp==1&&deferredVelocity==1);held=false;assert(restorePerformance()&&configuredArp==2&&configuredVelocity==2&&ThresholdStrike::engineChoice().sound==VelocityEngine::Threshold);hasPerformance=false;
  webAvailable=false;assert(!refreshFolder(0)&&!select(1));webAvailable=true;
  held=playing=true; // Loading and browsing stay available while physical/MIDI keys are held.
